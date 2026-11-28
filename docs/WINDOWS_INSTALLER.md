@@ -1,13 +1,13 @@
 # Windows installer
 
 The `Windows Installer` workflow (`.github/workflows/windows-installer.yml`)
-builds the Windows CLI and packages it as a setup program. It is build-only: it
-runs no tests, lint, soak, smoke, antivirus scan, attestation or CodeQL, and it
-creates no release or tag. Its only output is a workflow artifact. The optional
-`smoke_install` input (default false) adds a final job that runs
-`install-windows.ps1` from the amd64 zip in a temporary directory, checks the
-Settings entry and PATH, runs the registered quiet uninstall command and checks
-that everything was removed.
+builds the Windows CLI and packages it as a setup program. By default it is
+build-only: it runs no tests, lint, soak, smoke, antivirus scan, attestation or
+CodeQL, and it creates no release or tag. Its only output is a workflow
+artifact. The optional `smoke_install` input (default false) adds a final job
+that runs `install-windows.ps1` from the amd64 zip in a temporary directory.
+It checks the Settings entry and PATH, runs the registered quiet uninstall
+command, and checks that everything was removed.
 
 ## Building
 
