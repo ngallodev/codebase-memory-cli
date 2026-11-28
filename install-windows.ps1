@@ -453,6 +453,14 @@ try {
             foreach ($entry in $priorEnvObject.PSObject.Properties) { $PriorEnv[$entry.Name] = $entry.Value }
         } catch { throw "invalid environment ownership data in $AppKey : $($_.Exception.Message)" }
     }
+    foreach ($name in $PriorManaged) {
+        if (($name -ceq 'CBM_CACHE_DIR' -or $name -ceq 'CBM_RUNTIME_DIR') -and -not $EnvSnapshot.ContainsKey($name)) {
+            $EnvSnapshot[$name] = @{
+                User = [Environment]::GetEnvironmentVariable($name, 'User')
+                Process = [Environment]::GetEnvironmentVariable($name, 'Process')
+            }
+        }
+    }
     $ManagedEnv = New-Object System.Collections.ArrayList
     foreach ($name in $PriorManaged) { if (-not $ManagedEnv.Contains($name)) { [void]$ManagedEnv.Add($name) } }
 
@@ -677,6 +685,8 @@ try {
     exit 0
 } catch {
     if (-not $InstallRegistered) {
+        # Include variables owned by the old registration even when this run
+        # did not request new cache/runtime values and already removed its key.
         foreach ($name in $EnvSnapshot.Keys) {
             try {
                 [Environment]::SetEnvironmentVariable($name, $EnvSnapshot[$name].User, 'User')
