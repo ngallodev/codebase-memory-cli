@@ -362,6 +362,7 @@ exit 0
 
 $StagingDir = $null
 $InstallRegistered = $false
+$PriorRegistrationRemoved = $false
 $EnvSnapshot = @{}
 try {
     # ---- 1. Preflight ------------------------------------------------------
@@ -525,6 +526,7 @@ try {
         }
         Remove-CbmLeftovers $oldLocation
         Remove-Item -LiteralPath $AppKey -Recurse -Force -ErrorAction SilentlyContinue
+        $PriorRegistrationRemoved = -not (Test-Path -LiteralPath $AppKey)
     }
 
     # 3c. Other copies on the current-user PATH.
@@ -616,7 +618,7 @@ try {
         Write-Host "error: installation failed (exit code $code)" -ForegroundColor Red
         Write-Host "hint: if the error is a permission refusal, set CBM_CACHE_DIR and CBM_RUNTIME_DIR to owner-private directories and re-run (docs/CONFIGURATION.md, 'Windows: permission refusal'). -CacheDir and -RuntimeDir on this script create and set them." -ForegroundColor Yellow
         Write-Host "hint: if the refused path is the install directory, re-run with -InstallDir <owner-private path>; CBM_CACHE_DIR and CBM_RUNTIME_DIR do not change the install directory." -ForegroundColor Yellow
-        exit 1
+        throw "installation failed (exit code $code)"
     }
 
     # ---- 5. Sidecar files, uninstaller, verification ----------------------
@@ -689,7 +691,11 @@ try {
         # did not request new cache/runtime values and already removed its key.
         foreach ($name in $EnvSnapshot.Keys) {
             try {
-                [Environment]::SetEnvironmentVariable($name, $EnvSnapshot[$name].User, 'User')
+                $userValue = $EnvSnapshot[$name].User
+                if ($PriorRegistrationRemoved -and $PriorManaged -contains $name -and $PriorEnv.ContainsKey($name)) {
+                    $userValue = $PriorEnv[$name]
+                }
+                [Environment]::SetEnvironmentVariable($name, $userValue, 'User')
                 [Environment]::SetEnvironmentVariable($name, $EnvSnapshot[$name].Process, 'Process')
             } catch { Write-Warn "could not restore user environment variable $name : $($_.Exception.Message)" }
         }
