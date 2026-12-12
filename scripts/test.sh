@@ -45,11 +45,11 @@ Modes:
   (default)      The venue leg. Clean build (scripts/clean.sh) + all suites +
                  all contract steps. This is the shape every gate runs.
   --suites LIST  ITERATION mode: comma- or space-separated suite names, e.g.
-                 --suites daemon,daemon_ipc. Rebuilds the test-runner
-                 INCREMENTALLY (make dependency tracking, no clean) and runs
-                 only those suites — seconds, not minutes. Skips the contract
-                 steps and prod-binary guards; the full default run remains
-                 the merge gate. Suite names: build/c/test-runner --list-suites.
+                 --suites daemon,daemon_ipc. Builds incrementally and runs
+                 only those suites. Store-only selections such as
+                 --suites store_nodes,store_search use a smaller runner.
+                 Skips contract steps and prod-binary guards. Suite names
+                 are available from build/c/test-runner --list-suites.
   --tsan         ThreadSanitizer leg (data-race gate): builds and runs the
                  widened TSan runner via make test-tsan — the same leg CI's
                  tsan jobs and the compose test-tsan service run.
@@ -317,10 +317,25 @@ fi
 # guards — those all still gate every merge through the default full run.
 if [ -n "$SUITES" ]; then
     echo "=== test.sh: ITERATION mode — suites: $SUITES (incremental build) ==="
-    make -j"$NPROC" -f Makefile.cbm "$BUILD_DIR/test-runner" ${MAKE_ARGS[@]+"${MAKE_ARGS[@]}"}
-    assert_test_runner_build_config "$BUILD_DIR/test-runner" "$EXPECTED_SANITIZED"
-    # shellcheck disable=SC2086  # suite list is deliberately word-split
-    "$BUILD_DIR/test-runner" $SUITES
+    read -r -a SUITE_ARGS <<< "${SUITES//$'\n'/ }"
+    RUNNER="$BUILD_DIR/test-runner"
+    # tests/store_main.c handles suite selection only. Keep the full runner
+    # for per-test filters, mixed selections, and coverage builds.
+    if [[ ${#SUITE_ARGS[@]} -gt 0 && -z "${CBM_TEST_ONLY:-}${CBM_TEST_ONLY_FILE:-}" &&
+          ${TEST_COVERAGE:-0} != 1 && " ${MAKE_ARGS[*]} ${MAKEFLAGS:-} " != *" TEST_COVERAGE=1 "* ]]; then
+        RUNNER="$BUILD_DIR/test-store-runner"
+        for suite in "${SUITE_ARGS[@]}"; do
+            case "$suite" in
+                store_nodes|store_edges|store_impact|store_scope|store_graph_digest|\
+                store_search|store_bulk|store_pragmas|store_checkpoint|store_arch|\
+                architecture_projection|dump_verify_io) ;;
+                *) RUNNER="$BUILD_DIR/test-runner"; break ;;
+            esac
+        done
+    fi
+    make -j"$NPROC" -f Makefile.cbm "$RUNNER" ${MAKE_ARGS[@]+"${MAKE_ARGS[@]}"}
+    assert_test_runner_build_config "$RUNNER" "$EXPECTED_SANITIZED"
+    "$RUNNER" ${SUITE_ARGS[@]+"${SUITE_ARGS[@]}"}
     exit "$?"
 fi
 
