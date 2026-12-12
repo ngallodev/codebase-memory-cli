@@ -17327,6 +17327,10 @@ TEST(cli_print_tool_help_issue680) {
     ASSERT_EQ(cli_tool_help_capture("search_graph", out, sizeof(out)), 0);
     ASSERT_NOT_NULL(strstr(out, "--format <tree|json> [default: tree]"));
     ASSERT_NOT_NULL(strstr(out, "--detail <ids|default> [default: default]"));
+    ASSERT_NOT_NULL(strstr(out, "Regular expression on the symbol name"));
+    ASSERT_NOT_NULL(strstr(out, "Glob on the repository-relative path, not a regex."));
+    ASSERT_EQ(cli_tool_help_capture("search_code", out, sizeof(out)), 0);
+    ASSERT_NOT_NULL(strstr(out, "brace alternatives are unsupported"));
     ASSERT_EQ(cli_tool_help_capture("index_repository", out, sizeof(out)), 0);
     ASSERT_NOT_NULL(strstr(out, "--mode <full|moderate|fast|cross-repo-intelligence> [default: "
                                 "full]"));
@@ -17337,6 +17341,13 @@ TEST(cli_print_tool_help_issue680) {
     ASSERT(strstr(adr_schema, "outline") != NULL);
     ASSERT(strstr(adr_schema, "section_limit") != NULL);
     ASSERT(strstr(adr_schema, "section_offset") != NULL);
+    const char *architecture_schema = cbm_tool_catalog_input_schema("get_architecture");
+    ASSERT_NOT_NULL(architecture_schema);
+    ASSERT_NOT_NULL(strstr(architecture_schema, "Optional generation token"));
+    const char *coverage_description = cbm_tool_catalog_description("check_index_coverage");
+    ASSERT_NOT_NULL(coverage_description);
+    ASSERT_NOT_NULL(
+        strstr(coverage_description, "At least one of 'paths' or 'scopes' is required"));
     PASS();
 }
 

@@ -2335,7 +2335,13 @@ TEST(port_snippet_c_macro_namespace) {
         free(resp);
     }
 
+    char *path_hint = port_operation_execute(
+        "get_code_snippet", "{\"qualified_name\":\"src/main.c\",\"project\":\"port-macro\"}", NULL);
+    bool path_hint_ok = path_hint && strstr(path_hint, "outline <path>") != NULL;
+    free(path_hint);
+
     port_cache_end(&fx);
+    ASSERT_TRUE(path_hint_ok);
     PASS();
 }
 
@@ -2683,6 +2689,40 @@ static bool port_argv_write(const port_argv_fixture_t *fx, const char *name, con
     char path[CBM_SZ_1K];
     int written = snprintf(path, sizeof(path), "%s/%s", fx->root, name);
     return written > 0 && (size_t)written < sizeof(path) && th_write_file(path, content) == 0;
+}
+
+/* A POSIX project root containing '$' reaches the scanner as argv, and
+ * tab-separated words use the same ordered multiword match. */
+TEST(port_source_search_posix_dollar_root_and_tab_words) {
+    port_argv_fixture_t fx = {0};
+    ASSERT_TRUE(port_cache_begin(&fx.cache));
+    snprintf(fx.root, sizeof(fx.root), "%s/cbm-search-$cash-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(fx.root));
+    ASSERT_TRUE(port_create_project(fx.cache.cache, "argv-dollar", fx.root));
+    ASSERT_TRUE(port_argv_write(&fx, "main.c", "void HandleRequest() { return error; }\n"));
+
+    char *resp = port_operation_execute(
+        "search_code",
+        "{\"pattern\":\"HandleRequest\\t\\terror\",\"project\":\"argv-dollar\","
+        "\"format\":\"json\"}",
+        NULL);
+    bool found = resp && strstr(resp, "\"total_grep_matches\":1") != NULL;
+    free(resp);
+    port_argv_fixture_end(&fx);
+    ASSERT_TRUE(found);
+
+    port_argv_fixture_t invalid = {0};
+    ASSERT_TRUE(port_cache_begin(&invalid.cache));
+    snprintf(invalid.root, sizeof(invalid.root), "%s/cbm-search-\nroot-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(invalid.root));
+    ASSERT_TRUE(port_create_project(invalid.cache.cache, "argv-newline", invalid.root));
+    resp = port_operation_execute("search_code",
+                                  "{\"pattern\":\"needle\",\"project\":\"argv-newline\"}", NULL);
+    bool rejected_root = resp && strstr(resp, "project root_path contains characters") != NULL;
+    free(resp);
+    port_argv_fixture_end(&invalid);
+    ASSERT_TRUE(rejected_root);
+    PASS();
 }
 
 TEST(port_source_search_unscoped_argv_scans_metachar_filenames_issue2634) {
@@ -3229,10 +3269,19 @@ TEST(port_search_graph_infra_filters_pin_the_bm25_mirror) {
                   strstr(r, "\"total\":1") != NULL && strstr(r, "\"has_more\":false") != NULL;
     free(r);
 
+    snprintf(args, sizeof(args),
+             "{\"project\":\"%s\",\"label\":\"NoSuchLabel\","
+             "\"file_pattern\":\"^src/\",\"format\":\"json\"}",
+             project);
+    r = port_operation_execute("search_graph", args, NULL);
+    bool glob_hint = r && strstr(r, "file_pattern is a glob, not a regex") != NULL;
+    free(r);
+
     port_cache_end(&fx);
     ASSERT_TRUE(structural_kind_two);
     ASSERT_TRUE(structural_namespace_one);
     ASSERT_TRUE(bm25_mirror);
+    ASSERT_TRUE(glob_hint);
     PASS();
 }
 
@@ -3631,6 +3680,7 @@ SUITE(integration) {
     RUN_TEST(port_source_search_unscoped_argv_scans_metachar_filenames_issue2634);
     RUN_TEST(port_source_search_unscoped_argv_no_match_is_success_issue2634);
     RUN_TEST(port_source_search_unscoped_argv_honours_file_pattern_issue2634);
+    RUN_TEST(port_source_search_posix_dollar_root_and_tab_words);
     RUN_TEST(port_source_search_unscoped_argv_cancel_deadline_and_output_limit);
 #endif
     RUN_TEST(port_status_reports_cross_repo_never_run);

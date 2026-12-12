@@ -717,8 +717,15 @@ cbm_operation_result_t cbm_snippet_operation_execute(const char *args) {
     }
     cbm_store_free_nodes(matches, count);
     cbm_store_close(store);
+    bool path_like = strchr(qualified_name, '/') != NULL || strchr(qualified_name, '\\') != NULL;
     cbm_operation_arg_free(project);
     cbm_operation_arg_free(qualified_name);
+    if (path_like) {
+        return error_result("symbol not found",
+                            "qualified_name looks like a file path; use 'codebase-memory-cli "
+                            "outline <path>' for a file, or 'codebase-memory-cli search' to "
+                            "find a symbol's qualified_name.");
+    }
     return error_result(
         "symbol not found",
         "Use 'codebase-memory-cli search <term>' first, then pass an exact qualified_name.");

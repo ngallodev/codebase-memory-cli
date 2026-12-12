@@ -1100,9 +1100,12 @@ cbm_operation_result_t cbm_search_operation_execute(const char *args) {
                                    "Core fields are already included and were not duplicated as "
                                    "extra property columns.");
         if (output.total == 0 && !semantic_only && structural) {
-            yyjson_mut_obj_add_str(
-                doc, root, "hint",
-                "No results match the current filters; broaden or remove filters and retry.");
+            const char *hint = file_pattern && strpbrk(file_pattern, "^$|()")
+                                   ? "file_pattern is a glob, not a regex; use * or ? for glob "
+                                     "matching, or use path_filter for regex (e.g. ^src/)."
+                                   : "No results match the current filters; broaden or remove "
+                                     "filters and retry.";
+            yyjson_mut_obj_add_str(doc, root, "hint", hint);
         }
         if (semantic_present) {
             emit_semantic(doc, root, &semantic_page);
