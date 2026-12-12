@@ -1188,10 +1188,26 @@ static int run_named_cli(const cbm_cli_command_alias_t *alias, int argc, char **
         return SKIP_ONE;
     }
     size_t out = 0;
+    char *literal_path = NULL;
     mapped[out++] = (char *)alias->tool_name;
     if (has_positional) {
+        if (strcmp(alias->command, "coverage") == 0) {
+            /* A positional PATH always names one file, including literal commas. */
+            yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+            yyjson_mut_val *paths = doc ? yyjson_mut_arr(doc) : NULL;
+            if (paths && yyjson_mut_arr_add_str(doc, paths, argv[0])) {
+                yyjson_mut_doc_set_root(doc, paths);
+                literal_path = yyjson_mut_write(doc, 0, NULL);
+            }
+            yyjson_mut_doc_free(doc);
+            if (!literal_path) {
+                (void)fprintf(stderr, "error: could not encode coverage path\n");
+                cbm_free(CBM_MEM_CLASS_OTHER, mapped);
+                return SKIP_ONE;
+            }
+        }
         mapped[out++] = (char *)alias->positional_flag;
-        mapped[out++] = argv[0];
+        mapped[out++] = literal_path ? literal_path : argv[0];
         for (int i = 1; i < argc; i++) {
             mapped[out++] = argv[i];
         }
@@ -1201,6 +1217,7 @@ static int run_named_cli(const cbm_cli_command_alias_t *alias, int argc, char **
         }
     }
     int result = run_cli((int)out, mapped, project_locks, maintenance_context, true);
+    free(literal_path);
     cbm_free(CBM_MEM_CLASS_OTHER, mapped);
     return result;
 }

@@ -1079,16 +1079,16 @@ cbm_operation_result_t cbm_trace_operation_execute(const char *args) {
         goto done;
     }
 
-    char generation[96] = "legacy";
-    (void)cbm_store_generation(store, generation, sizeof(generation));
-    bool legacy_generation = strcmp(generation, "legacy") == 0;
+    char generation[96] = "";
+    bool can_page = cbm_store_generation(store, generation, sizeof(generation)) == CBM_STORE_OK &&
+                    strcmp(generation, "legacy") != 0;
     trace_cursor_t cursor = {0};
     bool have_cursor = cursor_text && cursor_text[0];
     uint64_t hash = params_hash(project, function, direction, mode, parameter_name, requested_depth,
                                 include_tests, risk_labels, include_evidence, include_overrides,
                                 requested_limit, args);
     if (have_cursor) {
-        if (legacy_generation) {
+        if (!can_page) {
             result = error_result(
                 "cursor_unsupported",
                 "Re-run with a higher limit or re-index to enable generation-aware cursors.");
@@ -1207,18 +1207,19 @@ render_trace_output:;
     bool engine_saturated = outbound.truncated || inbound.truncated;
     bool edge_data_saturated = outbound.edges_truncated || inbound.edges_truncated;
     char next[192] = "";
-    if (more && !legacy_generation) {
+    if (more && can_page) {
         trace_cursor_t next_cursor = {0};
         (void)snprintf(next_cursor.generation, sizeof(next_cursor.generation), "%s", generation);
         next_cursor.qhash = hash;
-        if (out_more && out_len > 0) {
-            next_cursor.leg = 'o';
-            next_cursor.hop = outbound.visited[out_start + out_len - 1].hop;
-            next_cursor.node_id = outbound.visited[out_start + out_len - 1].node.id;
-        } else if (in_len > 0) {
+        if (in_len > 0) {
             next_cursor.leg = 'i';
             next_cursor.hop = inbound.visited[in_start + in_len - 1].hop;
             next_cursor.node_id = inbound.visited[in_start + in_len - 1].node.id;
+        } else if (out_len > 0) {
+            /* The next row may be the first caller if callees filled the page. */
+            next_cursor.leg = 'o';
+            next_cursor.hop = outbound.visited[out_start + out_len - 1].hop;
+            next_cursor.node_id = outbound.visited[out_start + out_len - 1].node.id;
         }
         if (next_cursor.leg)
             cursor_encode(&next_cursor, next, sizeof(next));
@@ -1287,6 +1288,7 @@ render_trace_output:;
     }
     if (more || engine_saturated || edge_data_saturated || output_budget_hit) {
         yyjson_mut_obj_add_bool(doc, root, "truncated", true);
+        yyjson_mut_obj_add_int(doc, root, "limit", limit);
         yyjson_mut_obj_add_bool(doc, root, "has_more", more);
         yyjson_mut_obj_add_str(doc, root, "truncation_reason",
                                output_budget_hit  ? "output_budget"
@@ -1307,14 +1309,13 @@ render_trace_output:;
             yyjson_mut_obj_add_strcpy(doc, root, "next_cursor", next);
         } else if (more) {
             yyjson_mut_obj_add_str(doc, root, "hint",
-                                   "More rows exist; raise limit because this legacy index cannot "
-                                   "mint a safe cursor.");
+                                   "More rows exist. Raise limit or reindex to enable cursors.");
         } else if (engine_saturated) {
             yyjson_mut_obj_add_str(doc, root, "hint",
                                    "Traversal reached the 5000-node safety ceiling; narrow "
                                    "depth/edge_types or use query for a differently bounded "
                                    "traversal.");
-        } else {
+        } else if (edge_data_saturated) {
             yyjson_mut_obj_add_str(doc, root, "hint",
                                    "Optional edge evidence reached its 5000-edge ceiling; narrow "
                                    "depth/edge_types or disable data_flow/include_evidence.");
@@ -1365,6 +1366,7 @@ render_trace_output:;
                 yyjson_mut_obj_add_bool(floor_doc, floor, "continuation_requires_higher_budget",
                                         true);
             yyjson_mut_obj_add_bool(floor_doc, floor, "truncated", true);
+            yyjson_mut_obj_add_int(floor_doc, floor, "limit", limit);
             yyjson_mut_obj_add_str(floor_doc, floor, "truncation_reason", "output_budget");
             yyjson_mut_obj_add_bool(floor_doc, floor, "output_budget_floor_exceeded", true);
             yyjson_mut_obj_add_uint(floor_doc, floor, "max_output_bytes", output_budget_bytes);

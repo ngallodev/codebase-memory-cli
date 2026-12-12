@@ -136,8 +136,11 @@ static const char *path_freshness(cbm_store_t *store, const char *project, const
      * FILETIME-resolution nanoseconds, so a byte-identical file never matched
      * and every path was reported metadata_changed. */
     cbm_path_info_t info;
-    if (cbm_path_info_utf8(abs_path, &info) != 0)
+    int path_info = cbm_path_info_utf8(abs_path, &info);
+    if (path_info == CBM_PATH_INFO_ABSENT)
         return "missing";
+    if (path_info != CBM_PATH_INFO_OK)
+        return "unavailable";
     if (!cbm_path_within_root(root_path, abs_path)) {
         *outside = true;
         return "outside_project";
@@ -267,6 +270,8 @@ static const char *coverage_status(const cbm_coverage_row_t *rows, int count,
 }
 
 static const char *recommended_action(const char *status, const char *freshness) {
+    if (strcmp(status, "missing_path") == 0)
+        return "verify_path";
     if (!freshness || strcmp(freshness, "metadata_match") != 0)
         return "read_source_and_reindex";
     if (strcmp(status, "partial") == 0)
@@ -416,8 +421,10 @@ cbm_operation_result_t cbm_coverage_operation_execute(const char *args) {
                 have_meta && meta.hash_records_complete && strcmp(freshness, "metadata_match") == 0;
             const char *status =
                 outside ? "outside_project"
-                        : coverage_status(rows, row_count, rel, recording_status,
-                                          generation_matches, lookup_ok, exact_verified);
+                : strcmp(freshness, "missing") == 0
+                    ? "missing_path"
+                    : coverage_status(rows, row_count, rel, recording_status, generation_matches,
+                                      lookup_ok, exact_verified);
             yyjson_mut_obj_add_strcpy(doc, item, "status", status);
             yyjson_mut_obj_add_strcpy(doc, item, "freshness", freshness);
             yyjson_mut_obj_add_strcpy(doc, item, "recommended_action",

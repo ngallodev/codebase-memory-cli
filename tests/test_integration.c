@@ -202,6 +202,58 @@ static char *call_tool(const char *tool, const char *args) {
     return cbm_test_operation_execute(g_srv, tool, args);
 }
 
+static char *integ_cli_flags(const char *tool, int argc, char **argv) {
+    char *args = cbm_cli_build_args_json(tool, argc, argv, NULL);
+    char *reply = args ? call_tool(tool, args) : NULL;
+    free(args);
+    return reply;
+}
+
+TEST(integ_cli_coverage_lists_and_missing_path) {
+    char *repeated[] = {"--project", g_project,  "--paths", "main.py",  "--paths",
+                        "absent.go", "--scopes", ".",       "--scopes", "src"};
+    char *arrays[] = {"--project", g_project,        "--paths", " [\"main.py\",\"absent.go\"]",
+                      "--scopes",  "[\".\",\"src\"]"};
+    char *reply = integ_cli_flags("check_index_coverage", 10, repeated);
+    char *array_reply = integ_cli_flags("check_index_coverage", 6, arrays);
+    ASSERT_NOT_NULL(reply);
+    ASSERT_NOT_NULL(array_reply);
+    ASSERT_STR_EQ(reply, array_reply);
+    free(array_reply);
+
+    yyjson_doc *doc = yyjson_read(reply, strlen(reply), 0);
+    free(reply);
+    ASSERT_NOT_NULL(doc);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    yyjson_val *paths = yyjson_obj_get(root, "paths");
+    ASSERT_EQ(yyjson_arr_size(paths), 2);
+    ASSERT_EQ(yyjson_arr_size(yyjson_obj_get(root, "scopes")), 2);
+    yyjson_val *present = yyjson_arr_get(paths, 0);
+    yyjson_val *missing = yyjson_arr_get(paths, 1);
+    ASSERT_TRUE(yyjson_equals_str(yyjson_obj_get(present, "freshness"), "metadata_match"));
+    ASSERT_TRUE(yyjson_equals_str(yyjson_obj_get(missing, "path"), "absent.go"));
+    ASSERT_TRUE(yyjson_equals_str(yyjson_obj_get(missing, "status"), "missing_path"));
+    ASSERT_TRUE(yyjson_equals_str(yyjson_obj_get(missing, "freshness"), "missing"));
+    ASSERT_TRUE(yyjson_equals_str(yyjson_obj_get(missing, "recommended_action"), "verify_path"));
+    yyjson_doc_free(doc);
+
+    char *comma_list[] = {"--paths=main.py,absent.go"};
+    char *err = NULL;
+    char *args = cbm_cli_build_args_json("check_index_coverage", 1, comma_list, &err);
+    ASSERT_NULL(args);
+    ASSERT_NOT_NULL(err);
+    ASSERT_NOT_NULL(strstr(err, "--paths VALUE --paths VALUE"));
+    free(err);
+
+    char *comma_scopes[] = {"--scopes", "src,tests"};
+    args = cbm_cli_build_args_json("check_index_coverage", 2, comma_scopes, &err);
+    ASSERT_NULL(args);
+    ASSERT_NOT_NULL(err);
+    ASSERT_NOT_NULL(strstr(err, "--scopes VALUE --scopes VALUE"));
+    free(err);
+    PASS();
+}
+
 TEST(integ_index_has_nodes) {
     /* Open the indexed db directly and check node counts */
     cbm_store_t *store = cbm_store_open_path_existing(g_dbpath);
@@ -409,6 +461,72 @@ TEST(integ_mcp_trace_path) {
     /* Either finds the function, or returns not found if name doesn't match exactly */
     ASSERT_TRUE(strstr(resp, "Compute") || strstr(resp, "Multiply") || strstr(resp, "not found"));
     free(resp);
+    PASS();
+}
+
+TEST(integ_cli_trace_cursor_crosses_from_callees_to_callers) {
+    char *flags[] = {"--project", g_project, "--function-name", "Multiply", "--direction", "both",
+                     "--limit",   "1",       "--format",        "json",     "--cursor",    NULL};
+    char *first = integ_cli_flags("trace_path", 10, flags);
+    ASSERT_NOT_NULL(first);
+    yyjson_doc *doc = yyjson_read(first, strlen(first), 0);
+    ASSERT_NOT_NULL(doc);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "callees_total")), 1);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "callers_total")), 1);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "limit")), 1);
+    ASSERT_TRUE(yyjson_is_true(yyjson_obj_get(root, "has_more")));
+    ASSERT_NOT_NULL(strstr(first, "Add"));
+    ASSERT_NULL(strstr(first, "Compute"));
+    const char *cursor = yyjson_get_str(yyjson_obj_get(root, "next_cursor"));
+    ASSERT_NOT_NULL(cursor);
+
+    flags[11] = (char *)cursor;
+    char *second = integ_cli_flags("trace_path", 12, flags);
+    ASSERT_NOT_NULL(second);
+    ASSERT_NOT_NULL(strstr(second, "Compute"));
+    ASSERT_NULL(strstr(second, "Add"));
+    yyjson_doc *last_doc = yyjson_read(second, strlen(second), 0);
+    ASSERT_NOT_NULL(last_doc);
+    yyjson_val *last = yyjson_doc_get_root(last_doc);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(last, "callees_total")), 1);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(last, "callers_total")), 1);
+    ASSERT_FALSE(yyjson_is_true(yyjson_obj_get(last, "has_more")));
+    ASSERT_NULL(yyjson_obj_get(last, "next_cursor"));
+    yyjson_doc_free(last_doc);
+    yyjson_doc_free(doc);
+    free(second);
+    free(first);
+    PASS();
+}
+
+TEST(integ_cli_trace_legacy_index_reports_limit_and_totals) {
+    /* Temporarily hide generation metadata in the real fixture database. */
+    sqlite3 *db = NULL;
+    ASSERT_EQ(sqlite3_open_v2(g_dbpath, &db, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+    int hide = sqlite3_exec(db, "ALTER TABLE store_meta RENAME TO hidden_meta", NULL, NULL, NULL);
+    char *flags[] = {"--project", g_project, "--function-name", "Multiply", "--limit", "1"};
+    char *reply = hide == SQLITE_OK ? integ_cli_flags("trace_path", 6, flags) : NULL;
+    int restore =
+        hide == SQLITE_OK
+            ? sqlite3_exec(db, "ALTER TABLE hidden_meta RENAME TO store_meta", NULL, NULL, NULL)
+            : hide;
+    ASSERT_EQ(sqlite3_close(db), SQLITE_OK);
+    ASSERT_EQ(hide, SQLITE_OK);
+    ASSERT_EQ(restore, SQLITE_OK);
+    ASSERT_NOT_NULL(reply);
+
+    yyjson_doc *doc = yyjson_read(reply, strlen(reply), 0);
+    free(reply);
+    ASSERT_NOT_NULL(doc);
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    ASSERT_TRUE(yyjson_is_true(yyjson_obj_get(root, "truncated")));
+    ASSERT_TRUE(yyjson_equals_str(yyjson_obj_get(root, "truncation_reason"), "page_limit"));
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "limit")), 1);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "callees_total")), 1);
+    ASSERT_EQ(yyjson_get_int(yyjson_obj_get(root, "callers_total")), 1);
+    ASSERT_NULL(yyjson_obj_get(root, "next_cursor"));
+    yyjson_doc_free(doc);
     PASS();
 }
 
@@ -3635,11 +3753,14 @@ SUITE(integration) {
     RUN_TEST(integ_trace_include_overrides_lists_possible_callees);
     RUN_TEST(integ_search_graph_bm25_ranks_exact_name_first);
     RUN_TEST(integ_coverage_freshness_uses_indexer_mtime_source_issue1714);
+    RUN_TEST(integ_cli_coverage_lists_and_missing_path);
     RUN_TEST(integ_mcp_query_graph_functions);
     RUN_TEST(integ_mcp_query_graph_calls);
     RUN_TEST(integ_mcp_get_graph_schema);
     RUN_TEST(integ_mcp_get_architecture);
     RUN_TEST(integ_mcp_trace_path);
+    RUN_TEST(integ_cli_trace_cursor_crosses_from_callees_to_callers);
+    RUN_TEST(integ_cli_trace_legacy_index_reports_limit_and_totals);
     RUN_TEST(integ_mcp_trace_path_cross_service);
     RUN_TEST(integ_mcp_search_code_match_limit_and_budget);
     RUN_TEST(integ_mcp_trace_path_output_budget);
