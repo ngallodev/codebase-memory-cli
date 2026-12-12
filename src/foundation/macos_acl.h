@@ -14,8 +14,8 @@ bool cbm_macos_extended_acl_fd_is_empty(int fd);
  * unrecognized entry fails closed.  Other platforms only validate fd. */
 bool cbm_macos_extended_acl_fd_is_deny_only(int fd);
 
-/* On macOS, replaces fd's extended ACL with an empty ACL and verifies the
- * result through the same anchored descriptor.  Other platforms are a no-op. */
+/* On macOS, ensures fd's extended ACL is empty, writing only if necessary
+ * and verifying any write through the same fd. Other platforms are a no-op. */
 bool cbm_macos_extended_acl_fd_clear(int fd);
 
 #endif

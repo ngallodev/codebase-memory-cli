@@ -733,6 +733,17 @@ static bool main_canonical_cli_tool_is_local_read(const char *tool_name) {
     return operation && operation->read_only;
 }
 
+static bool main_invocation_is_local_read(int argc, char **argv) {
+    /* Only named commands dispatch registry reads in-process. */
+    int command = SKIP_ONE;
+    while (command < argc && strcmp(argv[command], "--profile") == 0) {
+        command++;
+    }
+    const cbm_cli_command_alias_t *alias =
+        command < argc ? cli_command_alias_find(argv[command]) : NULL;
+    return alias && main_canonical_cli_tool_is_local_read(alias->tool_name);
+}
+
 static bool main_canonical_cli_tool_needs_project(const char *tool_name) {
     const cbm_operation_descriptor_t *operation = cbm_operation_find(tool_name);
     return operation && operation->requires_project;
@@ -3308,7 +3319,7 @@ int main(int argc, char **argv) {
         configure_stateless) {
         const char *settings_cache = cbm_resolve_cache_dir();
         if (settings_cache && !cbm_runtime_settings_init(settings_cache)) {
-            (void)fprintf(stderr, "codebase-memory-mcp: could not load saved runtime settings\n");
+            (void)fprintf(stderr, "codebase-memory-cli: could not load saved runtime settings\n");
             return EXIT_FAILURE;
         }
     }
@@ -3440,15 +3451,38 @@ int main(int argc, char **argv) {
         }
         cbm_http_server_set_binary_path(local_executable);
 
-        cohort_status = cbm_version_cohort_acquire(cohort_manager, &local_identity,
-                                                   main_deadline_after(MAIN_STARTUP_TIMEOUT_MS),
-                                                   &cohort_lease, &cohort_conflict);
+        uint64_t admission_deadline = main_deadline_after(MAIN_STARTUP_TIMEOUT_MS);
+        cohort_status = cbm_version_cohort_acquire(
+            cohort_manager, &local_identity, admission_deadline, &cohort_lease, &cohort_conflict);
+        bool read_only_join = !cohort_lease &&
+                              (cohort_status == CBM_VERSION_COHORT_UNSAFE ||
+                               cohort_status == CBM_VERSION_COHORT_IO) &&
+                              main_invocation_is_local_read(argc, argv);
+        if (read_only_join) {
+            cohort_status = cbm_version_cohort_acquire_read_only(cohort_manager, &local_identity,
+                                                                 admission_deadline, &cohort_lease,
+                                                                 &cohort_conflict);
+            if (cohort_status == CBM_VERSION_COHORT_OK ||
+                cohort_status == CBM_VERSION_COHORT_UNVERIFIED) {
+                if (cohort_status == CBM_VERSION_COHORT_UNVERIFIED) {
+                    (void)fprintf(stderr, "codebase-memory-cli: warning: cohort identity record "
+                                          "is empty; using a read-only lifetime lease without "
+                                          "verified build identity\n");
+                }
+                /* Lifetime SH keeps activation from changing the binary or
+                 * cache during this local read. The writable startup
+                 * transition and maintenance monitor are unavailable. */
+                result = handle_subcommand(argc, argv, NULL, NULL);
+                exit_code = result >= 0 ? result : EXIT_FAILURE;
+                goto local_cli_cleanup;
+            }
+        }
         if (cohort_status != CBM_VERSION_COHORT_OK) {
             char message[CBM_DAEMON_CONFLICT_MESSAGE_SIZE];
             bool formatted = cohort_status == CBM_VERSION_COHORT_CONFLICT &&
                              cbm_daemon_conflict_format(&cohort_conflict, message, sizeof(message));
             char remedy[CBM_DAEMON_CONFLICT_REMEDY_SIZE] = "";
-            if (cohort_status == CBM_VERSION_COHORT_CONFLICT) {
+            if (cohort_status == CBM_VERSION_COHORT_CONFLICT && !read_only_join) {
                 (void)cbm_version_cohort_log_conflict(&cohort_conflict);
                 main_conflict_remedy_probe(local_endpoint, &local_identity, NULL, remedy,
                                            sizeof(remedy));

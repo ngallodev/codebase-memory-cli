@@ -38,6 +38,7 @@ struct cbm_private_file_lock {
     int fd;
     pid_t owner_pid;
     cbm_private_file_lock_mode_t mode;
+    bool read_only;
     /* Borrowed; the directory outlives every lock acquired through it. */
     const cbm_private_lock_directory_t *directory;
     char base_name[NAME_MAX + 1];
@@ -172,7 +173,8 @@ static bool private_fd_set_cloexec(int fd) {
     return flags >= 0 && fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0;
 }
 
-static bool private_directory_revalidate(const cbm_private_lock_directory_t *directory) {
+static bool private_directory_revalidate(const cbm_private_lock_directory_t *directory,
+                                         bool read_only) {
     struct stat by_handle;
     struct stat by_path;
     return directory && directory->owner_pid == getpid() && directory->fd >= 0 &&
@@ -181,7 +183,10 @@ static bool private_directory_revalidate(const cbm_private_lock_directory_t *dir
            by_handle.st_dev == directory->device && by_handle.st_ino == directory->inode &&
            by_path.st_dev == directory->device && by_path.st_ino == directory->inode &&
            by_handle.st_uid == geteuid() && by_path.st_uid == geteuid() &&
-           (by_handle.st_mode & 07777) == 0700 && (by_path.st_mode & 07777) == 0700 &&
+           (by_handle.st_mode & 07777) == (by_path.st_mode & 07777) &&
+           /* A prevalidated directory may lose owner write permission. */
+           ((by_handle.st_mode & 07777) == 0700 ||
+            (read_only && (by_handle.st_mode & 07777) == 0500)) &&
            cbm_macos_extended_acl_fd_is_empty(directory->fd);
 }
 
@@ -205,10 +210,11 @@ static bool private_base_name_valid(const char *base_name) {
 }
 
 static bool private_file_revalidate(const cbm_private_lock_directory_t *directory,
-                                    const char *base_name, int fd, const struct stat *expected) {
+                                    const char *base_name, int fd, const struct stat *expected,
+                                    bool read_only) {
     struct stat by_handle;
     struct stat by_path;
-    return private_directory_revalidate(directory) && fstat(fd, &by_handle) == 0 &&
+    return private_directory_revalidate(directory, read_only) && fstat(fd, &by_handle) == 0 &&
            S_ISREG(by_handle.st_mode) && by_handle.st_uid == geteuid() && by_handle.st_nlink == 1 &&
            (by_handle.st_mode & 07777) == 0600 &&
            fstatat(directory->fd, base_name, &by_path, AT_SYMLINK_NOFOLLOW) == 0 &&
@@ -298,9 +304,9 @@ cbm_private_file_lock_status_t cbm_private_lock_directory_adopt_posix(
     return CBM_PRIVATE_FILE_LOCK_OK;
 }
 
-cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire(
+static cbm_private_file_lock_status_t private_file_lock_try_acquire(
     cbm_private_lock_directory_t *directory, const char *base_name,
-    cbm_private_file_lock_mode_t mode, cbm_private_file_lock_t **lock_out) {
+    cbm_private_file_lock_mode_t mode, bool read_only, cbm_private_file_lock_t **lock_out) {
     if (lock_out) {
         *lock_out = NULL;
     }
@@ -308,20 +314,26 @@ cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire(
         (mode != CBM_PRIVATE_FILE_LOCK_SH && mode != CBM_PRIVATE_FILE_LOCK_EX)) {
         return CBM_PRIVATE_FILE_LOCK_UNSAFE;
     }
-    if (!private_directory_revalidate(directory)) {
+    if (!private_directory_revalidate(directory, read_only)) {
         return CBM_PRIVATE_FILE_LOCK_UNSAFE;
     }
     if (!cbm_private_file_lock_fork_guard_enter()) {
         return CBM_PRIVATE_FILE_LOCK_IO;
     }
 
-    int flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+    int flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
     bool created = false;
-    int fd = openat(directory->fd, base_name, flags | O_CREAT | O_EXCL, 0600);
-    if (fd >= 0) {
-        created = true;
-    } else if (errno == EEXIST) {
-        fd = openat(directory->fd, base_name, flags);
+    int fd;
+    if (read_only) {
+        fd = openat(directory->fd, base_name, flags | O_RDONLY);
+    } else {
+        flags |= O_RDWR;
+        fd = openat(directory->fd, base_name, flags | O_CREAT | O_EXCL, 0600);
+        if (fd >= 0) {
+            created = true;
+        } else if (errno == EEXIST) {
+            fd = openat(directory->fd, base_name, flags);
+        }
     }
     if (fd < 0) {
         cbm_private_file_lock_status_t status = private_open_failure_status(directory, base_name);
@@ -334,7 +346,7 @@ cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire(
     if (initial_ok && created) {
         initial_ok = fchmod(fd, 0600) == 0 && fstat(fd, &initial) == 0;
     }
-    if (!initial_ok || !private_file_revalidate(directory, base_name, fd, &initial)) {
+    if (!initial_ok || !private_file_revalidate(directory, base_name, fd, &initial, read_only)) {
         (void)close(fd);
         cbm_private_file_lock_fork_guard_leave();
         return CBM_PRIVATE_FILE_LOCK_UNSAFE;
@@ -349,6 +361,7 @@ cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire(
     lock->fd = fd;
     lock->owner_pid = getpid();
     lock->mode = mode;
+    lock->read_only = read_only;
     lock->directory = directory;
     memcpy(lock->base_name, base_name, strlen(base_name) + 1);
 
@@ -370,7 +383,7 @@ cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire(
     directory->test_fail_post_acquire_once = false;
     directory->test_fail_post_acquire_unlock = false;
     directory->test_fail_post_acquire_close = false;
-    if (forced_cleanup || !private_file_revalidate(directory, base_name, fd, &initial)) {
+    if (forced_cleanup || !private_file_revalidate(directory, base_name, fd, &initial, read_only)) {
         cbm_private_file_lock_status_t failure_status =
             forced_cleanup ? CBM_PRIVATE_FILE_LOCK_IO : CBM_PRIVATE_FILE_LOCK_UNSAFE;
         lock->test_fail_unlock_once = fail_cleanup_unlock;
@@ -453,7 +466,7 @@ cbm_private_file_lock_status_t cbm_private_file_lock_payload_write(cbm_private_f
                                                                    const void *buffer,
                                                                    size_t length) {
     if (!lock || !buffer || length == 0 || length > PRIVATE_FILE_LOCK_PAYLOAD_CAP ||
-        lock->mode != CBM_PRIVATE_FILE_LOCK_EX) {
+        lock->read_only || lock->mode != CBM_PRIVATE_FILE_LOCK_EX) {
         return CBM_PRIVATE_FILE_LOCK_UNSAFE;
     }
     if (!cbm_private_file_lock_fork_guard_enter()) {
@@ -537,8 +550,9 @@ cbm_private_file_lock_status_t cbm_private_file_lock_touch(cbm_private_file_lock
     if (lock->fd >= 0 && !lock->unlocked && lock->owner_pid == getpid() && lock->directory &&
         private_lock_is_tracked(lock)) {
         int identity = private_held_identity(lock);
-        status = identity > 0   ? (futimens(lock->fd, NULL) == 0 ? CBM_PRIVATE_FILE_LOCK_OK
-                                                                 : CBM_PRIVATE_FILE_LOCK_IO)
+        status = identity > 0
+                     ? (lock->read_only || futimens(lock->fd, NULL) == 0 ? CBM_PRIVATE_FILE_LOCK_OK
+                                                                         : CBM_PRIVATE_FILE_LOCK_IO)
                  : identity < 0 ? CBM_PRIVATE_FILE_LOCK_IO
                                 : CBM_PRIVATE_FILE_LOCK_UNSAFE;
     }
@@ -763,6 +777,7 @@ struct cbm_private_file_lock {
     HANDLE handle;
     OVERLAPPED range;
     cbm_private_file_lock_mode_t mode;
+    bool read_only;
     bool unlocked;
     bool test_fail_unlock_once;
     bool test_fail_close_once;
@@ -1341,9 +1356,9 @@ cbm_private_file_lock_status_t cbm_private_lock_directory_adopt_windows(
     return CBM_PRIVATE_FILE_LOCK_OK;
 }
 
-cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire(
+static cbm_private_file_lock_status_t private_file_lock_try_acquire(
     cbm_private_lock_directory_t *directory, const char *base_name,
-    cbm_private_file_lock_mode_t mode, cbm_private_file_lock_t **lock_out) {
+    cbm_private_file_lock_mode_t mode, bool read_only, cbm_private_file_lock_t **lock_out) {
     if (lock_out) {
         *lock_out = NULL;
     }
@@ -1362,10 +1377,11 @@ cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire(
         free(path);
         return CBM_PRIVATE_FILE_LOCK_IO;
     }
-    HANDLE handle =
-        CreateFileW(path, GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE, &directory->security.attributes,
-                    OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    DWORD access = GENERIC_READ | READ_CONTROL;
+    HANDLE handle = CreateFileW(
+        path, read_only ? access : access | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        read_only ? NULL : &directory->security.attributes, read_only ? OPEN_EXISTING : OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (handle == INVALID_HANDLE_VALUE) {
         cbm_private_file_lock_status_t status = private_win_open_failure_status(path);
         cbm_private_file_lock_fork_guard_leave();
@@ -1402,6 +1418,7 @@ cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire(
     }
     lock->handle = handle;
     lock->mode = mode;
+    lock->read_only = read_only;
 
     DWORD flags = LOCKFILE_FAIL_IMMEDIATELY;
     if (mode == CBM_PRIVATE_FILE_LOCK_EX) {
@@ -1503,7 +1520,7 @@ cbm_private_file_lock_status_t cbm_private_file_lock_payload_write(cbm_private_f
                                                                    const void *buffer,
                                                                    size_t length) {
     if (!lock || !buffer || length == 0 || length > PRIVATE_FILE_LOCK_PAYLOAD_CAP ||
-        lock->mode != CBM_PRIVATE_FILE_LOCK_EX) {
+        lock->read_only || lock->mode != CBM_PRIVATE_FILE_LOCK_EX) {
         return CBM_PRIVATE_FILE_LOCK_UNSAFE;
     }
     if (!cbm_private_file_lock_fork_guard_enter()) {
@@ -1723,3 +1740,15 @@ cbm_private_fork_wait_status_t cbm_private_fork_condition_wait_until_while_guard
 }
 
 #endif
+
+cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire(
+    cbm_private_lock_directory_t *directory, const char *base_name,
+    cbm_private_file_lock_mode_t mode, cbm_private_file_lock_t **lock_out) {
+    return private_file_lock_try_acquire(directory, base_name, mode, false, lock_out);
+}
+
+cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire_read_only(
+    cbm_private_lock_directory_t *directory, const char *base_name,
+    cbm_private_file_lock_mode_t mode, cbm_private_file_lock_t **lock_out) {
+    return private_file_lock_try_acquire(directory, base_name, mode, true, lock_out);
+}

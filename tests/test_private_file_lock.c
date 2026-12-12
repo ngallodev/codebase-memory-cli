@@ -251,6 +251,80 @@ TEST(private_file_lock_payload_requires_exclusive_write_and_survives_reopen) {
     PASS();
 }
 
+TEST(private_file_lock_read_only_acquires_existing_file_without_writes) {
+#ifndef _WIN32
+    if (geteuid() == 0) {
+        SKIP_PLATFORM("POSIX root bypasses chmod write restrictions");
+    }
+#endif
+    private_lock_fixture_t fixture;
+    ASSERT_TRUE(private_lock_fixture_start(&fixture));
+    char path[PRIVATE_LOCK_TEST_PATH_CAP];
+    ASSERT_TRUE(private_lock_path(path, &fixture, "payload.lock"));
+    const char payload[] = "existing lock record";
+    cbm_private_file_lock_t *writer = NULL;
+    cbm_private_file_lock_t *reader = NULL;
+    ASSERT_EQ(cbm_private_file_lock_try_acquire(fixture.directory, "payload.lock",
+                                                CBM_PRIVATE_FILE_LOCK_EX, &writer),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(cbm_private_file_lock_payload_write(writer, payload, sizeof(payload)),
+              CBM_PRIVATE_FILE_LOCK_OK);
+#ifndef _WIN32
+    const struct timespec stale_times[2] = {{.tv_sec = 1}, {.tv_sec = 1}};
+    ASSERT_EQ(utimensat(AT_FDCWD, path, stale_times, 0), 0);
+    ASSERT_EQ(chmod(fixture.root, 0500), 0);
+#endif
+    ASSERT_EQ(cbm_private_file_lock_try_acquire_read_only(fixture.directory, "missing.lock",
+                                                          CBM_PRIVATE_FILE_LOCK_SH, &reader),
+              CBM_PRIVATE_FILE_LOCK_IO);
+    ASSERT_NULL(reader);
+    ASSERT_EQ(cbm_private_file_lock_try_acquire_read_only(fixture.directory, "payload.lock",
+                                                          CBM_PRIVATE_FILE_LOCK_SH, &reader),
+              CBM_PRIVATE_FILE_LOCK_BUSY);
+    ASSERT_NULL(reader);
+    ASSERT_EQ(cbm_private_file_lock_release(&writer), CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(cbm_private_file_lock_try_acquire_read_only(fixture.directory, "payload.lock",
+                                                          CBM_PRIVATE_FILE_LOCK_SH, &reader),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(cbm_private_file_lock_try_acquire_read_only(fixture.directory, "payload.lock",
+                                                          CBM_PRIVATE_FILE_LOCK_EX, &writer),
+              CBM_PRIVATE_FILE_LOCK_BUSY);
+    ASSERT_NULL(writer);
+    ASSERT_EQ(cbm_private_file_lock_release(&reader), CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(cbm_private_file_lock_try_acquire_read_only(fixture.directory, "payload.lock",
+                                                          CBM_PRIVATE_FILE_LOCK_EX, &reader),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(cbm_private_file_lock_payload_write(reader, "other", sizeof("other")),
+              CBM_PRIVATE_FILE_LOCK_UNSAFE);
+    ASSERT_EQ(cbm_private_file_lock_touch(reader), CBM_PRIVATE_FILE_LOCK_OK);
+    char readback[sizeof(payload)];
+    size_t length = 0;
+    ASSERT_EQ(cbm_private_file_lock_payload_read(reader, readback, sizeof(readback), &length),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(length, sizeof(payload));
+    ASSERT_TRUE(memcmp(payload, readback, sizeof(payload)) == 0);
+    ASSERT_EQ(cbm_private_file_lock_release(&reader), CBM_PRIVATE_FILE_LOCK_OK);
+#ifndef _WIN32
+    struct stat status;
+    ASSERT_EQ(stat(path, &status), 0);
+    ASSERT_EQ(status.st_mtime, stale_times[1].tv_sec);
+    ASSERT_EQ(status.st_mode & 07777, 0600);
+    ASSERT_EQ(chmod(path, 0400), 0);
+    ASSERT_EQ(cbm_private_file_lock_try_acquire_read_only(fixture.directory, "payload.lock",
+                                                          CBM_PRIVATE_FILE_LOCK_SH, &reader),
+              CBM_PRIVATE_FILE_LOCK_UNSAFE);
+    ASSERT_NULL(reader);
+    ASSERT_EQ(stat(path, &status), 0);
+    ASSERT_EQ(status.st_mode & 07777, 0400);
+    ASSERT_TRUE(private_lock_path(path, &fixture, "missing.lock"));
+    ASSERT_EQ(stat(path, &status), -1);
+    ASSERT_EQ(errno, ENOENT);
+    ASSERT_EQ(chmod(fixture.root, 0700), 0);
+#endif
+    private_lock_fixture_finish(&fixture);
+    PASS();
+}
+
 #ifndef _WIN32
 static bool private_lock_fd_write_byte(int fd, char value) {
     ssize_t written;
@@ -1058,6 +1132,7 @@ TEST(private_file_lock_fork_child_cannot_unlock_or_retain_parent_lock) {
 SUITE(private_file_lock) {
     RUN_TEST(private_file_lock_shared_and_exclusive_matrix);
     RUN_TEST(private_file_lock_payload_requires_exclusive_write_and_survives_reopen);
+    RUN_TEST(private_file_lock_read_only_acquires_existing_file_without_writes);
     RUN_TEST(private_file_lock_unlock_failure_retains_retryable_lock);
     RUN_TEST(private_file_lock_close_failure_retries_without_duplicate_unlock);
     RUN_TEST(private_file_lock_consumed_close_error_never_retries_recycled_fd);
