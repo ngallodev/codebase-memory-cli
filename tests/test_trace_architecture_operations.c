@@ -473,6 +473,36 @@ static char *tao_architecture_wait(tao_guard_t *guard, const char *args) {
     }
 }
 
+TEST(get_architecture_system_structure_non_utf8_path) {
+    tao_fixture_t fx;
+    ASSERT_TRUE(tao_fixture_open(&fx));
+    cbm_store_t *store = cbm_store_open_path(fx.db_path);
+    ASSERT_NOT_NULL(store);
+    ASSERT_EQ(cbm_store_upsert_project(store, TAO_PROJECT, fx.cache), CBM_STORE_OK);
+    cbm_node_t entry = {.project = TAO_PROJECT,
+                        .label = "Function",
+                        .name = "main",
+                        .qualified_name = TAO_PROJECT ".src.caf\xE9.main.main",
+                        .file_path = "src/caf\xE9/main.c",
+                        .start_line = 1,
+                        .end_line = 3,
+                        .properties_json = "{\"is_entry_point\":true}"};
+    ASSERT_GT(cbm_store_upsert_node(store, &entry), 0);
+    cbm_store_close(store);
+
+    tao_guard_t guard = {0};
+    char *text = tao_architecture_wait(&guard, "{\"project\":\"" TAO_PROJECT
+                                               "\",\"aspects\":[\"system_structure\"]}");
+    cbm_architecture_jobs_shared_release();
+    tao_fixture_close(&fx);
+    ASSERT_NOT_NULL(text);
+    ASSERT_NOT_NULL(strstr(text, "\"status\":\"ready\""));
+    ASSERT_NOT_NULL(strstr(text, "\"result\":"));
+    ASSERT_NOT_NULL(strstr(text, "src/caf\xEF\xBF\xBD/main.c"));
+    free(text);
+    PASS();
+}
+
 /* The behaviour-evidence flag is part of the job-cache key: a result computed
  * without evidence is never served for a request with it, or the reverse. */
 TEST(get_architecture_behavior_evidence_cache_isolation) {
@@ -554,4 +584,5 @@ SUITE(trace_architecture_operations) {
     RUN_TEST(get_architecture_catalog_lists_system_structure);
     RUN_TEST(get_architecture_behavior_evidence_validation);
     RUN_TEST(get_architecture_behavior_evidence_cache_isolation);
+    RUN_TEST(get_architecture_system_structure_non_utf8_path);
 }

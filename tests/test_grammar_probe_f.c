@@ -1730,7 +1730,7 @@ TEST(probe_mcp_trace_deploy) {
  * chart the trace reaches `manifests`, then `rollout` and the workflow
  * running it; out from `rollout` it reaches the chart. The call graph mode
  * does not follow a prerequisite. */
-TEST(probe_mcp_trace_deploy_follows_make_prerequisites) {
+TEST(probe_trace_deploy_follows_make_prerequisites) {
     static const GpfFile files[] = {
         {"charts/web/Chart.yaml", "apiVersion: v2\nname: web-app\nversion: 0.1.0\n"},
         {"Makefile", "rollout: manifests\n"
@@ -8024,7 +8024,7 @@ SUITE(grammar_probe_f) {
     RUN_TEST(probe_compose_service_files_are_file_references);
     RUN_TEST(probe_compose_service_files_resolve_from_the_compose_directory);
     RUN_TEST(probe_mcp_trace_deploy);
-    RUN_TEST(probe_mcp_trace_deploy_follows_make_prerequisites);
+    RUN_TEST(probe_trace_deploy_follows_make_prerequisites);
     RUN_TEST(probe_dockerfile_bases_are_images);
     RUN_TEST(probe_image_without_registry_host_stays_unknown);
     RUN_TEST(probe_dockerfile_variants_are_dockerfiles);

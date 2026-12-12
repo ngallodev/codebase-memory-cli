@@ -5753,6 +5753,25 @@ TEST(cli_skill_files_content) {
     ASSERT(strstr(sk[0].content, "Verify") != NULL);
     ASSERT(strstr(sk[0].content, "Auditor") != NULL);
     ASSERT(strstr(sk[0].content, "search_graph") == NULL);
+    ASSERT(strstr(sk[0].content, "codebase-memory-cli query 'MATCH (f:Function)") != NULL);
+    ASSERT(strstr(sk[0].content, "NOT EXISTS { (f)<-[:CALL_REFERENCE]-() }") != NULL);
+    ASSERT(strstr(sk[0].content, "--semantic-query '[\"handle\",\"scan\"]'") != NULL);
+    const char *commands[] = {
+        "index",    "status",        "search",  "trace",          "snippet",
+        "coverage", "projects",      "schema",  "query",          "architecture",
+        "changes",  "source-search", "outline", "delete-project", "manage-adr",
+        "compare",  "ingest-traces",
+    };
+    const char *inventory = strstr(sk[0].content, "## Core commands\n\n");
+    ASSERT_NOT_NULL(inventory);
+    const char *inventory_end = strstr(inventory + strlen("## Core commands\n\n"), "\n\n");
+    ASSERT_NOT_NULL(inventory_end);
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+        char command[32];
+        snprintf(command, sizeof(command), "`%s`", commands[i]);
+        const char *listed = strstr(inventory, command);
+        ASSERT_TRUE(listed && listed < inventory_end);
+    }
 
     PASS();
 }

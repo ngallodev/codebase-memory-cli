@@ -129,7 +129,7 @@ for the complete flags; writes require `--mode update` or `--mode set_sections`.
 
 ## Agent workflow
 
-The shipped Codebase Memory skill teaches a graph-first evidence loop rather than a tool-name inventory:
+The shipped Codebase Memory skill lists the core CLI commands and teaches a graph-first evidence loop.
 
 1. `projects` / `status` — establish project and freshness.
 2. `search` — discover candidate symbols.
@@ -137,6 +137,14 @@ The shipped Codebase Memory skill teaches a graph-first evidence loop rather tha
 4. `trace` — establish callers, callees, and likely impact.
 5. `coverage` — establish where graph evidence is trustworthy.
 6. Fall back to direct source reads/grep for literals, configs, non-code files, or every reported coverage gap.
+
+To find dead-code candidates, use separate inbound `NOT EXISTS` clauses for `CALLS` and
+`CALL_REFERENCE` in `codebase-memory-cli query`. Verify entry points, dynamic dispatch,
+framework conventions, and index coverage before removing code.
+
+For semantic search on a moderate or full index, pass individual keywords with
+`codebase-memory-cli search --semantic-query '["handle","scan"]'`. Results use the
+minimum cosine score across keywords. Use the positional search query for BM25.
 
 The skill preserves three evidence levels:
 
