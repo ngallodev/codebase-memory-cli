@@ -165,7 +165,8 @@ static bool py_namespace_fact_valid(const CBMPyNamespaceFact *f) {
     case CBM_PY_NS_UNKNOWN:
         return !f->local_name && !f->module_name && !f->member_name &&
                (f->reason == CBM_PY_NS_REASON_COMPOUND || f->reason == CBM_PY_NS_REASON_EFFECT ||
-                f->reason == CBM_PY_NS_REASON_UNSUPPORTED || f->reason == CBM_PY_NS_REASON_PARSE);
+                f->reason == CBM_PY_NS_REASON_UNSUPPORTED || f->reason == CBM_PY_NS_REASON_PARSE ||
+                f->reason == CBM_PY_NS_REASON_IMPORT);
     case CBM_PY_NS_ALL_UNKNOWN:
         return !f->local_name && !f->module_name && !f->member_name &&
                (f->reason == CBM_PY_NS_REASON_VALUE || f->reason == CBM_PY_NS_REASON_EFFECT ||
@@ -881,7 +882,7 @@ void cbm_alloc_init(void) {
     /* sqlite3. SQLITE_CONFIG_MALLOC MUST run before sqlite3_initialize / the
      * first sqlite3_open* — otherwise sqlite3_config returns SQLITE_MISUSE
      * silently and the binding is ignored. cbm_alloc_init() runs as the very
-     * first statement of main(), before cbm_mcp_server_new → cbm_store_open*. */
+     * first statement of main(), before the operation store opens SQLite. */
     static sqlite3_mem_methods cbm_sqlite_mem = {
         cbm_sqlite_malloc,      /* xMalloc */
         cbm_sqlite_free,        /* xFree */

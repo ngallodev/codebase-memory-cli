@@ -727,6 +727,33 @@ TEST(extract_cfml_tag_issue38) {
     PASS();
 }
 
+TEST(extract_cfml_template_imports) {
+    CBMFileResult *r = extract("<!--- <cfinclude template='comment.cfm'> --->\n"
+                               "<cfinclude template=\"local.cfm\">\n"
+                               "<cfif true>\n"
+                               "    <CFMODULE Name='ignored' TEMPLATE='/views/panel.cfm' />\n"
+                               "<cfelse>\n"
+                               "    <CFINCLUDE TEMPLATE='partials/#var#.cfm' />\n"
+                               "</cfif>\n"
+                               "<cfsetting template='unrelated.cfm'>\n"
+                               "<cfmodule name='tags.only'>\n"
+                               "<cfinclude template=missing.cfm />\n"
+                               "<cfinclude template='o''brien.cfm' />\n"
+                               "<cfinclude template=\"a\"\"b.cfm\" />\n",
+                               CBM_LANG_CFML, "app", "index.cfm");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(r->imports.count, 6);
+    const char *const paths[] = {"local.cfm",   "/views/panel.cfm", "partials/#var#.cfm",
+                                 "missing.cfm", "o'brien.cfm",      "a\"b.cfm"};
+    for (int i = 0; i < r->imports.count; i++) {
+        const CBMImport *imp = &r->imports.items[i];
+        ASSERT_STR_EQ(imp->module_path, paths[i]);
+        ASSERT_EQ(imp->kind, CBM_IMPORT_KIND_TEMPLATE);
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
 /* --- CFML tag dialect: script functions inside a <cfscript> block of a tag
  * component. The HTML-derived cfml grammar keeps the <cfscript> body as an
  * opaque cf_script_content token, so these functions only surface once the
@@ -737,16 +764,17 @@ TEST(extract_cfml_tag_issue38) {
  * the cfml grammar) does not prevent recovery of the functions. --- */
 TEST(extract_cfml_embedded_cfscript_defs) {
     /* Source layout (1-based lines): 1 <cfcomponent>, 2 <cfsetting>, 3 <cfscript>,
-     * 4 greet(), 7 addTwo(), 10 </cfscript>, 11 <cffunction tagPing>, 14 close. */
+     * 4 greet(), 7 addTwo(), 10 import, 11 </cfscript>, 12 <cffunction tagPing>. */
     CBMFileResult *r = extract("<cfcomponent>\n"
                                "<cfsetting requesttimeout=\"10\">\n"
                                "<cfscript>\n"
                                "    public string function greet(string who) {\n"
-                               "        return \"hi \" & who;\n"
+                               "        return createObject(\"component\", who);\n"
                                "    }\n"
                                "    private numeric function addTwo(numeric a) {\n"
                                "        return a + 2;\n"
                                "    }\n"
+                               "    import services.Greeter;\n"
                                "</cfscript>\n"
                                "<cffunction name=\"tagPing\" returntype=\"string\">\n"
                                "    <cfreturn \"pong\">\n"
@@ -757,6 +785,10 @@ TEST(extract_cfml_embedded_cfscript_defs) {
     /* Script functions inside <cfscript> are recovered ... */
     ASSERT(has_def(r, "Function", "greet"));
     ASSERT(has_def(r, "Function", "addTwo"));
+    ASSERT(has_call(r, "createObject"));
+    ASSERT_EQ(r->imports.count, 1);
+    ASSERT_STR_EQ(r->imports.items[0].module_path, "services.Greeter");
+    ASSERT_EQ(r->imports.items[0].kind, CBM_IMPORT_KIND_DEFAULT);
     /* ... alongside the tag-dialect <cffunction> in the same component. */
     ASSERT(has_def(r, "Function", "tagPing"));
     /* Line numbers are remapped from block-relative back to host-file lines. */
@@ -960,6 +992,66 @@ TEST(java_enum_dedup_preserves_calls_issue1234) {
  *   1) the field loop returned on the first match → only the superclass
  *      was emitted, the interfaces were dropped.
  *   2) the emitted name was the full field text including the keyword. */
+/* An interface's (and a class's implements) type list with qualified names:
+ * each is recorded as written, without the keyword, and none is lost next to
+ * a generic one. Before the fix a qualified name in a type_list was skipped:
+ * `interface I2 extends i1.I1` fell to the raw text "extends i1.I1" and
+ * `extends i1.I1, java.lang.Comparable<String>` kept only the generic. */
+static int java_bases_are(const char *src, const char *name, const char *const *want) {
+    CBMFileResult *r = extract(src, CBM_LANG_JAVA, "t", "T.java");
+    if (!r || r->has_error) {
+        return 0;
+    }
+    const CBMDefinition *d = NULL;
+    for (int i = 0; i < r->defs.count && !d; i++) {
+        if (strcmp(r->defs.items[i].name, name) == 0) {
+            d = &r->defs.items[i];
+        }
+    }
+    /* As a set: a class's `implements` list is collected twice (the
+     * `interfaces` field and the `super_interfaces` child are one node),
+     * main's behaviour for simple names too. Every wanted name is there and
+     * nothing else is. */
+    int ok = d && d->base_classes;
+    for (int w = 0; ok && want[w]; w++) {
+        bool seen = false;
+        for (int i = 0; d->base_classes[i] && !seen; i++) {
+            seen = strcmp(d->base_classes[i], want[w]) == 0;
+        }
+        ok = seen;
+    }
+    for (int i = 0; ok && d->base_classes[i]; i++) {
+        bool wanted = false;
+        for (int w = 0; want[w] && !wanted; w++) {
+            wanted = strcmp(d->base_classes[i], want[w]) == 0;
+        }
+        ok = wanted;
+    }
+    if (!ok) {
+        printf("\n  %s: bases", name);
+        for (int i = 0; d && d->base_classes && d->base_classes[i]; i++) {
+            printf(" [%s]", d->base_classes[i]);
+        }
+        printf("\n");
+    }
+    cbm_free_result(r);
+    return ok;
+}
+
+TEST(java_qualified_type_list_bases) {
+    static const char *const one[] = {"i1.I1", NULL};
+    static const char *const two[] = {"i1.I1", "java.lang.Comparable", NULL};
+    static const char *const gen[] = {"a.b.Box", "I1", NULL};
+    static const char *const cls[] = {"d1.Top1", "i1.I1", "java.io.Closeable", NULL};
+    ASSERT_TRUE(java_bases_are("interface I2 extends i1.I1 { }", "I2", one));
+    ASSERT_TRUE(
+        java_bases_are("interface I7 extends i1.I1, java.lang.Comparable<String> { }", "I7", two));
+    ASSERT_TRUE(java_bases_are("interface I8 extends a.b.Box<String>, I1 { }", "I8", gen));
+    ASSERT_TRUE(java_bases_are("class C extends d1.Top1 implements i1.I1, java.io.Closeable { }",
+                               "C", cls));
+    PASS();
+}
+
 TEST(java_class_extends_and_implements) {
     CBMFileResult *r = extract("public class DefaultLinkTool extends DefaultDiagramTool implements "
                                "ILinkTool, Closeable { }",
@@ -1836,6 +1928,53 @@ static const char *def_return_type(CBMFileResult *r, const char *name) {
         }
     }
     return NULL;
+}
+
+/* tree-sitter-c-sharp names a method's return type `returns`, not `type`. */
+TEST(csharp_method_return_type) {
+    CBMFileResult *r = extract("using System.Threading.Tasks;\n"
+                               "namespace App { public class Basket {\n"
+                               "  public async Task<Basket> AddItem(int id) { return this; }\n"
+                               "  public decimal Total() { return 0m; }\n"
+                               "  public void Clear() {}\n"
+                               "  public string[] Names() => new string[0];\n"
+                               "  public Basket() {}\n"
+                               "} }",
+                               CBM_LANG_CSHARP, "t", "Basket.cs");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_STR_EQ(def_return_type(r, "AddItem"), "Task<Basket>");
+    ASSERT_STR_EQ(def_return_type(r, "Total"), "decimal");
+    ASSERT_STR_EQ(def_return_type(r, "Clear"), "void");
+    ASSERT_STR_EQ(def_return_type(r, "Names"), "string[]");
+    cbm_free_result(r);
+    PASS();
+}
+
+/* Methods in an `impl` block publish their declared return type like a free
+ * `fn` does; a method without `->` has none. */
+TEST(rust_impl_method_return_type) {
+    CBMFileResult *r =
+        extract("struct Matcher;\n"
+                "pub fn free() -> u8 { 0 }\n"
+                "impl Matcher {\n"
+                "    pub fn build(&self, p: &str) -> Result<Matcher, Error> { todo!() }\n"
+                "    fn name(&self) -> &'static str { \"m\" }\n"
+                "    fn reset(&mut self) {}\n"
+                "}\n"
+                "impl Clone for Matcher {\n"
+                "    fn clone(&self) -> Self { Matcher }\n"
+                "}\n",
+                CBM_LANG_RUST, "t", "matcher.rs");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_STR_EQ(def_return_type(r, "free"), "u8");
+    ASSERT_STR_EQ(def_return_type(r, "build"), "Result<Matcher, Error>");
+    ASSERT_STR_EQ(def_return_type(r, "name"), "&'static str");
+    ASSERT_STR_EQ(def_return_type(r, "clone"), "Self");
+    ASSERT_NULL(def_return_type(r, "reset"));
+    cbm_free_result(r);
+    PASS();
 }
 
 /* A member's name is the identifier at the bottom of its declarator, and its
@@ -7839,6 +7978,102 @@ TEST(extract_python_bare_decorator_route_rules) {
     PASS();
 }
 
+/* Issue #3118: a grpc-gateway service declares the HTTP route of each rpc in
+ * its `google.api.http` option. The primary binding is the rpc's route, next
+ * to any other option and whatever the key order; `additional_bindings` is
+ * not read. */
+TEST(extract_proto_http_route_issue3118) {
+    CBMFileResult *r = extract(
+        "syntax = \"proto3\";\n"
+        "package zitadel.action.v2;\n"
+        "import \"google/api/annotations.proto\";\n"
+        "service ActionService {\n"
+        "  rpc CreateTarget (CreateTargetRequest) returns (CreateTargetResponse) {\n"
+        "    option (google.api.http) = {\n"
+        "      post: \"/v2/actions/targets\"\n"
+        "      body: \"*\"\n"
+        "    };\n"
+        "    option (zitadel.protoc_gen_zitadel.v2.options) = {\n"
+        "      auth_option: { permission: \"action.target.write\" }\n"
+        "    };\n"
+        "  }\n"
+        "  rpc GetTarget (GetTargetRequest) returns (GetTargetResponse) {\n"
+        "    option (google.api.http) = { get: \"/v2/actions/targets/{id}\" };\n"
+        "  }\n"
+        "  rpc RemoveRole (R) returns (R) {\n"
+        "    option (google.api.http) = {\n"
+        "      body: \"*\"; delete: \"/projects/{project_id}/roles/{role_key=**}\"\n"
+        "    };\n"
+        "  }\n"
+        "  rpc SetSecuritySettings (R) returns (R) {\n"
+        "    option (google.api.http) = {\n"
+        "      put: \"/v2/settings/security\";\n"
+        "      body: \"*\"\n"
+        "      additional_bindings { put: \"/v2/policies/security\"; body: \"*\" }\n"
+        "    };\n"
+        "  }\n"
+        "  rpc Patch (R) returns (R) { option (google.api.http) = { patch: \"/v2/x/{id}\" }; }\n"
+        "}\n"
+        "message R { string id = 1; }\n",
+        CBM_LANG_PROTOBUF, "t", "action_service.proto");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+
+    static const struct {
+        const char *rpc, *method, *path;
+    } want[] = {
+        {"CreateTarget", "POST", "/v2/actions/targets"},
+        {"GetTarget", "GET", "/v2/actions/targets/{id}"},
+        {"RemoveRole", "DELETE", "/projects/{project_id}/roles/{role_key=**}"},
+        {"SetSecuritySettings", "PUT", "/v2/settings/security"},
+        {"Patch", "PATCH", "/v2/x/{id}"},
+    };
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        const CBMDefinition *d = find_def_by_name(r, want[i].rpc);
+        ASSERT_NOT_NULL(d);
+        ASSERT_STR_EQ(d->route_method, want[i].method);
+        ASSERT_STR_EQ(d->route_path, want[i].path);
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
+/* Same issue: no route unless the option is `google.api.http`, the binding
+ * uses a standard verb, and the path is rooted with every variable inside one
+ * segment (a `{name=..}` variable whose pattern spans segments has no
+ * single-segment form). */
+TEST(extract_proto_http_route_no_fabrication_issue3118) {
+    CBMFileResult *r = extract(
+        "syntax = \"proto3\";\n"
+        "service S {\n"
+        "  rpc Plain (R) returns (R);\n"
+        "  rpc NoOption (R) returns (R) { option deprecated = true; }\n"
+        "  rpc OtherOption (R) returns (R) { option (other.http) = { get: \"/v2/other\" }; }\n"
+        "  rpc Custom (R) returns (R) {\n"
+        "    option (google.api.http) = { custom: { kind: \"HEAD\" path: \"/v2/head\" } };\n"
+        "  }\n"
+        "  rpc Spanning (R) returns (R) {\n"
+        "    option (google.api.http) = { get: \"/v1/{name=projects/*}/x\" };\n"
+        "  }\n"
+        "  rpc Relative (R) returns (R) { option (google.api.http) = { get: \"v2/relative\" }; }\n"
+        "  rpc BodyOnly (R) returns (R) { option (google.api.http) = { body: \"*\" }; }\n"
+        "}\n"
+        "message R { string id = 1; }\n",
+        CBM_LANG_PROTOBUF, "t", "s.proto");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    static const char *const rpcs[] = {"Plain",    "NoOption", "OtherOption", "Custom",
+                                       "Spanning", "Relative", "BodyOnly"};
+    for (size_t i = 0; i < sizeof(rpcs) / sizeof(rpcs[0]); i++) {
+        const CBMDefinition *d = find_def_by_name(r, rpcs[i]);
+        ASSERT_NOT_NULL(d);
+        ASSERT_NULL(d->route_path);
+        ASSERT_NULL(d->route_method);
+    }
+    cbm_free_result(r);
+    PASS();
+}
+
 /* Issue #2090: Solidity modifier_invocation tracked as decorator. */
 TEST(solidity_modifier_decorator) {
     CBMFileResult *r = extract("pragma solidity ^0.8.0;\n"
@@ -9348,6 +9583,101 @@ TEST(extract_ts_url_fold_no_fabrication_issue1147) {
     PASS();
 }
 
+/* The URL projection of the first argument of `callee` inside `func`, or NULL. */
+static const char *first_arg_url_value(CBMFileResult *r, const char *callee, const char *func) {
+    const CBMCall *c = find_call_in_func(r, callee, func);
+    return (c && c->arg_count > 0) ? c->args[0].url_value : NULL;
+}
+
+/* Issue #3115: a Rust client that joins each path onto a runtime base URL
+ * names the path only in an allowlisted helper's argument, behind `?`. The
+ * path is read from the root and lands in url_value only: value and
+ * first_string_arg stay empty, so the route-registration reader never sees it
+ * (#3114). */
+TEST(extract_rust_url_helper_fold_issue3115) {
+    CBMFileResult *r = extract(
+        "impl C {\n"
+        "    pub fn create_target(&self) -> Result<(), E> {\n"
+        "        let _r = self.client.post(self.make_url(\"v2/actions/targets\")?).build()?;\n"
+        "        Ok(())\n"
+        "    }\n"
+        "    pub fn lock_user(&self, user_id: &str) -> Result<(), E> {\n"
+        "        let _r = self.client.post(self.make_url(&format!(\"v2/users/{user_id}/lock\"))?)"
+        ".build()?;\n"
+        "        Ok(())\n"
+        "    }\n"
+        "    pub fn my_org(&self) -> Result<(), E> {\n"
+        "        let _r = self.client.get(self.make_url(\"/management/v1/orgs/me\")?).build()?;\n"
+        "        Ok(())\n"
+        "    }\n"
+        "    pub fn project(&self, id: u64) -> Result<(), E> {\n"
+        "        let _r = self.client.get(urls::build_url(&format!(\"v2/projects/{}/{{x}}\", "
+        "id))?).build()?;\n"
+        "        Ok(())\n"
+        "    }\n"
+        "    pub fn raw(&self) -> R { self.client.get(self.make_url(r\"v2/orgs/raw\")?) }\n"
+        "}\n",
+        CBM_LANG_RUST, "t", "src/lib.rs");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+
+    const CBMCall *c = find_call_in_func(r, "self.client.post", "create_target");
+    ASSERT_NOT_NULL(c);
+    ASSERT_GTE(c->arg_count, 1);
+    ASSERT_STR_EQ(c->args[0].url_value, "/v2/actions/targets");
+    ASSERT_NULL(c->args[0].value);
+    ASSERT_NULL(c->first_string_arg);
+
+    ASSERT_STR_EQ(first_arg_url_value(r, "self.client.post", "lock_user"), "/v2/users/{}/lock");
+    ASSERT_STR_EQ(first_arg_url_value(r, "self.client.get", "my_org"), "/management/v1/orgs/me");
+    /* Scoped helper path; `{{x}}` is a literal brace pair, not a placeholder. */
+    ASSERT_STR_EQ(first_arg_url_value(r, "self.client.get", "project"), "/v2/projects/{}/{x}");
+    ASSERT_STR_EQ(first_arg_url_value(r, "self.client.get", "raw"), "/v2/orgs/raw");
+
+    cbm_free_result(r);
+    PASS();
+}
+
+/* Same issue: nothing is folded unless the helper is allowlisted, its
+ * argument is a literal or a literal format string, and the result is a
+ * multi-segment path. Other languages are untouched by the Rust rule. */
+TEST(extract_rust_url_helper_no_fabrication_issue3115) {
+    CBMFileResult *r = extract(
+        "impl C {\n"
+        "    fn other(&self) -> R { self.client.get(self.find_path(\"v2/users\")?) }\n"
+        "    fn generic(&self) -> R { self.client.get(self.path_for(\"static/css/app\")?) }\n"
+        "    fn single(&self) -> R { self.client.get(self.make_url(\"users\")?) }\n"
+        "    fn based(&self, base: &str) -> R {\n"
+        "        self.client.get(self.make_url(&format!(\"{}/v2/x\", base))?)\n"
+        "    }\n"
+        "    fn dynamic(&self, path: &str) -> R { self.client.get(self.make_url(path)?) }\n"
+        "    fn absolute(&self) -> R { self.client.get(self.make_url(\"https://h/v2/x\")?) }\n"
+        "    fn joined(&self, id: &str) -> R {\n"
+        "        self.client.get(self.make_url(\"v2/actions/targets/\")?.join(id)?)\n"
+        "    }\n"
+        "}\n",
+        CBM_LANG_RUST, "t", "src/lib.rs");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    static const char *const funcs[] = {"other",   "generic",  "single", "based",
+                                        "dynamic", "absolute", "joined"};
+    for (size_t i = 0; i < sizeof(funcs) / sizeof(funcs[0]); i++) {
+        ASSERT_NOT_NULL(find_call_in_func(r, "self.client.get", funcs[i]));
+        ASSERT_NULL(first_arg_url_value(r, "self.client.get", funcs[i]));
+    }
+    cbm_free_result(r);
+
+    r = extract("export function createTarget() {\n"
+                "  return client.post(make_url('v2/actions/targets'));\n"
+                "}\n",
+                CBM_LANG_TYPESCRIPT, "t", "c.ts");
+    ASSERT_NOT_NULL(r);
+    ASSERT_NOT_NULL(find_call_in_func(r, "client.post", "createTarget"));
+    ASSERT_NULL(first_arg_url_value(r, "client.post", "createTarget"));
+    cbm_free_result(r);
+    PASS();
+}
+
 /* Shared folding must preserve topic/string identity before service resolution. */
 TEST(extract_ts_folded_topics_keep_raw_identity) {
     CBMFileResult *r = extract(
@@ -10821,6 +11151,161 @@ TEST(extract_ts_member_call_flags_is_method) {
     }
     ASSERT_TRUE(member >= 1); /* re.test() flagged */
     ASSERT_TRUE(bare >= 1);   /* helper() not flagged */
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(extract_scala_companion_owners_are_distinct) {
+    CBMFileResult *r = extract("case class Rational private (n: Int, d: Int) {\n"
+                               "  lazy val isWhole: Boolean = d == 1\n"
+                               "  def reciprocal: Rational = Rational(d, n)\n"
+                               "}\n"
+                               "case object Rational {\n"
+                               "  val zero: Rational = Rational(0, 1)\n"
+                               "  def apply(n: Int, d: Int): Rational = new Rational(n, d)\n"
+                               "}\n",
+                               CBM_LANG_SCALA, "t", "Rational.scala");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+
+    ASSERT_TRUE(has_def_qn(r, "t.Rational.Rational"));
+    ASSERT_TRUE(has_def_qn(r, "t.Rational.Rational#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Rational.Rational.reciprocal"));
+    ASSERT_TRUE(has_def_qn(r, "t.Rational.Rational#object.apply"));
+    /* Class-body vals keep their module-level QN like every other language;
+     * parent_class tells the two owners apart. */
+    ASSERT_TRUE(has_def_qn(r, "t.Rational.isWhole"));
+    ASSERT_TRUE(has_def_qn(r, "t.Rational.zero"));
+
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(extract_scala_trait_companion_and_standalone_object) {
+    CBMFileResult *r = extract("trait Codec {\n"
+                               "  def encode(s: String): Array[Byte]\n"
+                               "}\n"
+                               "object Codec {\n"
+                               "  def utf8: Codec = ???\n"
+                               "}\n"
+                               "object Registry {\n"
+                               "  def lookup(name: String): Option[Codec] = None\n"
+                               "}\n",
+                               CBM_LANG_SCALA, "t", "Codec.scala");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+
+    /* Trait companions collide just like class companions. */
+    ASSERT_TRUE(has_def_qn(r, "t.Codec.Codec"));
+    ASSERT_TRUE(has_def_qn(r, "t.Codec.Codec#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Codec.Codec.encode"));
+    ASSERT_TRUE(has_def_qn(r, "t.Codec.Codec#object.utf8"));
+    /* A standalone object has nothing to collide with and keeps its plain QN. */
+    ASSERT_TRUE(has_def_qn(r, "t.Codec.Registry"));
+    ASSERT_FALSE(has_def_qn(r, "t.Codec.Registry#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Codec.Registry.lookup"));
+
+    cbm_free_result(r);
+    PASS();
+}
+
+/* Companion detection is answered per scope from a cache built on the first
+ * query in that scope, so the same name must be judged against its own
+ * scope's siblings only: `object Node` is a companion at the top level and
+ * standalone inside `Tree`, and a scope with no class at all (`Ops`) must not
+ * turn any of its objects into companions. A flat sealed hierarchy of many
+ * case classes and case objects in one scope is the shape that used to be
+ * quadratic; every object there must still be classified correctly. */
+TEST(extract_scala_companion_detection_is_scoped) {
+    CBMFileResult *r = extract("class Node(v: Int)\n"
+                               "object Node { def leaf: Node = new Node(0) }\n"
+                               "object Tree {\n"
+                               "  object Node { def root: Int = 0 }\n"
+                               "  class Leaf\n"
+                               "  object Leaf { def make: Leaf = new Leaf }\n"
+                               "}\n"
+                               "object Ops {\n"
+                               "  object Node { def count: Int = 1 }\n"
+                               "  object Leaf { def count: Int = 2 }\n"
+                               "}\n"
+                               "sealed trait Op\n"
+                               "case class Add(n: Int) extends Op\n"
+                               "case object Add extends Op\n"
+                               "case class Sub(n: Int) extends Op\n"
+                               "case object Neg extends Op\n"
+                               "case object Op { def all: Seq[Op] = Nil }\n",
+                               CBM_LANG_SCALA, "t", "Ast.scala");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Node"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Node#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Node#object.leaf"));
+    /* Inside `Tree` there is no class Node, so its `object Node` is standalone,
+     * while `Leaf` has a class sibling there. */
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Tree.Node"));
+    ASSERT_FALSE(has_def_qn(r, "t.Ast.Tree.Node#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Tree.Node.root"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Tree.Leaf"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Tree.Leaf#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Tree.Leaf#object.make"));
+    /* `Ops` holds objects only; nothing there is a companion, whatever the
+     * neighbouring scopes declare. */
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Ops.Node"));
+    ASSERT_FALSE(has_def_qn(r, "t.Ast.Ops.Node#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Ops.Leaf"));
+    ASSERT_FALSE(has_def_qn(r, "t.Ast.Ops.Leaf#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Ops.Node.count"));
+    /* Sealed hierarchy in one scope: companions of a case class and of the
+     * sealed trait get `#object`, a case object without a class sibling does not. */
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Add"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Add#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Sub"));
+    ASSERT_FALSE(has_def_qn(r, "t.Ast.Sub#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Neg"));
+    ASSERT_FALSE(has_def_qn(r, "t.Ast.Neg#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Op"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Op#object"));
+    ASSERT_TRUE(has_def_qn(r, "t.Ast.Op#object.all"));
+
+    cbm_free_result(r);
+    PASS();
+}
+
+/* #2154: an object beside a same-named class is its companion and gets the
+ * Owner#object fence (CBM_SCALA_OBJECT_QN_SUFFIX): `name` stays Owner, the
+ * label is the object's own, and its members live under the fence. An object
+ * with no such type beside it keeps its plain QN, and no QN carries `$`. */
+TEST(extract_scala_object_beside_class_gets_object_fence) {
+    CBMFileResult *r = extract("class Rational(n: Int, d: Int)\n"
+                               "object Rational {\n"
+                               "  def make(n: Int, d: Int): Rational = new Rational(n, d)\n"
+                               "}\n"
+                               "object Registry {\n"
+                               "  def lookup(name: String): Option[Rational] = None\n"
+                               "}\n",
+                               CBM_LANG_SCALA, "t", "Rational.scala");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+
+    const CBMDefinition *cls = pyn_def(r, "t.Rational.Rational");
+    ASSERT_NOT_NULL(cls);
+    const CBMDefinition *obj = pyn_def(r, "t.Rational.Rational" CBM_SCALA_OBJECT_QN_SUFFIX);
+    ASSERT_NOT_NULL(obj);
+    ASSERT_STR_EQ(obj->name, "Rational");
+    ASSERT_STR_EQ(obj->label, "Class");
+    const CBMDefinition *make = pyn_def(r, "t.Rational.Rational#object.make");
+    ASSERT_NOT_NULL(make);
+    ASSERT_STR_EQ(make->parent_class, "t.Rational.Rational#object");
+
+    /* Control: no type named Registry, so the object keeps its plain QN. */
+    ASSERT_NOT_NULL(pyn_def(r, "t.Rational.Registry"));
+    ASSERT_NOT_NULL(pyn_def(r, "t.Rational.Registry.lookup"));
+    ASSERT_FALSE(has_def_qn(r, "t.Rational.Registry#object"));
+    for (int i = 0; i < r->defs.count; i++) {
+        const char *qn = r->defs.items[i].qualified_name;
+        ASSERT(!qn || !strchr(qn, '$'));
+    }
     cbm_free_result(r);
     PASS();
 }
@@ -14684,6 +15169,76 @@ TEST(markdown_section_body_stops_at_next_heading_issue518) {
     PASS();
 }
 
+/* A Section spans its whole body — to the line before the next heading of the
+ * same or a higher level, subsections included — so get_code_snippet returns
+ * the section, not just its heading line. The docstring keeps its own-body
+ * scope (#518); only the line span grows. */
+TEST(markdown_section_spans_to_next_same_level_heading) {
+    CBMFileResult *r = extract("# Top\n"                          /* 1 */
+                               "intro\n"                          /* 2 */
+                               "## Qualification evidence\n"      /* 3 */
+                               "\n"                               /* 4 */
+                               "The lab run stored ETW health.\n" /* 5 */
+                               "### Sub detail\n"                 /* 6 */
+                               "deeper prose\n"                   /* 7 */
+                               "#### Planned replacement\n"       /* 8 */
+                               "next body\n"                      /* 9 */
+                               "## After\n"                       /* 10 */
+                               "tail\n",                          /* 11 */
+                               CBM_LANG_MARKDOWN, "t", "docs/PRD.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *qual = find_def_by_name(r, "Qualification evidence");
+    ASSERT_NOT_NULL(qual);
+    ASSERT_EQ(qual->start_line, 3);
+    ASSERT_EQ(qual->end_line, 9); /* stops before the level-2 heading at 10 */
+    ASSERT_EQ(qual->lines, 7);
+    const CBMDefinition *sub = find_def_by_name(r, "Sub detail");
+    ASSERT_NOT_NULL(sub);
+    ASSERT_EQ(sub->start_line, 6);
+    ASSERT_EQ(sub->end_line, 9); /* the level-4 heading at 8 is deeper: included */
+    const CBMDefinition *deep = find_def_by_name(r, "Planned replacement");
+    ASSERT_NOT_NULL(deep);
+    ASSERT_EQ(deep->start_line, 8);
+    ASSERT_EQ(deep->end_line, 9);
+    const CBMDefinition *top = find_def_by_name(r, "Top");
+    ASSERT_NOT_NULL(top);
+    ASSERT_EQ(top->end_line, 11); /* no higher heading: to the file's last line */
+    const CBMDefinition *after = find_def_by_name(r, "After");
+    ASSERT_NOT_NULL(after);
+    ASSERT_EQ(after->start_line, 10);
+    ASSERT_EQ(after->end_line, 11);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(markdown_section_span_heading_only_and_setext) {
+    CBMFileResult *r = extract("# A\n"
+                               "# B\n"
+                               "body of b\n",
+                               CBM_LANG_MARKDOWN, "t", "README.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *a = find_def_by_name(r, "A");
+    ASSERT_NOT_NULL(a);
+    ASSERT_EQ(a->start_line, 1);
+    ASSERT_EQ(a->end_line, 1); /* heading-only section keeps a one-line span */
+    ASSERT_EQ(a->lines, 1);
+    cbm_free_result(r);
+
+    r = extract("Title\n=====\nprose\n\nSection\n------\nmore\n\nEnd\n===\n", CBM_LANG_MARKDOWN,
+                "t", "README.md");
+    ASSERT_NOT_NULL(r);
+    const CBMDefinition *title = find_def_by_name(r, "Title");
+    ASSERT_NOT_NULL(title);
+    ASSERT_EQ(title->start_line, 1);
+    ASSERT_EQ(title->end_line, 8); /* setext level 1 spans to before the level-1 at 9 */
+    const CBMDefinition *sect = find_def_by_name(r, "Section");
+    ASSERT_NOT_NULL(sect);
+    ASSERT_EQ(sect->start_line, 5);
+    ASSERT_EQ(sect->end_line, 8); /* the level-1 heading at 9 is higher: boundary */
+    cbm_free_result(r);
+    PASS();
+}
+
 TEST(markdown_section_body_heading_only_has_no_docstring_issue518) {
     CBMFileResult *r = extract("# Lonely\n", CBM_LANG_MARKDOWN, "t", "README.md");
     ASSERT_NOT_NULL(r);
@@ -15931,6 +16486,47 @@ TEST(python_namespace_facts_string_statements_and_future_imports) {
     PASS();
 }
 
+/* An import statement the namespace facts reject is an UNKNOWN of reason
+ * IMPORT, at module level and inside a TYPE_CHECKING block: its names stay in
+ * the import list with no import fact, which the base-binding rule must know.
+ * Any other statement they do not model stays UNSUPPORTED. */
+TEST(python_namespace_facts_rejected_import_statement) {
+    static const struct {
+        const char *name;
+        const char *source;
+        CBMPyNamespaceUnknownReason reason;
+    } cases[] = {
+        {"non-ASCII name", "from lib import Base, caf\xc3\xa9\n", CBM_PY_NS_REASON_IMPORT},
+        {"only name non-ASCII", "from lib import caf\xc3\xa9\n", CBM_PY_NS_REASON_IMPORT},
+        {"non-ASCII alias", "from lib import Base as B\xc3\xa9\n", CBM_PY_NS_REASON_IMPORT},
+        {"non-ASCII module path", "from lib\xc3\xa9 import Base\n", CBM_PY_NS_REASON_IMPORT},
+        {"non-ASCII module import", "import lib\xc3\xa9\n", CBM_PY_NS_REASON_IMPORT},
+        {"non-ASCII import alias", "import lib as l\xc3\xa9\n", CBM_PY_NS_REASON_IMPORT},
+        {"spaced dotted path", "from lib . sub import Base\n", CBM_PY_NS_REASON_IMPORT},
+        {"spaced relative path", "from . sub import Base\n", CBM_PY_NS_REASON_IMPORT},
+        {"under TYPE_CHECKING",
+         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from lib import Base, "
+         "caf\xc3\xa9\n",
+         CBM_PY_NS_REASON_IMPORT},
+        {"assert", "from lib import Base\nassert Base\n", CBM_PY_NS_REASON_UNSUPPORTED},
+        {"augmented assignment", "x = 1\nx += 1\n", CBM_PY_NS_REASON_UNSUPPORTED},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CBMFileResult *r = extract(cases[i].source, CBM_LANG_PYTHON, "t", "pkg/mod.py");
+        CBMPyNamespaceUnknownReason other = cases[i].reason == CBM_PY_NS_REASON_IMPORT
+                                                ? CBM_PY_NS_REASON_UNSUPPORTED
+                                                : CBM_PY_NS_REASON_IMPORT;
+        bool ok = r && r->py_namespace.status == CBM_PY_NS_COMPLETE &&
+                  cbm_py_namespace_facts_valid(&r->py_namespace) &&
+                  py_facts_any_unknown(r, cases[i].reason) && !py_facts_any_unknown(r, other);
+        printf("  rejected import facts: %-24s %s\n", cases[i].name, ok ? "as expected" : "WRONG");
+        if (r)
+            cbm_free_result(r);
+        ASSERT_TRUE(ok);
+    }
+    PASS();
+}
+
 /* A top-level call of a same-module function is a namespace effect, unless the
  * callee provably cannot rebind the caller's names: sqlalchemy's
  * `sql/__init__.py` ends with `__go(locals())`. Every submodule its body
@@ -16447,6 +17043,422 @@ TEST(extraction_marker_round_trips_non_ascii_environment_path) {
 }
 #endif
 
+/* ===================================================================
+ * Group I: VB.NET structural extraction
+ * =================================================================== */
+
+TEST(vb_basic_declarations) {
+    CBMFileResult *r = extract("Namespace DemoApp\n"
+                               "    Module MathHelpers\n"
+                               "        Function AddOne(x As Integer) As Integer\n"
+                               "            Return x + 1\n"
+                               "        End Function\n"
+                               "    End Module\n"
+                               "\n"
+                               "    Class Customer\n"
+                               "        Public Property Name As String\n"
+                               "        Public Sub Save()\n"
+                               "        End Sub\n"
+                               "    End Class\n"
+                               "\n"
+                               "    Interface IRunnable\n"
+                               "        Sub Run()\n"
+                               "    End Interface\n"
+                               "\n"
+                               "    Enum Status\n"
+                               "        Active\n"
+                               "        Disabled\n"
+                               "    End Enum\n"
+                               "End Namespace\n",
+                               CBM_LANG_VISUALBASIC, "t", "Demo.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT(has_def(r, "Class", "MathHelpers"));
+    ASSERT(has_def(r, "Method", "AddOne"));
+    ASSERT(has_def(r, "Class", "Customer"));
+    ASSERT(has_def(r, "Field", "Name"));
+    ASSERT(has_def(r, "Method", "Save"));
+    ASSERT(has_def(r, "Interface", "IRunnable"));
+    ASSERT(has_def(r, "Method", "Run"));
+    ASSERT(has_def(r, "Enum", "Status"));
+    ASSERT(has_def(r, "Variable", "Active"));
+    ASSERT(has_def(r, "Variable", "Disabled"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(vb_method_qn_scoped_to_class) {
+    CBMFileResult *r = extract("Class Customer\n"
+                               "    Public Sub Save()\n"
+                               "    End Sub\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", "Customer.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    int found = 0;
+    for (int i = 0; i < r->defs.count; i++) {
+        if (strcmp(r->defs.items[i].name, "Save") == 0) {
+            found = 1;
+            ASSERT_STR_EQ(r->defs.items[i].label, "Method");
+            ASSERT_STR_EQ(r->defs.items[i].qualified_name, "t.Customer.Customer.Save");
+        }
+    }
+    ASSERT_TRUE(found);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(vb_inherits_implements_next_line) {
+    /* The standard VB.NET form: clauses on their own lines after the header. */
+    CBMFileResult *r = extract("Class Manager\n"
+                               "    Inherits Employee\n"
+                               "    Implements IRunnable, IDisposable\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", "Manager.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    int found = 0;
+    for (int i = 0; i < r->defs.count; i++) {
+        if (strcmp(r->defs.items[i].name, "Manager") == 0) {
+            found = 1;
+            ASSERT_NOT_NULL(r->defs.items[i].base_classes);
+            ASSERT_NOT_NULL(r->defs.items[i].base_classes[0]);
+            ASSERT_STR_EQ(r->defs.items[i].base_classes[0], "Employee");
+            ASSERT_NOT_NULL(r->defs.items[i].base_classes[1]);
+            ASSERT_STR_EQ(r->defs.items[i].base_classes[1], "IRunnable");
+            ASSERT_NOT_NULL(r->defs.items[i].base_classes[2]);
+            ASSERT_STR_EQ(r->defs.items[i].base_classes[2], "IDisposable");
+        }
+    }
+    ASSERT_TRUE(found);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(vb_qualified_base_dotted_name) {
+    CBMFileResult *r = extract("Partial Class Form1\n"
+                               "    Inherits System.Windows.Forms.Form\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", "Form1.Designer.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    int found = 0;
+    for (int i = 0; i < r->defs.count; i++) {
+        if (strcmp(r->defs.items[i].name, "Form1") == 0) {
+            found = 1;
+            ASSERT_NOT_NULL(r->defs.items[i].base_classes);
+            ASSERT_NOT_NULL(r->defs.items[i].base_classes[0]);
+            ASSERT_STR_EQ(r->defs.items[i].base_classes[0], "System.Windows.Forms.Form");
+        }
+    }
+    ASSERT_TRUE(found);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(vb_constructor_extracted_as_new) {
+    CBMFileResult *r = extract("Class Customer\n"
+                               "    Public Sub New(name As String)\n"
+                               "    End Sub\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", "Customer.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT(has_def(r, "Method", "New"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(vb_calls_bare_member_and_new) {
+    CBMFileResult *r = extract("Class Svc\n"
+                               "    Public Sub Run()\n"
+                               "        Validate()\n"
+                               "        Dim c As New Customer()\n"
+                               "        c.Save(1)\n"
+                               "        Me.Helper()\n"
+                               "    End Sub\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", "Svc.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT(has_call(r, "Validate"));
+    ASSERT(has_call(r, "Customer")); /* As New Customer() constructor call */
+    ASSERT(has_call(r, "c.Save"));
+    ASSERT(has_call(r, "Helper")); /* Me.Helper() self-call, receiver stripped */
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(vb_region_does_not_break_extraction) {
+    CBMFileResult *r = extract("Module Helpers\n"
+                               "#Region \"Utils\"\n"
+                               "    Sub DoWork()\n"
+                               "    End Sub\n"
+                               "#End Region\n"
+                               "    Sub After()\n"
+                               "    End Sub\n"
+                               "End Module\n",
+                               CBM_LANG_VISUALBASIC, "t", "Helpers.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT(has_def(r, "Class", "Helpers"));
+    ASSERT(has_def(r, "Method", "DoWork"));
+    ASSERT(has_def(r, "Method", "After"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(vb_winforms_designer_shapes) {
+    /* Designer-generated file shapes: attribute with `_` continuation before
+     * the class, Partial modifier, WithEvents fields, As New initializers. */
+    CBMFileResult *r =
+        extract("<Global.Microsoft.VisualBasic.CompilerServices.DesignerGenerated()> _\n"
+                "Partial Class Form1\n"
+                "    Inherits System.Windows.Forms.Form\n"
+                "    Private components As System.ComponentModel.IContainer\n"
+                "    Friend WithEvents Button1 As System.Windows.Forms.Button\n"
+                "    Private Sub InitializeComponent()\n"
+                "        Me.Button1 = New System.Windows.Forms.Button()\n"
+                "        Me.SuspendLayout()\n"
+                "    End Sub\n"
+                "End Class\n",
+                CBM_LANG_VISUALBASIC, "t", "Form1.Designer.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT(has_def(r, "Class", "Form1"));
+    ASSERT(has_def(r, "Method", "InitializeComponent"));
+    ASSERT(has_def(r, "Field", "components"));
+    ASSERT(has_def(r, "Field", "Button1"));
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(vb_handles_and_addhandler_parse) {
+    /* Handles clause + AddHandler/AddressOf statement must not break parsing;
+     * the method defs and the AddressOf handler reference must survive. */
+    CBMFileResult *r =
+        extract("Class Form1\n"
+                "    Private Sub OnClick(sender As Object, e As EventArgs) Handles Button1.Click\n"
+                "    End Sub\n"
+                "    Private Sub Wire()\n"
+                "        AddHandler Button1.Click, AddressOf OnClick\n"
+                "    End Sub\n"
+                "End Class\n",
+                CBM_LANG_VISUALBASIC, "t", "Form1.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT(has_def(r, "Method", "OnClick"));
+    ASSERT(has_def(r, "Method", "Wire"));
+    int handler_usage = 0;
+    for (int i = 0; i < r->usages.count; i++) {
+        if (strcmp(r->usages.items[i].ref_name, "OnClick") == 0) {
+            handler_usage = 1;
+        }
+    }
+    ASSERT_TRUE(handler_usage);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(vb_imports_extracted) {
+    CBMFileResult *r = extract("Imports System.Text\n"
+                               "Imports System.Collections.Generic\n"
+                               "Module M\n"
+                               "End Module\n",
+                               CBM_LANG_VISUALBASIC, "t", "M.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT(r->imports.count >= 2);
+    cbm_free_result(r);
+    PASS();
+}
+
+TEST(vb_nested_class_extracted) {
+    CBMFileResult *r = extract("Class Outer\n"
+                               "    Class Inner\n"
+                               "        Public Sub Go()\n"
+                               "        End Sub\n"
+                               "    End Class\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", "Outer.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT(has_def(r, "Class", "Outer"));
+    ASSERT(has_def(r, "Class", "Inner"));
+    ASSERT(has_def(r, "Method", "Go"));
+    cbm_free_result(r);
+    PASS();
+}
+
+/* Number of calls whose callee is exactly `callee` (has_call matches a
+ * substring, which cannot tell "System" from "System.Windows.Forms.Button"). */
+static int vb_call_count_exact(CBMFileResult *r, const char *callee) {
+    int n = 0;
+    for (int i = 0; i < r->calls.count; i++) {
+        if (r->calls.items[i].callee_name && strcmp(r->calls.items[i].callee_name, callee) == 0) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* The grammar reads `New A.B.C()` as `New A` plus member accesses; the call
+ * names the whole type, and the `New A` prefix is no call of its own. Without
+ * an argument list no call encloses the chain, so the prefix names it. */
+TEST(vb_new_dotted_type_is_one_constructor_call) {
+    CBMFileResult *r = extract("Class Form1\n"
+                               "    Private Sub InitializeComponent()\n"
+                               "        Me.Button1 = New System.Windows.Forms.Button()\n"
+                               "        Me.ClientSize = New System.Drawing.Size(284, 261)\n"
+                               "        components = New System.ComponentModel.Container\n"
+                               "    End Sub\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", "Form1.Designer.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_EQ(vb_call_count_exact(r, "System.Windows.Forms.Button"), 1);
+    ASSERT_EQ(vb_call_count_exact(r, "System.Drawing.Size"), 1);
+    ASSERT_EQ(vb_call_count_exact(r, "System.ComponentModel.Container"), 1);
+    ASSERT_EQ(vb_call_count_exact(r, "System"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
+/* A call with arguments parses as array_access_expression (VB writes calls
+ * and indexing alike; coverage from #2885), and the Me/MyClass receiver is
+ * matched by node kind, so its spelling does not matter. */
+TEST(vb_calls_with_arguments_and_any_case_receiver) {
+    CBMFileResult *r = extract("Class Svc\n"
+                               "    Public Sub Run()\n"
+                               "        Dim x = Compute(1, 2)\n"
+                               "        me.Helper()\n"
+                               "        MYCLASS.Other(x)\n"
+                               "    End Sub\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", "Svc.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_EQ(vb_call_count_exact(r, "Compute"), 1);
+    ASSERT_EQ(vb_call_count_exact(r, "Helper"), 1);
+    ASSERT_EQ(vb_call_count_exact(r, "Other"), 1);
+    cbm_free_result(r);
+    PASS();
+}
+
+/* `Dim a, b As Integer`: every name before an As clause takes its type, and
+ * `As New List(Of String)()` names the constructed type. */
+TEST(vb_field_types_from_as_clauses) {
+    CBMFileResult *r = extract("Class Holder\n"
+                               "    Dim a, b As Integer\n"
+                               "    Private items As New List(Of String)()\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", "Holder.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    int typed = 0;
+    for (int i = 0; i < r->defs.count; i++) {
+        const CBMDefinition *d = &r->defs.items[i];
+        if (strcmp(d->label, "Field") != 0 || !d->return_type) {
+            continue;
+        }
+        if ((strcmp(d->name, "a") == 0 || strcmp(d->name, "b") == 0) &&
+            strcmp(d->return_type, "Integer") == 0) {
+            typed++;
+        }
+        if (strcmp(d->name, "items") == 0 && strcmp(d->return_type, "List") == 0) {
+            typed++;
+        }
+    }
+    ASSERT_EQ(typed, 3);
+    cbm_free_result(r);
+    PASS();
+}
+
+/* Imports with and without an alias (coverage from #2885). */
+TEST(vb_imports_alias_and_path) {
+    CBMFileResult *r = extract("Imports System.Text\n"
+                               "Imports Col = System.Collections.Generic\n"
+                               "Module M\n"
+                               "End Module\n",
+                               CBM_LANG_VISUALBASIC, "t", "M.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    int text = 0;
+    int aliased = 0;
+    for (int i = 0; i < r->imports.count; i++) {
+        const CBMImport *imp = &r->imports.items[i];
+        if (strcmp(imp->module_path, "System.Text") == 0 && strcmp(imp->local_name, "Text") == 0) {
+            text++;
+        }
+        if (strcmp(imp->module_path, "System.Collections.Generic") == 0 &&
+            strcmp(imp->local_name, "Col") == 0) {
+            aliased++;
+        }
+    }
+    ASSERT_EQ(text, 1);
+    ASSERT_EQ(aliased, 1);
+    cbm_free_result(r);
+    PASS();
+}
+
+/* Interface members, MustOverride members and a type nested in a type. */
+TEST(vb_interface_abstract_and_nested_members) {
+    CBMFileResult *r = extract("Public Interface IShape\n"
+                               "    Function Area() As Double\n"
+                               "End Interface\n"
+                               "Public MustInherit Class Shape\n"
+                               "    Implements IShape\n"
+                               "    Public MustOverride Function Area() As Double Implements "
+                               "IShape.Area\n"
+                               "    Public Class Unit\n"
+                               "        Public Sub Scale()\n"
+                               "        End Sub\n"
+                               "    End Class\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", "Shape.vb");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT(has_def(r, "Interface", "IShape"));
+    ASSERT(has_def_qn(r, "t.Shape.IShape.Area"));
+    ASSERT(has_def_qn(r, "t.Shape.Shape.Area"));
+    ASSERT(has_def(r, "Class", "Unit"));
+    ASSERT(has_def(r, "Method", "Scale"));
+    cbm_free_result(r);
+    PASS();
+}
+
+/* is_test of the Method `Run` the source below defines, extracted as `path`;
+ * -1 when no such Method was extracted. */
+static int vb_run_method_is_test(const char *path) {
+    CBMFileResult *r = extract("Public Class OrderTests\n"
+                               "    Public Sub Run()\n"
+                               "    End Sub\n"
+                               "End Class\n",
+                               CBM_LANG_VISUALBASIC, "t", path);
+    int verdict = -1;
+    for (int i = 0; r && i < r->defs.count; i++) {
+        const CBMDefinition *d = &r->defs.items[i];
+        if (strcmp(d->label, "Method") == 0 && strcmp(d->name, "Run") == 0) {
+            verdict = d->is_test ? 1 : 0;
+        }
+    }
+    if (r) {
+        cbm_free_result(r);
+    }
+    return verdict;
+}
+
+/* *Test.vb / *Tests.vb are test files (from #2885), and that verdict reaches
+ * the methods they define: the registry ranks on it (#2427). */
+TEST(vb_test_file_names) {
+    ASSERT_TRUE(cbm_is_test_file("src/OrderTests.vb", CBM_LANG_VISUALBASIC));
+    ASSERT_TRUE(cbm_is_test_file("src/OrderTest.vb", CBM_LANG_VISUALBASIC));
+    ASSERT_FALSE(cbm_is_test_file("src/Order.vb", CBM_LANG_VISUALBASIC));
+    ASSERT_EQ(vb_run_method_is_test("src/OrderTests.vb"), 1);
+    ASSERT_EQ(vb_run_method_is_test("src/Order.vb"), 0);
+    PASS();
+}
+
 SUITE(extraction) {
 #ifdef _WIN32
     RUN_TEST(extraction_marker_round_trips_non_ascii_environment_path);
@@ -16466,6 +17478,7 @@ SUITE(extraction) {
     RUN_TEST(python_namespace_facts_parse_errors_are_complete_unknown);
     RUN_TEST(python_namespace_facts_type_checking_alternatives);
     RUN_TEST(python_namespace_facts_string_statements_and_future_imports);
+    RUN_TEST(python_namespace_facts_rejected_import_statement);
     RUN_TEST(python_namespace_facts_init_call_allowlist);
     RUN_TEST(python_namespace_facts_capture_and_copy_fail_atomically);
     RUN_TEST(python_namespace_facts_validation_rejects_partial_and_unknown_schema);
@@ -16497,6 +17510,10 @@ SUITE(extraction) {
     RUN_TEST(extract_templ_method_qn_matches_call_scope);
     RUN_TEST(extract_go_multiple_init_disambiguated);
     RUN_TEST(extract_ts_member_call_flags_is_method);
+    RUN_TEST(extract_scala_companion_owners_are_distinct);
+    RUN_TEST(extract_scala_trait_companion_and_standalone_object);
+    RUN_TEST(extract_scala_companion_detection_is_scoped);
+    RUN_TEST(extract_scala_object_beside_class_gets_object_fence);
     RUN_TEST(extract_scala_import_selectors_and_aliases);
     RUN_TEST(extract_scala_package_namespace);
     RUN_TEST(extract_scala_chained_package_clauses);
@@ -16535,6 +17552,25 @@ SUITE(extraction) {
     RUN_TEST(call_args_skip_comments_between_arguments);
     RUN_TEST(objectscript_data_flows_class_method_args);
     RUN_TEST(objectscript_data_flows_instance_method_args);
+
+    /* Group I: VB.NET structural extraction */
+    RUN_TEST(vb_basic_declarations);
+    RUN_TEST(vb_method_qn_scoped_to_class);
+    RUN_TEST(vb_inherits_implements_next_line);
+    RUN_TEST(vb_qualified_base_dotted_name);
+    RUN_TEST(vb_constructor_extracted_as_new);
+    RUN_TEST(vb_calls_bare_member_and_new);
+    RUN_TEST(vb_region_does_not_break_extraction);
+    RUN_TEST(vb_winforms_designer_shapes);
+    RUN_TEST(vb_handles_and_addhandler_parse);
+    RUN_TEST(vb_imports_extracted);
+    RUN_TEST(vb_nested_class_extracted);
+    RUN_TEST(vb_new_dotted_type_is_one_constructor_call);
+    RUN_TEST(vb_calls_with_arguments_and_any_case_receiver);
+    RUN_TEST(vb_field_types_from_as_clauses);
+    RUN_TEST(vb_imports_alias_and_path);
+    RUN_TEST(vb_interface_abstract_and_nested_members);
+    RUN_TEST(vb_test_file_names);
     RUN_TEST(iris_export_xml_simple_class);
     RUN_TEST(iris_export_xml_classmethod);
     RUN_TEST(iris_export_xml_property_parameter_index);
@@ -16563,6 +17599,7 @@ SUITE(extraction) {
     RUN_TEST(extract_qml_issue42);
     RUN_TEST(extract_cfscript_issue38);
     RUN_TEST(extract_cfml_tag_issue38);
+    RUN_TEST(extract_cfml_template_imports);
     RUN_TEST(extract_cfml_embedded_cfscript_defs);
     RUN_TEST(extract_helm_templates_issue338);
     RUN_TEST(extract_helm_values_toplevel_issue338);
@@ -16576,6 +17613,7 @@ SUITE(extraction) {
     RUN_TEST(java_interface_no_duplicate_function_issue1234);
     RUN_TEST(java_enum_dedup_preserves_calls_issue1234);
     RUN_TEST(java_class_extends_and_implements);
+    RUN_TEST(java_qualified_type_list_bases);
     RUN_TEST(python_class_base_extracted_bare);
     RUN_TEST(php_class);
     RUN_TEST(php_function);
@@ -16590,6 +17628,7 @@ SUITE(extraction) {
     RUN_TEST(ruby_module);
     RUN_TEST(ruby_constructor_callee_is_constant_path);
     RUN_TEST(csharp_class);
+    RUN_TEST(csharp_method_return_type);
     RUN_TEST(csharp_interface);
     RUN_TEST(csharp_extension_block_members);
     RUN_TEST(csharp_constructor_of_type_named_extension);
@@ -16608,6 +17647,7 @@ SUITE(extraction) {
     /* Systems */
     RUN_TEST(rust_function);
     RUN_TEST(rust_struct);
+    RUN_TEST(rust_impl_method_return_type);
     RUN_TEST(go_function);
     RUN_TEST(go_struct);
     RUN_TEST(go_interface);
@@ -16902,6 +17942,8 @@ SUITE(extraction) {
     RUN_TEST(extract_java_method_annotations_issue382);
     RUN_TEST(extract_python_mock_patch_is_not_route);
     RUN_TEST(extract_python_bare_decorator_route_rules);
+    RUN_TEST(extract_proto_http_route_issue3118);
+    RUN_TEST(extract_proto_http_route_no_fabrication_issue3118);
     RUN_TEST(solidity_modifier_decorator);
     RUN_TEST(arkts_component_struct);
     RUN_TEST(arkts_exported_struct_decorators);
@@ -16935,6 +17977,8 @@ SUITE(extraction) {
     RUN_TEST(extract_py_prefixed_string_url_controls_issue523);
     RUN_TEST(extract_ts_const_template_url_issue1147);
     RUN_TEST(extract_ts_url_fold_no_fabrication_issue1147);
+    RUN_TEST(extract_rust_url_helper_fold_issue3115);
+    RUN_TEST(extract_rust_url_helper_no_fabrication_issue3115);
     RUN_TEST(extract_ts_folded_topics_keep_raw_identity);
     RUN_TEST(extract_py_folded_topic_keywords_keep_raw_identity);
     RUN_TEST(extract_ts_folded_config_url_and_exclusions);
@@ -17047,6 +18091,8 @@ SUITE(extraction) {
     /* #518/#519 — prose carried into docstring so nodes_fts can index it */
     RUN_TEST(markdown_section_body_becomes_docstring_issue518);
     RUN_TEST(markdown_section_body_stops_at_next_heading_issue518);
+    RUN_TEST(markdown_section_spans_to_next_same_level_heading);
+    RUN_TEST(markdown_section_span_heading_only_and_setext);
     RUN_TEST(markdown_section_body_heading_only_has_no_docstring_issue518);
     RUN_TEST(markdown_section_body_capped_utf8_safe_issue518);
     RUN_TEST(yaml_toplevel_description_promoted_to_module_issue519);

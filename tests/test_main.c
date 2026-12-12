@@ -1743,6 +1743,7 @@ extern void suite_path_alias(void);
 extern void suite_site_bind(void);
 extern void suite_scope_facts(void);
 extern void suite_include_path(void);
+extern void suite_scope_closure(void);
 extern void suite_svn_state(void);
 extern void suite_watcher(void);
 extern void suite_lz4(void);
@@ -1752,6 +1753,8 @@ extern void suite_sqlite_writer(void);
 extern void suite_go_lsp(void);
 extern void suite_c_lsp(void);
 extern void suite_php_lsp(void);
+extern void suite_member_walk(void);
+extern void suite_php_member_walk(void);
 extern void suite_cs_lsp(void);
 extern void suite_cs_lsp_bench(void);
 extern void suite_perl_lsp(void);
@@ -1766,6 +1769,7 @@ extern void suite_ts_lsp(void);
 extern void suite_java_lsp(void);
 extern void suite_java_lsp_coverage(void);
 extern void suite_java_typed_calls(void);
+extern void suite_java_type_scope(void);
 extern void suite_kotlin_lsp(void);
 extern void suite_kotlin_typed_calls(void);
 extern void suite_rust_lsp(void);
@@ -2677,6 +2681,7 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(site_bind);
     RUN_SELECTED_SUITE(scope_facts);
     RUN_SELECTED_SUITE(include_path);
+    RUN_SELECTED_SUITE(scope_closure);
 
     /* Watcher (M10) */
     RUN_SELECTED_SUITE(svn_state);
@@ -2696,6 +2701,8 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(go_lsp);
     RUN_SELECTED_SUITE(c_lsp);
     RUN_SELECTED_SUITE(php_lsp);
+    RUN_SELECTED_SUITE(member_walk);
+    RUN_SELECTED_SUITE(php_member_walk);
     RUN_SELECTED_SUITE(cs_lsp);
     RUN_SELECTED_SUITE_PERF(cs_lsp_bench);
     RUN_SELECTED_SUITE(perl_lsp);
@@ -2711,6 +2718,7 @@ int main(int argc, char **argv) {
     RUN_SELECTED_SUITE(java_lsp);
     RUN_SELECTED_SUITE(java_lsp_coverage);
     RUN_SELECTED_SUITE(java_typed_calls);
+    RUN_SELECTED_SUITE(java_type_scope);
 
     /* Architecture + ADR + Louvain */
     RUN_SELECTED_SUITE(store_arch);
