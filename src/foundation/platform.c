@@ -86,6 +86,7 @@ static void cbm_canonicalize_drive(char *path) {
 #include <windows.h>
 #include <io.h>
 #include <sys/stat.h>
+#include <userenv.h>
 #include "foundation/win_utf8.h"
 
 void *cbm_mmap_read(const char *path, size_t *out_size) {
@@ -591,7 +592,29 @@ const char *cbm_get_home_dir(void) {
         cbm_normalize_path_sep(buf);
         return buf;
     }
-#ifndef _WIN32
+#ifdef _WIN32
+    if (cbm_safe_getenv("HOMEDRIVE", buf, sizeof(buf), NULL) && buf[0]) {
+        size_t drive_len = strlen(buf);
+        char *path = buf + drive_len;
+        if (cbm_safe_getenv("HOMEPATH", path, sizeof(buf) - drive_len, NULL) && path[0]) {
+            cbm_normalize_path_sep(buf);
+            return buf;
+        }
+    }
+    HANDLE token;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        wchar_t profile[CBM_SZ_1K];
+        DWORD chars = CBM_SZ_1K;
+        BOOL found = GetUserProfileDirectoryW(token, profile, &chars);
+        CloseHandle(token);
+        if (found && profile[0] &&
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, profile, -1, buf, sizeof(buf), NULL,
+                                NULL) > 0) {
+            cbm_normalize_path_sep(buf);
+            return buf;
+        }
+    }
+#else
     /* Headless and managed-terminal agent workers are often started without
      * HOME. The account's password-database entry is the authoritative home
      * for the effective user, so use it instead of failing every start with

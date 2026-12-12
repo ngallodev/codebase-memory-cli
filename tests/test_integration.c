@@ -2124,6 +2124,7 @@ static bool port_create_project(const char *cache, const char *project, const ch
     return ok;
 }
 
+#ifndef _WIN32
 static bool port_mutation_begin(void *context, const char *project) {
     (void)context;
     (void)project;
@@ -2134,6 +2135,7 @@ static void port_mutation_end(void *context, const char *project) {
     (void)context;
     (void)project;
 }
+#endif
 
 /* Execute an operation through the neutral boundary with a caller-supplied
  * runtime (the shared test host's runtime is private, and the search-root
@@ -2753,6 +2755,80 @@ TEST(port_source_search_unscoped_argv_cancel_deadline_and_output_limit) {
     PASS();
 }
 #endif /* !_WIN32 */
+
+#ifdef _WIN32
+TEST(port_source_search_windows_literal_root_and_shell_path_validation) {
+    port_cache_fixture_t fx;
+    ASSERT_TRUE(port_cache_begin(&fx));
+    char root[CBM_SZ_1K];
+    snprintf(root, sizeof(root), "%s/project[x]", fx.cache);
+    cbm_normalize_path_sep(root);
+    ASSERT_TRUE(cbm_mkdir_p(root, 0700));
+    ASSERT_TRUE(port_create_project(fx.cache, "win-search", root));
+    char path[CBM_SZ_2K];
+    snprintf(path, sizeof(path), "%s/nested", root);
+    ASSERT_TRUE(cbm_mkdir_p(path, 0700));
+    snprintf(path, sizeof(path), "%s/nested/match[1].c", root);
+    ASSERT_EQ(th_write_file(path, "int WindowsLiteralRootMarker;\n"), 0);
+    snprintf(path, sizeof(path), "%s/other.txt", root);
+    ASSERT_EQ(th_write_file(path, "WindowsLiteralRootMarker\n"), 0);
+
+    static const char query[] =
+        "{\"project\":\"win-search\",\"pattern\":\"WindowsLiteralRootMarker\","
+        "\"format\":\"json\"}";
+    char *response = port_operation_execute("search_code", query, NULL);
+    bool unfiltered_ok = response && strstr(response, "\"total_grep_matches\":2");
+    free(response);
+    response = port_operation_execute(
+        "search_code",
+        "{\"project\":\"win-search\",\"pattern\":\"WindowsLiteralRootMarker\","
+        "\"format\":\"json\",\"file_pattern\":\"*.c\",\"raw_limit\":10}",
+        NULL);
+    bool filtered_ok = response && strstr(response, "\"total_grep_matches\":1") &&
+                       strstr(response, "match[1].c") && !strstr(response, "other.txt");
+    free(response);
+
+    static const char *const unsafe[] = {"%", "!", "^"};
+    bool roots_rejected = true;
+    for (size_t i = 0; i < sizeof(unsafe) / sizeof(unsafe[0]); i++) {
+        snprintf(path, sizeof(path), "%s/project%s", fx.cache, unsafe[i]);
+        ASSERT_TRUE(cbm_mkdir_p(path, 0700));
+        ASSERT_TRUE(port_create_project(fx.cache, "win-search", path));
+        response = port_operation_execute("search_code", query, NULL);
+        roots_rejected = response &&
+                         strstr(response, "path or file_pattern contains invalid characters") &&
+                         roots_rejected;
+        free(response);
+    }
+
+    ASSERT_TRUE(port_create_project(fx.cache, "win-search", root));
+    char *saved_temp = cbm_env_dup("TEMP");
+    static const char *const scratch_names[] = {"temp'quote", "temp%percent"};
+    bool scratch_rejected = true;
+    bool scratch_cleaned = true;
+    for (size_t i = 0; i < sizeof(scratch_names) / sizeof(scratch_names[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", fx.cache, scratch_names[i]);
+        bool temp_set = cbm_mkdir_p(path, 0700) && cbm_setenv("TEMP", path, 1) == 0;
+        response = temp_set ? port_operation_execute("search_code", query, NULL) : NULL;
+        scratch_rejected = response &&
+                           strstr(response, "scratch path contains invalid characters") &&
+                           scratch_rejected;
+        free(response);
+        scratch_cleaned = cbm_rmdir(path) == 0 && scratch_cleaned;
+    }
+    int temp_restored = saved_temp ? cbm_setenv("TEMP", saved_temp, 1) : cbm_unsetenv("TEMP");
+    cbm_free(CBM_MEM_CLASS_OTHER, saved_temp);
+    port_cache_end(&fx);
+
+    ASSERT_TRUE(unfiltered_ok);
+    ASSERT_TRUE(filtered_ok);
+    ASSERT_TRUE(roots_rejected);
+    ASSERT_EQ(temp_restored, 0);
+    ASSERT_TRUE(scratch_rejected);
+    ASSERT_TRUE(scratch_cleaned);
+    PASS();
+}
+#endif
 
 /* #2346 (cross-repo-status): every index_status answer carries a read-only
  * `cross_repo` object, so an empty CROSS_* set is not mistaken for "never
@@ -3577,6 +3653,8 @@ SUITE(integration) {
     RUN_TEST(port_source_search_unscoped_argv_no_match_is_success_issue2634);
     RUN_TEST(port_source_search_unscoped_argv_honours_file_pattern_issue2634);
     RUN_TEST(port_source_search_unscoped_argv_cancel_deadline_and_output_limit);
+#else
+    RUN_TEST(port_source_search_windows_literal_root_and_shell_path_validation);
 #endif
     RUN_TEST(port_status_reports_cross_repo_never_run);
     RUN_TEST(port_search_graph_infra_filters_pin_the_bm25_mirror);

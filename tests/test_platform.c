@@ -974,6 +974,34 @@ TEST(platform_env_dup_honours_the_settings_resolver) {
 }
 
 #ifdef _WIN32
+TEST(platform_windows_home_falls_back_to_drive_path_then_profile) {
+    const char *names[] = {"HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"};
+    char *saved[sizeof(names) / sizeof(names[0])];
+    bool env_ok = true;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        saved[i] = cbm_env_dup(names[i]);
+        env_ok = cbm_unsetenv(names[i]) == 0 && env_ok;
+    }
+    env_ok = cbm_setenv("HOMEDRIVE", "C:", 1) == 0 && env_ok;
+    env_ok = cbm_setenv("HOMEPATH", "\\Users\\Delta-\xCE\x94", 1) == 0 && env_ok;
+    const char *home = cbm_get_home_dir();
+    bool drive_path_ok = home && strcmp(home, "C:/Users/Delta-\xCE\x94") == 0;
+
+    env_ok = cbm_unsetenv("HOMEPATH") == 0 && env_ok;
+    home = cbm_get_home_dir();
+    bool profile_ok = home && strchr(home, '\\') == NULL && cbm_is_dir(home);
+
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        int rc = saved[i] ? cbm_setenv(names[i], saved[i], 1) : cbm_unsetenv(names[i]);
+        env_ok = rc == 0 && env_ok;
+        cbm_free(CBM_MEM_CLASS_OTHER, saved[i]);
+    }
+    ASSERT_TRUE(env_ok);
+    ASSERT_TRUE(drive_path_ok);
+    ASSERT_TRUE(profile_ok);
+    PASS();
+}
+
 /* cbm_safe_getenv reads Windows' wide environment as UTF-8. Its matching
  * setter must update that same wide environment; _putenv_s alone interprets
  * UTF-8 path bytes through the active ANSI code page. */
@@ -1553,6 +1581,7 @@ SUITE(platform) {
     RUN_TEST(platform_cache_dir_rejects_truncated_override);
     RUN_TEST(platform_cache_dir_defaults_to_cli_root);
 #ifdef _WIN32
+    RUN_TEST(platform_windows_home_falls_back_to_drive_path_then_profile);
     RUN_TEST(platform_setenv_preserves_utf8_in_wide_environment);
     RUN_TEST(platform_windows_empty_environment_is_read_and_unset_idempotently);
 #endif

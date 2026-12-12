@@ -177,8 +177,9 @@ bool cbm_env_long(const char *name, long *out);
 
 /* ── Home directory ─────────────────────────────────────────────── */
 
-/* Cross-platform home directory: tries HOME first, then USERPROFILE (Windows).
- * Returns NULL when neither is set. */
+/* Tries HOME, USERPROFILE, then the OS account home. On Windows, HOMEDRIVE
+ * and HOMEPATH together take precedence over the profile API.
+ * Returns a per-thread buffer, or NULL if no home is available. */
 const char *cbm_get_home_dir(void);
 
 /* ── App config directories ────────────────────────────────────── */
