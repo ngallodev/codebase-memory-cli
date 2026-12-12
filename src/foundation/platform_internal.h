@@ -4,6 +4,23 @@
 
 #include <stdint.h>
 
+#ifndef _WIN32
+#include <stdbool.h>
+#include <stddef.h>
+#include <sys/types.h>
+
+/* Resolve the home without changing its spelling before filesystem lookup. */
+bool cbm_posix_home_dir(char *out, size_t capacity);
+
+#ifdef __linux__
+typedef enum { CBM_PASSWD_NAME, CBM_PASSWD_HOME } cbm_passwd_field_t;
+
+/* Read a local account field. Returns true only if a nonempty value fits.
+ * Callers displaying a diagnostic may use a truncated value on failure. */
+bool cbm_linux_passwd_field(uid_t uid, cbm_passwd_field_t field, char *out, size_t capacity);
+#endif
+#endif
+
 /* Convert a monotonic counter to nanoseconds using its ticks-per-second
  * frequency. Kept outside the Windows guard so arithmetic edge cases can be
  * verified on every supported build host. */

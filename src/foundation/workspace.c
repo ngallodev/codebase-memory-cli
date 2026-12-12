@@ -8,6 +8,7 @@
 #include "foundation/compat_fs.h"
 #include "foundation/constants.h"
 #include "foundation/platform.h"
+#include "foundation/platform_internal.h"
 #include "foundation/sha256.h"
 #ifdef _WIN32
 #include "foundation/win_utf8.h"
@@ -752,8 +753,8 @@ bool cbm_workspace_root_allowed(const char *canonical_path, const char *home_dir
 /* Callers should not each re-derive these; a caller that resolved the home
  * directory differently would classify the same path differently.
  *
- * The value is the CANONICAL form of $HOME (then %USERPROFILE%), through the
- * same resolver callers apply to the path they classify. The policy compares
+ * The value is the CANONICAL form of the resolved home, through the same
+ * resolver callers apply to the path they classify. The policy compares
  * the two byte for byte, and a home reached through a link — "/home" kept on
  * another volume, a macOS firmlink, a HOME that is itself a link — differs
  * from its resolved form, so the raw value would never match and the home
@@ -766,6 +767,7 @@ bool cbm_workspace_root_allowed(const char *canonical_path, const char *home_dir
 const char *cbm_workspace_home_dir(void) {
     static CBM_TLS char resolved[CBM_SZ_4K];
     char raw[CBM_SZ_4K];
+#ifdef _WIN32
     const char *home = cbm_safe_getenv("HOME", raw, sizeof(raw), NULL);
     if (!home || !home[0]) {
         home = cbm_safe_getenv("USERPROFILE", raw, sizeof(raw), NULL);
@@ -773,6 +775,12 @@ const char *cbm_workspace_home_dir(void) {
     if (!home || !home[0]) {
         return NULL;
     }
+#else
+    if (!cbm_posix_home_dir(raw, sizeof(raw))) {
+        return NULL;
+    }
+    const char *home = raw;
+#endif
     if (!cbm_canonical_path(home, resolved, sizeof(resolved))) {
         (void)snprintf(resolved, sizeof(resolved), "%s", home);
     }

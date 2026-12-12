@@ -6,6 +6,7 @@
 #include "platform.h"
 
 #include "foundation/compat.h"
+#include "foundation/compat_fs.h"
 #include "foundation/constants.h"
 #include "foundation/mem_core.h"
 #include "foundation/platform_internal.h"
@@ -86,6 +87,7 @@ static void cbm_canonicalize_drive(char *path) {
 #include <windows.h>
 #include <io.h>
 #include <sys/stat.h>
+#include <userenv.h>
 #include "foundation/win_utf8.h"
 
 void *cbm_mmap_read(const char *path, size_t *out_size) {
@@ -207,6 +209,11 @@ char *cbm_normalize_path_sep(char *path) {
 
 /* ── POSIX implementation ────────────────────────────────── */
 
+#if defined(__linux__)
+#include <stdlib.h>
+#else
+#include <pwd.h>
+#endif
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -573,7 +580,70 @@ bool cbm_env_long(const char *name, long *out) {
 
 /* ── Home directory (cross-platform) ───────────────────── */
 
+#ifdef __linux__
+/* A static glibc binary can load the host's NSS modules through getpwuid_r.
+ * Read only local accounts to avoid loading mismatched modules or waiting on
+ * a directory service during CLI startup or IPC diagnostics (#1717). */
+bool cbm_linux_passwd_field(uid_t uid, cbm_passwd_field_t field, char *out, size_t capacity) {
+    FILE *passwd = cbm_fopen("/etc/passwd", "r");
+    if (!passwd) {
+        return false;
+    }
+    bool fits = false;
+    char *line = NULL;
+    size_t line_capacity = 0;
+    while (getline(&line, &line_capacity, passwd) >= 0) {
+        char *rest = line;
+        char *name = strsep(&rest, ":");
+        (void)strsep(&rest, ":"); /* password */
+        char *uid_text = strsep(&rest, ":");
+        (void)strsep(&rest, ":"); /* gid */
+        (void)strsep(&rest, ":"); /* gecos */
+        char *home = strsep(&rest, ":");
+        if (!rest || !name[0] || name[0] == '#' || !isdigit((unsigned char)uid_text[0])) {
+            continue;
+        }
+        char *uid_end = NULL;
+        errno = 0;
+        unsigned long line_uid = strtoul(uid_text, &uid_end, CBM_DECIMAL_BASE);
+        if (errno == 0 && *uid_end == '\0' && line_uid == (unsigned long)uid) {
+            int written = snprintf(out, capacity, "%s", field == CBM_PASSWD_HOME ? home : name);
+            fits = written > 0 && (size_t)written < capacity;
+            break;
+        }
+    }
+    free(line); /* allocated by getline */
+    (void)fclose(passwd);
+    return fits;
+}
+#endif
+
+#ifndef _WIN32
+bool cbm_posix_home_dir(char *out, size_t capacity) {
+    if (cbm_safe_getenv("HOME", out, capacity, NULL) && out[0]) {
+        return true;
+    }
+    if (cbm_safe_getenv("USERPROFILE", out, capacity, NULL) && out[0]) {
+        return true;
+    }
+#ifdef __linux__
+    return cbm_linux_passwd_field(geteuid(), CBM_PASSWD_HOME, out, capacity) && out[0] == '/';
+#else
+    struct passwd entry;
+    struct passwd *found = NULL;
+    char record[CBM_SZ_4K];
+    if (getpwuid_r(geteuid(), &entry, record, sizeof(record), &found) != 0 || !found ||
+        !found->pw_dir || found->pw_dir[0] != '/') {
+        return false;
+    }
+    int written = snprintf(out, capacity, "%s", found->pw_dir);
+    return written > 0 && (size_t)written < capacity;
+#endif
+}
+#endif
+
 const char *cbm_get_home_dir(void) {
+#ifdef _WIN32
     static CBM_TLS char buf[CBM_SZ_1K];
     char tmp[CBM_SZ_256] = "";
 
@@ -590,7 +660,32 @@ const char *cbm_get_home_dir(void) {
         cbm_normalize_path_sep(buf);
         return buf;
     }
+    if (cbm_safe_getenv("HOMEDRIVE", buf, sizeof(buf), NULL) && buf[0]) {
+        size_t drive_len = strlen(buf);
+        char *path = buf + drive_len;
+        if (cbm_safe_getenv("HOMEPATH", path, sizeof(buf) - drive_len, NULL) && path[0]) {
+            cbm_normalize_path_sep(buf);
+            return buf;
+        }
+    }
+    HANDLE token;
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        wchar_t profile[CBM_SZ_1K];
+        DWORD chars = CBM_SZ_1K;
+        BOOL found = GetUserProfileDirectoryW(token, profile, &chars);
+        CloseHandle(token);
+        if (found && profile[0] &&
+            WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, profile, -1, buf, sizeof(buf), NULL,
+                                NULL) > 0) {
+            cbm_normalize_path_sep(buf);
+            return buf;
+        }
+    }
     return NULL;
+#else
+    static CBM_TLS char buf[CBM_SZ_4K];
+    return cbm_posix_home_dir(buf, sizeof(buf)) ? cbm_normalize_path_sep(buf) : NULL;
+#endif
 }
 
 /* ── App config directories (cross-platform) ────────── */
@@ -620,8 +715,8 @@ const char *cbm_app_config_dir(void) {
     }
     const char *home = cbm_get_home_dir();
     if (home) {
-        snprintf(buf, sizeof(buf), "%s/.config", home);
-        return buf;
+        int written = snprintf(buf, sizeof(buf), "%s/.config", home);
+        return written > 0 && (size_t)written < sizeof(buf) ? buf : NULL;
     }
     return NULL;
 #endif /* _WIN32 */
