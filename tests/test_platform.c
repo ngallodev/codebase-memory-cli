@@ -17,6 +17,7 @@
 #ifndef _WIN32
 #include <sys/stat.h> /* chmod for the symlink-policy mode legs */
 #include <errno.h>
+#include <pwd.h>
 #include <sys/resource.h> /* getpriority for the worker-priority leg */
 #include <sys/wait.h>
 #endif
@@ -845,6 +846,73 @@ TEST(platform_cache_dir_defaults_to_cli_root) {
     PASS();
 }
 
+#ifndef _WIN32
+TEST(platform_home_and_cache_use_passwd_fallback) {
+    uid_t uid = geteuid();
+#ifdef __linux__
+    FILE *passwd = cbm_fopen("/etc/passwd", "r");
+    if (!passwd) {
+        SKIP_PLATFORM("Local passwd file unavailable");
+    }
+    struct passwd *entry;
+    while ((entry = fgetpwent(passwd)) && entry->pw_uid != uid) {
+        /* Scan only the local accounts, independently of the production parser. */
+    }
+    (void)fclose(passwd);
+#else
+    struct passwd *entry = getpwuid(uid);
+#endif
+    if (!entry || !entry->pw_dir || entry->pw_dir[0] != '/') {
+        SKIP_PLATFORM("Effective user has no absolute passwd home");
+    }
+    char expected_home[CBM_SZ_4K];
+    int home_size = snprintf(expected_home, sizeof(expected_home), "%s", entry->pw_dir);
+    ASSERT_TRUE(home_size > 0 && (size_t)home_size < sizeof(expected_home));
+    cbm_normalize_path_sep(expected_home);
+    char expected_cache[CBM_SZ_4K];
+    int cache_size = snprintf(expected_cache, sizeof(expected_cache),
+                              "%s/.cache/codebase-memory-cli", expected_home);
+    ASSERT_TRUE(cache_size > 0 && (size_t)cache_size < sizeof(expected_cache));
+
+    const char *names[] = {"HOME", "USERPROFILE", "CBM_CACHE_DIR"};
+    char *saved[sizeof(names) / sizeof(names[0])] = {0};
+    bool saved_ok = true;
+    for (size_t i = 0; i < sizeof(saved) / sizeof(saved[0]); i++) {
+        const char *value = getenv(names[i]);
+        saved[i] = value ? strdup(value) : NULL;
+        saved_ok = saved_ok && (!value || saved[i]);
+    }
+    bool env_ok = saved_ok;
+    if (saved_ok) {
+        for (size_t i = 0; i < sizeof(saved) / sizeof(saved[0]); i++) {
+            env_ok = cbm_unsetenv(names[i]) == 0 && env_ok;
+        }
+    }
+    const char *home = env_ok ? cbm_get_home_dir() : NULL;
+    bool passwd_home = home && strcmp(home, expected_home) == 0;
+    const char *cache = env_ok ? cbm_resolve_cache_dir() : NULL;
+    bool passwd_cache = cache && strcmp(cache, expected_cache) == 0;
+
+    static const char explicit_home[] = "/tmp/cbm-platform-explicit-home";
+    bool set_home = env_ok && cbm_setenv("HOME", explicit_home, 1) == 0;
+    home = set_home ? cbm_get_home_dir() : NULL;
+    bool home_wins = home && strcmp(home, explicit_home) == 0;
+
+    for (size_t i = 0; i < sizeof(saved) / sizeof(saved[0]); i++) {
+        if (saved_ok) {
+            int result = saved[i] ? cbm_setenv(names[i], saved[i], 1) : cbm_unsetenv(names[i]);
+            env_ok = result == 0 && env_ok;
+        }
+        free(saved[i]);
+    }
+    ASSERT_TRUE(env_ok);
+    ASSERT_TRUE(passwd_home);
+    ASSERT_TRUE(passwd_cache);
+    ASSERT_TRUE(home_wins);
+    PASS();
+}
+#endif
+
 /* cbm_env_long reads a whole number, or says it could not.
  *
  * atoi and atol answer 0 for text they cannot read, and 0 is a real setting at
@@ -1580,6 +1648,9 @@ SUITE(platform) {
     RUN_TEST(platform_path_helpers_use_per_thread_storage);
     RUN_TEST(platform_cache_dir_rejects_truncated_override);
     RUN_TEST(platform_cache_dir_defaults_to_cli_root);
+#ifndef _WIN32
+    RUN_TEST(platform_home_and_cache_use_passwd_fallback);
+#endif
 #ifdef _WIN32
     RUN_TEST(platform_windows_home_falls_back_to_drive_path_then_profile);
     RUN_TEST(platform_setenv_preserves_utf8_in_wide_environment);

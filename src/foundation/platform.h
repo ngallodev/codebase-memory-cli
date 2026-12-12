@@ -177,9 +177,11 @@ bool cbm_env_long(const char *name, long *out);
 
 /* ── Home directory ─────────────────────────────────────────────── */
 
-/* Tries HOME, USERPROFILE, then the OS account home. On Windows, HOMEDRIVE
- * and HOMEPATH together take precedence over the profile API.
- * Returns a per-thread buffer, or NULL if no home is available. */
+/* Try nonempty HOME, then USERPROFILE. On Windows, fall back to the complete
+ * HOMEDRIVE + HOMEPATH pair, then the token's profile directory. On POSIX,
+ * fall back to the effective user's absolute passwd home (local /etc/passwd on
+ * Linux). Return a normalized path in per-thread storage, or NULL if no usable
+ * home is available. */
 const char *cbm_get_home_dir(void);
 
 /* ── App config directories ────────────────────────────────────── */
