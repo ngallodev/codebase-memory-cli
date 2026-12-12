@@ -440,25 +440,27 @@ void cbm_search_code_build_grep_cmd(char *cmd, size_t cmd_sz, bool use_regex, bo
         }
     } else {
         if (file_pattern) {
+            /* Windows PowerShell 5.1 ignores -Include with -LiteralPath. */
             snprintf(
                 cmd, cmd_sz,
                 "powershell -Command \"" SOURCE_PS_UTF8_PRELUDE
-                "Get-ChildItem -Recurse -Path '%s\\*' -Include '%s' -File "
-                "-ErrorAction SilentlyContinue"
-                " | Select-String -Pattern (Get-Content -Encoding UTF8 -LiteralPath '%s')%s "
-                "-ErrorAction Stop"
+                "$pat = Get-Content -Encoding UTF8 -LiteralPath '%s'; "
+                "Get-ChildItem -Recurse -LiteralPath '%s' -File -ErrorAction SilentlyContinue"
+                " | Where-Object { $_.Name -like '%s' }"
+                " | ForEach-Object { Select-String -LiteralPath $_.FullName -Pattern $pat%s "
+                "-ErrorAction Stop }"
                 " | ForEach-Object { $_.Path + [char]9 + $_.LineNumber + [char]9 + $_.Line }\"",
-                root_path, file_pattern, tmpfile, sm);
+                tmpfile, root_path, file_pattern, sm);
         } else {
             snprintf(
                 cmd, cmd_sz,
                 "powershell -Command \"" SOURCE_PS_UTF8_PRELUDE
-                "Get-ChildItem -Recurse -Path '%s\\*' -File -ErrorAction "
-                "SilentlyContinue"
-                " | Select-String -Pattern (Get-Content -Encoding UTF8 -LiteralPath '%s')%s "
-                "-ErrorAction Stop"
+                "$pat = Get-Content -Encoding UTF8 -LiteralPath '%s'; "
+                "Get-ChildItem -Recurse -LiteralPath '%s' -File -ErrorAction SilentlyContinue"
+                " | ForEach-Object { Select-String -LiteralPath $_.FullName -Pattern $pat%s "
+                "-ErrorAction Stop }"
                 " | ForEach-Object { $_.Path + [char]9 + $_.LineNumber + [char]9 + $_.Line }\"",
-                root_path, tmpfile, sm);
+                tmpfile, root_path, sm);
         }
     }
 #else
@@ -1789,6 +1791,14 @@ static int parse_search_mode(const char *mode_str) {
     return 0;
 }
 
+#ifdef _WIN32
+/* cmd.exe expands percent inside double quotes. Delayed expansion is disabled
+ * in the wrapper; also reject exclamation and caret as in other cmd payloads. */
+static bool validate_windows_cmd_interpolation_arg(const char *s) {
+    return s && strpbrk(s, "%!^") == NULL;
+}
+#endif
+
 /* Validate shell-safe arguments for search. */
 /* Search/grep paths and globs are ALWAYS single-quoted (POSIX sh) or
  * double-/single-quoted (Windows cmd/PowerShell) on the command line, which
@@ -1799,7 +1809,19 @@ static bool validate_search_path_arg(const char *s) {
     if (!s) {
         return false;
     }
+#ifdef _WIN32
+    if (!validate_windows_cmd_interpolation_arg(s)) {
+        return false;
+    }
+#endif
     for (const char *p = s; *p; p++) {
+#ifdef _WIN32
+        /* PowerShell also treats U+2018 through U+201B as single quotes. */
+        if (strncmp(p, "\xE2\x80", 2) == 0 && (unsigned char)p[2] >= 0x98 &&
+            (unsigned char)p[2] <= 0x9B) {
+            return false;
+        }
+#endif
         switch (*p) {
         case '\'':
         case '"':
@@ -1820,19 +1842,6 @@ static bool validate_search_path_arg(const char *s) {
         }
     }
     return true;
-}
-
-/* These characters retain command-language meaning inside quoted cmd.exe
- * arguments: percent expands environment variables, exclamation can expand
- * delayed variables, and caret changes parsing. Never interpolate them from a
- * stored project root or request branch into the Windows detect_changes payload.
- * /V:OFF is defense in depth for exclamation; validation remains the boundary. */
-static __attribute__((unused)) bool validate_windows_cmd_interpolation_arg(const char *s) {
-#ifdef _WIN32
-    return s && strpbrk(s, "%!^") == NULL;
-#else
-    return s != NULL;
-#endif
 }
 
 static bool validate_search_root(const char *root_path) {
@@ -2823,17 +2832,11 @@ cbm_operation_result_t cbm_source_search_operation_execute(const char *args,
          * skips), and the post-grep filter would drop every hit anyway. */
         search_scratch_close(&scratch);
     } else if (scan_ok) {
-        char cmd[CBM_SZ_4K];
-        cbm_search_code_build_grep_cmd(cmd, sizeof(cmd), use_regex, scoped, file_pattern, tmpfile,
-                                       filelist, root_path);
-
         char output_path[CBM_SZ_2K] = {0};
         cbm_proc_result_t scan_result = {0};
         size_t scan_output_limit = runtime && runtime->command_output_limit_override
                                        ? runtime->command_output_limit_override
                                        : SOURCE_SEARCH_OUTPUT_MAX;
-        const char *scan_command =
-            runtime && runtime->command_override ? runtime->command_override : cmd;
         /* Scoped projects already have a canonical file list, so scan it
          * directly. Keep the supervised command for unindexed roots, explicit
          * command overrides, and Windows patterns that need PowerShell's
@@ -2877,6 +2880,23 @@ cbm_operation_result_t cbm_source_search_operation_execute(const char *args,
         } else {
             /* The supervised fallback preserves cancellation and containment
              * for recursive scans and platform-specific post-filters. */
+            const char *scan_command = runtime ? runtime->command_override : NULL;
+            char cmd[CBM_SZ_4K];
+#ifdef _WIN32
+            if (!scan_command && (!validate_search_path_arg(tmpfile) ||
+                                  (scoped && !validate_search_path_arg(filelist)))) {
+                free(sr);
+                return search_code_scan_error(
+                    &scratch, output_path, has_path_filter, &path_regex, store, root_path, pattern,
+                    project, file_pattern, CBM_OPERATION_COMMAND_FAILURE,
+                    "search failed: scratch path contains invalid characters");
+            }
+#endif
+            if (!scan_command) {
+                cbm_search_code_build_grep_cmd(cmd, sizeof(cmd), use_regex, scoped, file_pattern,
+                                               tmpfile, filelist, root_path);
+                scan_command = cmd;
+            }
             scan_cause = cbm_operation_run_shell_command_bounded(
                 runtime, scan_command, output_path, scan_output_limit, scan_deadline_ms, true,
                 scan_deadline_latched, false, &scan_result);

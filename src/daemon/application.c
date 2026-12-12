@@ -1183,6 +1183,7 @@ static void application_tmp_unlock(void) {
     atomic_flag_clear_explicit(&g_application_tmp_lock, memory_order_release);
 }
 
+#ifdef _WIN32
 static bool application_cache_dir(char out[APPLICATION_PATH_CAP]) {
     char configured[APPLICATION_PATH_CAP] = {0};
     if (cbm_safe_getenv("CBM_CACHE_DIR", configured, sizeof(configured), NULL) && configured[0]) {
@@ -1207,12 +1208,18 @@ static bool application_cache_dir(char out[APPLICATION_PATH_CAP]) {
     cbm_normalize_path_sep(out);
     return true;
 }
+#endif
 
 static bool application_unique_recovery_file(char out[APPLICATION_PATH_CAP], const char *kind) {
-    char cache[APPLICATION_PATH_CAP] = {0};
+#ifdef _WIN32
+    char cache_buf[APPLICATION_PATH_CAP] = {0};
+    const char *cache = application_cache_dir(cache_buf) ? cache_buf : NULL;
+#else
+    const char *cache = cbm_resolve_cache_dir();
+#endif
     char directory[APPLICATION_PATH_CAP] = {0};
     int written;
-    if (application_cache_dir(cache)) {
+    if (cache) {
         written = snprintf(directory, sizeof(directory), "%s/logs", cache);
         if (written <= 0 || written >= (int)sizeof(directory) ||
             !cbm_mkdir_p_ex(directory, 0700, CBM_MKDIR_FOLLOW_OWNED)) {

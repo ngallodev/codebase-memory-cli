@@ -7,9 +7,11 @@
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"
 #include "foundation/compat_thread.h"
+#include "foundation/constants.h"
 #include "foundation/log.h"
 #include "foundation/macos_acl.h"
 #include "foundation/platform.h"
+#include "foundation/platform_internal.h"
 #include "foundation/private_file_lock_internal.h"
 #include "foundation/sha256.h"
 #include "foundation/secure_random.h"
@@ -1965,43 +1967,19 @@ static uid_t posix_directory_observed_owner(const struct stat *status) {
     return status->st_uid;
 }
 
-enum { POSIX_OWNER_NAME_CAP = 33, POSIX_PASSWD_LINE_CAP = 1024 };
+enum { POSIX_OWNER_NAME_CAP = 33 };
 
 /* The account name for uid, or "" when it cannot be named. Diagnostic only.
  *
- * Linux reads /etc/passwd directly instead of calling getpwuid(): the Linux
- * release binary is statically linked against glibc, where getpwuid() loads the
- * HOST's NSS modules at runtime -- a version-mismatch crash hazard exactly on
- * the sssd/LDAP hosts (#1717's shared HPC filesystems) this message serves.
- * A directory-service account is then shown by uid only. */
+ * On Linux, directory-service accounts are shown by uid only. */
 static void posix_owner_name(uid_t uid, char out[POSIX_OWNER_NAME_CAP]) {
     out[0] = '\0';
 #if defined(__linux__)
-    FILE *passwd = cbm_fopen("/etc/passwd", "r");
-    if (!passwd) {
-        return;
-    }
-    char line[POSIX_PASSWD_LINE_CAP];
-    while (fgets(line, sizeof(line), passwd)) {
-        char *name_end = strchr(line, ':');
-        char *password_end = name_end ? strchr(name_end + 1, ':') : NULL;
-        if (!password_end || name_end == line) {
-            continue;
-        }
-        char *uid_end = NULL;
-        errno = 0;
-        unsigned long line_uid = strtoul(password_end + 1, &uid_end, 10);
-        if (errno == 0 && uid_end != password_end + 1 && *uid_end == ':' &&
-            line_uid == (unsigned long)uid) {
-            (void)snprintf(out, POSIX_OWNER_NAME_CAP, "%.*s", (int)(name_end - line), line);
-            break;
-        }
-    }
-    (void)fclose(passwd);
+    (void)cbm_linux_passwd_field(uid, CBM_PASSWD_NAME, out, POSIX_OWNER_NAME_CAP);
 #else
     struct passwd entry;
     struct passwd *found = NULL;
-    char storage[POSIX_PASSWD_LINE_CAP];
+    char storage[CBM_SZ_1K];
     if (getpwuid_r(uid, &entry, storage, sizeof(storage), &found) == 0 && found && found->pw_name) {
         (void)snprintf(out, POSIX_OWNER_NAME_CAP, "%s", found->pw_name);
     }
