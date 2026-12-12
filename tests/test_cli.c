@@ -2613,11 +2613,15 @@ TEST(cli_install_skip_binary_preserves_target_and_path_while_updating_config) {
         }
         int rc = cli_test_cmd_install(case_argc[i], cases[i]);
         char *config = read_test_file_alloc(config_path);
-        const char *config_binary = i == 2U ? missing_source : binary_path;
-        bool config_ok =
-            config && strstr(config, "[mcp_servers.codebase-memory-mcp]") &&
-            strstr(config, config_binary) &&
-            (i == 1U ? !strstr(config, "hook-augment") : strstr(config, "hook-augment") != NULL);
+        char profile_path[768];
+        snprintf(profile_path, sizeof(profile_path), "%s/agents/codebase-memory.toml", codex_dir);
+        char *profile = read_test_file_alloc(profile_path);
+        const char *config_binary = missing_source;
+        bool config_ok = profile && strstr(profile, "[mcp_servers.codebase-memory-mcp]") &&
+                         strstr(profile, config_binary) &&
+                         (!config || (!strstr(config, "[mcp_servers.codebase-memory-mcp]") &&
+                                      !strstr(config, "hook-augment")));
+        free(profile);
         free(config);
         char *binary = i == 2U ? NULL : read_test_file_alloc(binary_path);
         cbm_path_info_t absent_status;
