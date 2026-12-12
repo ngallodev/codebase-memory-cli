@@ -17,7 +17,11 @@ const DEFAULT_DOWNLOAD_BASE = `https://github.com/${REPO}/releases/download/v${V
 const BIN_DIR = path.join(__dirname, 'bin');
 const MAX_REDIRECTS = 5;
 const DOWNLOAD_HOP_TIMEOUT_MS = 120_000;
-const CANDIDATE_TIMEOUT_MS = 15_000;
+// How long a downloaded or cached binary may take to answer --version. A slow
+// host (antivirus scan, emulation, first page-in) can need far more than a few
+// seconds, but a candidate that never answers must not hang the start forever.
+// Keep in sync with the Go wrapper (candidateVerifyBound) and the PyPI wrapper.
+const CANDIDATE_TIMEOUT_MS = 300_000;
 const MAX_CHECKSUM_MANIFEST_BYTES = 1024 * 1024;
 // Release archive resource limits. Keep in sync with the Go wrapper
 // (pkg/go/cmd/codebase-memory-cli/main.go) and the PyPI wrapper (_cli.py).
@@ -885,6 +889,7 @@ if (require.main === module || module.parent == null) {
 }
 
 module.exports = {
+  CANDIDATE_TIMEOUT_MS,
   DEFAULT_ARCHIVE_LIMITS,
   UNIX_ARCHIVE_NAMES,
   WINDOWS_ARCHIVE_NAMES,

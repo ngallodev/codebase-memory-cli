@@ -27,7 +27,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"syscall"
@@ -43,7 +45,7 @@ const (
 	requestTimeout          = 2 * time.Minute
 	connectTimeout          = 15 * time.Second
 	responseHeaderTimeout   = 30 * time.Second
-	candidateTimeout        = 15 * time.Second
+	candidateVerifyBound    = 5 * time.Minute
 	maxChecksumManifestSize = 1024 * 1024
 	maxReleaseArchiveSize   = int64(256 * 1024 * 1024)
 	maxArchiveMembers       = 64
@@ -169,7 +171,7 @@ func ensureBinary() (string, error) {
 
 func binPath() string {
 	return filepath.Join(
-		cacheDir(), version, binaryNameForOS(runtime.GOOS),
+		cacheDir(), installVersion, binaryNameForOS(runtime.GOOS),
 	)
 }
 
@@ -374,10 +376,10 @@ func download(dest string) error {
 		"codebase-memory-cli-%s-%s%s.%s",
 		platform, arch, portable, ext,
 	)
-	url := fmt.Sprintf("https://github.com/%s/releases/download/v%s/%s", repo, version, archive)
-	checksumURL := fmt.Sprintf("https://github.com/%s/releases/download/v%s/checksums.txt", repo, version)
+	url := fmt.Sprintf("https://github.com/%s/releases/download/v%s/%s", repo, installVersion, archive)
+	checksumURL := fmt.Sprintf("https://github.com/%s/releases/download/v%s/checksums.txt", repo, installVersion)
 
-	fmt.Fprintf(os.Stderr, "codebase-memory-cli: downloading v%s for %s/%s...\n", version, platform, arch)
+	fmt.Fprintf(os.Stderr, "codebase-memory-cli: downloading v%s for %s/%s...\n", installVersion, platform, arch)
 
 	tmp, err := os.MkdirTemp("", "cbm-install-*")
 	if err != nil {
@@ -449,6 +451,26 @@ func download(dest string) error {
 	}
 
 	return nil
+}
+
+// installVersion is the release this wrapper installs when built from a tagged
+// module version; local builds and pseudo-versions use the fork's version.
+var installVersion = releaseVersionFrom(moduleVersion(), version)
+
+var releaseTag = regexp.MustCompile(`^v([0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?)$`)
+
+func moduleVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		return info.Main.Version
+	}
+	return ""
+}
+
+func releaseVersionFrom(module, fallback string) string {
+	if m := releaseTag.FindStringSubmatch(module); m != nil {
+		return m[1]
+	}
+	return fallback
 }
 
 // validateURLScheme rejects non-https URLs before any fetch (defense-in-depth).
@@ -1034,15 +1056,26 @@ func validateWindowsZipMember(raw string) (string, error) {
 }
 
 func verifyCandidate(path string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), candidateTimeout)
+	return verifyCandidateWithCommand(path, exec.CommandContext)
+}
+
+func verifyCandidateWithCommand(
+	path string, command func(context.Context, string, ...string) *exec.Cmd,
+) error {
+	// Verification is decided by the child exit. A slow host can need far more
+	// than a few seconds, but this runs under the package-cache lock at every
+	// launch, so a candidate that never answers must not hold that lock forever:
+	// the bound is generous, not tight.
+	ctx, cancel := context.WithTimeout(context.Background(), candidateVerifyBound)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd := command(ctx, path, "--version")
 	cmd.Stdin = nil
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("downloaded binary verification timed out: %w", ctx.Err())
+			return fmt.Errorf("downloaded binary verification did not finish within %s: %w",
+				candidateVerifyBound, ctx.Err())
 		}
 		return fmt.Errorf("downloaded binary failed to run: %w", err)
 	}

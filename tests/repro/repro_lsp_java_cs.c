@@ -102,21 +102,19 @@
  * C# pass) exactly as the production indexer does. Returns 0 on PASS (GREEN),
  * non-zero on FAIL (RED) — the redness is the documented per-pass status.
  * ───────────────────────────────────────────────────────────────────────── */
-static int assert_lsp_strategy(const char *filename, const char *src,
-                               const char *strategy) {
+static int assert_lsp_strategy(const char *filename, const char *src, const char *strategy) {
     RProj lp;
     cbm_store_t *store = rh_index(&lp, filename, src);
     if (!store) {
-        printf("  %sFAIL%s %s:%d: index failed for strategy %s\n", tf_red(),
-               tf_reset(), __FILE__, __LINE__, strategy);
+        printf("  %sFAIL%s %s:%d: index failed for strategy %s\n", tf_red(), tf_reset(), __FILE__,
+               __LINE__, strategy);
         rh_cleanup(&lp, store);
         return 1;
     }
 
     int module_sourced = -1;
     int callable_sourced = -1;
-    inv_count_calls_by_source(store, lp.project, &module_sourced,
-                              &callable_sourced);
+    inv_count_calls_by_source(store, lp.project, &module_sourced, &callable_sourced);
 
     int has_strategy = inv_edge_has_strategy(store, lp.project, strategy);
 
@@ -126,8 +124,7 @@ static int assert_lsp_strategy(const char *filename, const char *src,
     if (module_sourced != 0) {
         printf("  %sFAIL%s %s:%d: strategy %s: %d Module-sourced CALLS "
                "(expected 0)\n",
-               tf_red(), tf_reset(), __FILE__, __LINE__, strategy,
-               module_sourced);
+               tf_red(), tf_reset(), __FILE__, __LINE__, strategy, module_sourced);
         rc = 1;
     }
     /* There must be a callable-sourced CALLS edge, else the fixture produced no
@@ -135,8 +132,7 @@ static int assert_lsp_strategy(const char *filename, const char *src,
     if (callable_sourced <= 0) {
         printf("  %sFAIL%s %s:%d: strategy %s: no callable-sourced CALLS edge "
                "(callable=%d)\n",
-               tf_red(), tf_reset(), __FILE__, __LINE__, strategy,
-               callable_sourced);
+               tf_red(), tf_reset(), __FILE__, __LINE__, strategy, callable_sourced);
         rc = 1;
     }
 
@@ -224,8 +220,8 @@ static int assert_no_resolvable_edge(const char *filename, const char *src,
     RProj lp;
     cbm_store_t *store = rh_index(&lp, filename, src);
     if (!store) {
-        printf("  %sFAIL%s %s:%d: index failed for no-edge callee %s\n", tf_red(),
-               tf_reset(), __FILE__, __LINE__, callee_substr);
+        printf("  %sFAIL%s %s:%d: index failed for no-edge callee %s\n", tf_red(), tf_reset(),
+               __FILE__, __LINE__, callee_substr);
         rh_cleanup(&lp, store);
         return 1;
     }
@@ -264,51 +260,47 @@ static int assert_no_resolvable_edge(const char *filename, const char *src,
 
 /* lsp_type_dispatch — instance call obj.method() on the object's OWN declared
  * type (java_lsp.c:1923; receiver_type == recv_qn). */
-static const char kJavaTypeDispatch[] =
-    "class Counter {\n"
-    "    int inc(int x) { return x + 1; }\n"
-    "    int run() {\n"
-    "        Counter c = new Counter();\n"
-    "        return c.inc(1);\n"
-    "    }\n"
-    "}\n";
+static const char kJavaTypeDispatch[] = "class Counter {\n"
+                                        "    int inc(int x) { return x + 1; }\n"
+                                        "    int run() {\n"
+                                        "        Counter c = new Counter();\n"
+                                        "        return c.inc(1);\n"
+                                        "    }\n"
+                                        "}\n";
 
 /* lsp_inherited_dispatch — instance call to an INHERITED method the receiver
  * type does not declare (java_lsp.c:1924-1925; the resolved method's
  * receiver_type differs from the receiver QN). */
-static const char kJavaInheritedDispatch[] =
-    "class Base {\n"
-    "    int common(int x) { return x + 100; }\n"
-    "}\n"
-    "class Derived extends Base {\n"
-    "    int run() {\n"
-    "        Derived d = new Derived();\n"
-    "        return d.common(5);\n"
-    "    }\n"
-    "}\n";
+static const char kJavaInheritedDispatch[] = "class Base {\n"
+                                             "    int common(int x) { return x + 100; }\n"
+                                             "}\n"
+                                             "class Derived extends Base {\n"
+                                             "    int run() {\n"
+                                             "        Derived d = new Derived();\n"
+                                             "        return d.common(5);\n"
+                                             "    }\n"
+                                             "}\n";
 
 /* lsp_outer_dispatch — a bare call inside an inner class resolves against an
  * OUTER enclosing class (java_lsp.c:1833-1839). */
-static const char kJavaOuterDispatch[] =
-    "class Outer {\n"
-    "    int helper(int x) { return x + 2; }\n"
-    "    class Inner {\n"
-    "        int run(int v) { return helper(v); }\n"
-    "    }\n"
-    "}\n";
+static const char kJavaOuterDispatch[] = "class Outer {\n"
+                                         "    int helper(int x) { return x + 2; }\n"
+                                         "    class Inner {\n"
+                                         "        int run(int v) { return helper(v); }\n"
+                                         "    }\n"
+                                         "}\n";
 
 /* lsp_static_import — a bare call resolved through `import static` where the
  * imported method IS in the registry (java_lsp.c:1844-1856). The same file
  * declares Util.twice and statically imports it. */
-static const char kJavaStaticImport[] =
-    "import static demo.Util.twice;\n"
-    "package demo;\n"
-    "class Util {\n"
-    "    static int twice(int x) { return x * 2; }\n"
-    "}\n"
-    "class Client {\n"
-    "    int run(int v) { return twice(v); }\n"
-    "}\n";
+static const char kJavaStaticImport[] = "import static demo.Util.twice;\n"
+                                        "package demo;\n"
+                                        "class Util {\n"
+                                        "    static int twice(int x) { return x * 2; }\n"
+                                        "}\n"
+                                        "class Client {\n"
+                                        "    int run(int v) { return twice(v); }\n"
+                                        "}\n";
 
 /* lsp_static_import_text — `import static` to a method NOT present in the
  * registry; the resolver emits the qualified import target as a text fallback
@@ -322,121 +314,117 @@ static const char kJavaStaticImportText[] =
 
 /* lsp_super_dispatch — super.method() resolves on the superclass
  * (java_lsp.c:1869-1875). */
-static const char kJavaSuperDispatch[] =
-    "class Base {\n"
-    "    int greet(int x) { return x; }\n"
-    "}\n"
-    "class Derived extends Base {\n"
-    "    int greet(int x) { return super.greet(x) + 1; }\n"
-    "}\n";
+static const char kJavaSuperDispatch[] = "class Base {\n"
+                                         "    int greet(int x) { return x; }\n"
+                                         "}\n"
+                                         "class Derived extends Base {\n"
+                                         "    int greet(int x) { return super.greet(x) + 1; }\n"
+                                         "}\n";
 
 /* lsp_this_dispatch — this.method() resolves on the enclosing class
  * (java_lsp.c:1882-1888). */
-static const char kJavaThisDispatch[] =
-    "class Widget {\n"
-    "    int helper(int x) { return x * 2; }\n"
-    "    int compute(int x) { return this.helper(x) + 1; }\n"
-    "}\n";
+static const char kJavaThisDispatch[] = "class Widget {\n"
+                                        "    int helper(int x) { return x * 2; }\n"
+                                        "    int compute(int x) { return this.helper(x) + 1; }\n"
+                                        "}\n";
 
 /* lsp_static_call — ClassName.staticMethod() where the class name resolves to a
  * registered type and the receiver is NOT a bound variable (java_lsp.c:1896-1904). */
-static const char kJavaStaticCall[] =
-    "class MathUtil {\n"
-    "    static int square(int x) { return x * x; }\n"
-    "}\n"
-    "class Client {\n"
-    "    int run(int v) { return MathUtil.square(v); }\n"
-    "}\n";
+static const char kJavaStaticCall[] = "class MathUtil {\n"
+                                      "    static int square(int x) { return x * x; }\n"
+                                      "}\n"
+                                      "class Client {\n"
+                                      "    int run(int v) { return MathUtil.square(v); }\n"
+                                      "}\n";
 
-/* lsp_interface_resolve — a call through an interface-typed receiver where the
- * interface has exactly ONE concrete implementer in the registry; the call is
- * resolved to that sole impl (java_lsp.c:1932-1985). */
-static const char kJavaInterfaceResolve[] =
-    "interface Shape {\n"
-    "    int area();\n"
-    "}\n"
-    "class Square implements Shape {\n"
-    "    public int area() { return 4; }\n"
-    "}\n"
-    "class Client {\n"
-    "    int run(Shape s) { return s.area(); }\n"
-    "}\n";
+/* A call through an interface-typed receiver whose interface has exactly ONE
+ * concrete implementer: it binds the interface's method, as javac's
+ * invokeinterface names it (r1/Shape.area), never the sole implementer.
+ * The package lets main's engine type the receiver; main's rule then bound
+ * the sole implementer (r1.Square.area). */
+static const char kJavaInterfaceResolve[] = "package r1;\n"
+                                            "\n"
+                                            "interface Shape {\n"
+                                            "    int area();\n"
+                                            "}\n"
+                                            "class Square implements Shape {\n"
+                                            "    public int area() { return 4; }\n"
+                                            "}\n"
+                                            "class Client {\n"
+                                            "    int run(Shape s) { return s.area(); }\n"
+                                            "}\n";
 
-/* lsp_interface_dispatch — a call through an interface-typed receiver with NO
- * sole concrete impl (two implementers), so the resolver falls back to a
- * synthesized iface-qualified target (java_lsp.c:1989-1990). */
-static const char kJavaInterfaceDispatch[] =
-    "interface Shape {\n"
-    "    int area();\n"
-    "}\n"
-    "class Square implements Shape {\n"
-    "    public int area() { return 4; }\n"
-    "}\n"
-    "class Circle implements Shape {\n"
-    "    public int area() { return 3; }\n"
-    "}\n"
-    "class Client {\n"
-    "    int run(Shape s) { return s.area(); }\n"
-    "}\n";
+/* A call through an interface-typed receiver with two implementers: it binds
+ * the interface's method as well (r2/Shape.area), by type dispatch; main's
+ * rule drew it as a synthesized lsp_interface_dispatch. */
+static const char kJavaInterfaceDispatch[] = "package r2;\n"
+                                             "\n"
+                                             "interface Shape {\n"
+                                             "    int area();\n"
+                                             "}\n"
+                                             "class Square implements Shape {\n"
+                                             "    public int area() { return 4; }\n"
+                                             "}\n"
+                                             "class Circle implements Shape {\n"
+                                             "    public int area() { return 3; }\n"
+                                             "}\n"
+                                             "class Client {\n"
+                                             "    int run(Shape s) { return s.area(); }\n"
+                                             "}\n";
 
 /* lsp_method_ref_ctor — a constructor reference ClassName::new whose ctor IS in
  * the registry (java_lsp.c:2584-2591). The SAM is a Supplier-shaped iface. */
-static const char kJavaMethodRefCtor[] =
-    "interface Maker {\n"
-    "    Foo make();\n"
-    "}\n"
-    "class Foo {\n"
-    "    Foo() {}\n"
-    "}\n"
-    "class Client {\n"
-    "    Maker run() { return Foo::new; }\n"
-    "}\n";
+static const char kJavaMethodRefCtor[] = "interface Maker {\n"
+                                         "    Foo make();\n"
+                                         "}\n"
+                                         "class Foo {\n"
+                                         "    Foo() {}\n"
+                                         "}\n"
+                                         "class Client {\n"
+                                         "    Maker run() { return Foo::new; }\n"
+                                         "}\n";
 
 /* A constructor reference ClassName::new whose ctor is NOT materialized. The
  * reference must remain ordinary USAGE; a class node is not a callable target. */
-static const char kJavaMethodRefCtorSynth[] =
-    "interface Maker {\n"
-    "    Foo make();\n"
-    "}\n"
-    "class Foo {\n"
-    "    int value;\n"
-    "}\n"
-    "class Client {\n"
-    "    Maker run() { return Foo::new; }\n"
-    "}\n";
+static const char kJavaMethodRefCtorSynth[] = "interface Maker {\n"
+                                              "    Foo make();\n"
+                                              "}\n"
+                                              "class Foo {\n"
+                                              "    int value;\n"
+                                              "}\n"
+                                              "class Client {\n"
+                                              "    Maker run() { return Foo::new; }\n"
+                                              "}\n";
 
 /* lsp_method_ref — an instance method reference Type::method
  * (java_lsp.c:2604-2614). Helper::twice is referenced via a unary-op SAM. */
-static const char kJavaMethodRef[] =
-    "interface IntOp {\n"
-    "    int apply(Helper h, int x);\n"
-    "}\n"
-    "class Helper {\n"
-    "    int twice(int x) { return x * 2; }\n"
-    "}\n"
-    "class Client {\n"
-    "    IntOp run() { return Helper::twice; }\n"
-    "}\n";
+static const char kJavaMethodRef[] = "interface IntOp {\n"
+                                     "    int apply(Helper h, int x);\n"
+                                     "}\n"
+                                     "class Helper {\n"
+                                     "    int twice(int x) { return x * 2; }\n"
+                                     "}\n"
+                                     "class Client {\n"
+                                     "    IntOp run() { return Helper::twice; }\n"
+                                     "}\n";
 
 /* lsp_constructor — new Foo() whose ctor IS in the registry
  * (java_lsp.c:2767-2787). */
-static const char kJavaConstructor[] =
-    "class Foo {\n"
-    "    Foo(int x) {}\n"
-    "}\n"
-    "class Client {\n"
-    "    Foo run(int v) { return new Foo(v); }\n"
-    "}\n";
+static const char kJavaConstructor[] = "class Foo {\n"
+                                       "    Foo(int x) {}\n"
+                                       "}\n"
+                                       "class Client {\n"
+                                       "    Foo run(int v) { return new Foo(v); }\n"
+                                       "}\n";
 
 /* lsp_constructor_synth — new Foo() where Foo has no explicit constructor in the
  * registry, so the resolver synthesizes the ctor QN (java_lsp.c:2788-2792). */
-static const char kJavaConstructorSynth[] =
-    "class Foo {\n"
-    "    int value;\n"
-    "}\n"
-    "class Client {\n"
-    "    Foo run() { return new Foo(); }\n"
-    "}\n";
+static const char kJavaConstructorSynth[] = "class Foo {\n"
+                                            "    int value;\n"
+                                            "}\n"
+                                            "class Client {\n"
+                                            "    Foo run() { return new Foo(); }\n"
+                                            "}\n";
 
 /* lsp_unresolved — a bare call with no enclosing-class match and no static
  * import; java_emit_resolved sets "lsp_unresolved" only on the NULL-callee
@@ -458,13 +446,12 @@ static const char kJavaUnresolved[] =
 
 /* cs_static_typed — Type.StaticMethod() where the type and method ARE indexed
  * (cs_lsp.c:1464-1468). */
-static const char kCsStaticTyped[] =
-    "class MathUtil {\n"
-    "    public static int Square(int x) { return x * x; }\n"
-    "}\n"
-    "class Client {\n"
-    "    public int Run(int v) { return MathUtil.Square(v); }\n"
-    "}\n";
+static const char kCsStaticTyped[] = "class MathUtil {\n"
+                                     "    public static int Square(int x) { return x * x; }\n"
+                                     "}\n"
+                                     "class Client {\n"
+                                     "    public int Run(int v) { return MathUtil.Square(v); }\n"
+                                     "}\n";
 
 /* cs_static_typed_unindexed — Type.StaticMethod() where the receiver TYPE is
  * known but the method is NOT in the registry, so a synthetic target is emitted
@@ -479,27 +466,25 @@ static const char kCsStaticTypedUnindexed[] =
 
 /* cs_method_typed — obj.Method() on the object's OWN declared type
  * (cs_lsp.c:1492-1496; receiver_type == type_qn). */
-static const char kCsMethodTyped[] =
-    "class Counter {\n"
-    "    public int Inc(int x) { return x + 1; }\n"
-    "    public int Run() {\n"
-    "        Counter c = new Counter();\n"
-    "        return c.Inc(1);\n"
-    "    }\n"
-    "}\n";
+static const char kCsMethodTyped[] = "class Counter {\n"
+                                     "    public int Inc(int x) { return x + 1; }\n"
+                                     "    public int Run() {\n"
+                                     "        Counter c = new Counter();\n"
+                                     "        return c.Inc(1);\n"
+                                     "    }\n"
+                                     "}\n";
 
 /* cs_method_inherited — obj.Method() resolved on a BASE type the receiver does
  * not declare (cs_lsp.c:1492-1496; resolved method's receiver_type != type_qn). */
-static const char kCsMethodInherited[] =
-    "class Base {\n"
-    "    public int Common(int x) { return x + 100; }\n"
-    "}\n"
-    "class Derived : Base {\n"
-    "    public int Run() {\n"
-    "        Derived d = new Derived();\n"
-    "        return d.Common(5);\n"
-    "    }\n"
-    "}\n";
+static const char kCsMethodInherited[] = "class Base {\n"
+                                         "    public int Common(int x) { return x + 100; }\n"
+                                         "}\n"
+                                         "class Derived : Base {\n"
+                                         "    public int Run() {\n"
+                                         "        Derived d = new Derived();\n"
+                                         "        return d.Common(5);\n"
+                                         "    }\n"
+                                         "}\n";
 
 /* cs_extension_method — obj.Ext() where Ext is a static extension method
  * (`this Counter c`) found via cs_lookup_extension (cs_lsp.c:1500-1502). */
@@ -527,47 +512,43 @@ static const char kCsMethodTypedUnindexed[] =
 
 /* cs_self_method — a bare Method() resolved on the enclosing class
  * (cs_lsp.c:1519-1523). */
-static const char kCsSelfMethod[] =
-    "class Widget {\n"
-    "    public int Helper(int x) { return x * 2; }\n"
-    "    public int Compute(int x) { return Helper(x) + 1; }\n"
-    "}\n";
+static const char kCsSelfMethod[] = "class Widget {\n"
+                                    "    public int Helper(int x) { return x * 2; }\n"
+                                    "    public int Compute(int x) { return Helper(x) + 1; }\n"
+                                    "}\n";
 
 /* cs_inherited_method — a bare Method() resolved on the enclosing class's BASE
  * (cs_lsp.c:1530-1533; resolved via ctx->enclosing_base_qn). */
-static const char kCsInheritedMethod[] =
-    "class Base {\n"
-    "    public int Shared(int x) { return x + 7; }\n"
-    "}\n"
-    "class Derived : Base {\n"
-    "    public int Run(int v) { return Shared(v); }\n"
-    "}\n";
+static const char kCsInheritedMethod[] = "class Base {\n"
+                                         "    public int Shared(int x) { return x + 7; }\n"
+                                         "}\n"
+                                         "class Derived : Base {\n"
+                                         "    public int Run(int v) { return Shared(v); }\n"
+                                         "}\n";
 
 /* cs_using_static — a bare Method() resolved through `using static`
  * (cs_lsp.c:1537-1543). The same file declares the imported class. */
-static const char kCsUsingStatic[] =
-    "using static Demo.MathUtil;\n"
-    "namespace Demo {\n"
-    "    static class MathUtil {\n"
-    "        public static int Twice(int x) { return x * 2; }\n"
-    "    }\n"
-    "    class Client {\n"
-    "        public int Run(int v) { return Twice(v); }\n"
-    "    }\n"
-    "}\n";
+static const char kCsUsingStatic[] = "using static Demo.MathUtil;\n"
+                                     "namespace Demo {\n"
+                                     "    static class MathUtil {\n"
+                                     "        public static int Twice(int x) { return x * 2; }\n"
+                                     "    }\n"
+                                     "    class Client {\n"
+                                     "        public int Run(int v) { return Twice(v); }\n"
+                                     "    }\n"
+                                     "}\n";
 
 /* cs_namespace_func — a bare call to a free function declared in the current
  * namespace (cs_lsp.c:1548-1554). C# top-level functions live as members; this
  * exercises the namespace-qualified free-function lookup path. */
-static const char kCsNamespaceFunc[] =
-    "namespace Demo {\n"
-    "    class Helpers {\n"
-    "        public static int Helper(int x) { return x + 3; }\n"
-    "    }\n"
-    "    class Client {\n"
-    "        public int Run(int v) { return Helper(v); }\n"
-    "    }\n"
-    "}\n";
+static const char kCsNamespaceFunc[] = "namespace Demo {\n"
+                                       "    class Helpers {\n"
+                                       "        public static int Helper(int x) { return x + 3; }\n"
+                                       "    }\n"
+                                       "    class Client {\n"
+                                       "        public int Run(int v) { return Helper(v); }\n"
+                                       "    }\n"
+                                       "}\n";
 
 /* cs_free_func_fallback — last-resort match of a bare call to any free function
  * with the same short name in the registry, scored by module-path overlap
@@ -587,44 +568,38 @@ static const char kCsFreeFuncFallback[] =
 
 /* cs_ctor — new Foo() whose constructor IS in the registry
  * (cs_lsp.c:1597-1599). */
-static const char kCsCtor[] =
-    "class Foo {\n"
-    "    public Foo(int x) {}\n"
-    "}\n"
-    "class Client {\n"
-    "    public Foo Run(int v) { return new Foo(v); }\n"
-    "}\n";
+static const char kCsCtor[] = "class Foo {\n"
+                              "    public Foo(int x) {}\n"
+                              "}\n"
+                              "class Client {\n"
+                              "    public Foo Run(int v) { return new Foo(v); }\n"
+                              "}\n";
 
 /* cs_ctor_synthetic — new Foo() where Foo declares no explicit constructor, so
  * the resolver synthesizes the Foo..ctor target (cs_lsp.c:1602-1604). */
-static const char kCsCtorSynthetic[] =
-    "class Foo {\n"
-    "    public int Value;\n"
-    "}\n"
-    "class Client {\n"
-    "    public Foo Run() { return new Foo(); }\n"
-    "}\n";
+static const char kCsCtorSynthetic[] = "class Foo {\n"
+                                       "    public int Value;\n"
+                                       "}\n"
+                                       "class Client {\n"
+                                       "    public Foo Run() { return new Foo(); }\n"
+                                       "}\n";
 
 /* ── Java per-strategy tests ─────────────────────────────────────────────── */
 
 TEST(repro_lsp_java_type_dispatch) {
-    return assert_lsp_strategy("Counter.java", kJavaTypeDispatch,
-                               "lsp_type_dispatch");
+    return assert_lsp_strategy("Counter.java", kJavaTypeDispatch, "lsp_type_dispatch");
 }
 
 TEST(repro_lsp_java_inherited_dispatch) {
-    return assert_lsp_strategy("Derived.java", kJavaInheritedDispatch,
-                               "lsp_inherited_dispatch");
+    return assert_lsp_strategy("Derived.java", kJavaInheritedDispatch, "lsp_inherited_dispatch");
 }
 
 TEST(repro_lsp_java_outer_dispatch) {
-    return assert_lsp_strategy("Outer.java", kJavaOuterDispatch,
-                               "lsp_outer_dispatch");
+    return assert_lsp_strategy("Outer.java", kJavaOuterDispatch, "lsp_outer_dispatch");
 }
 
 TEST(repro_lsp_java_static_import) {
-    return assert_lsp_strategy("Client.java", kJavaStaticImport,
-                               "lsp_static_import");
+    return assert_lsp_strategy("Client.java", kJavaStaticImport, "lsp_static_import");
 }
 
 TEST(repro_lsp_java_static_import_text) {
@@ -632,33 +607,78 @@ TEST(repro_lsp_java_static_import_text) {
      * so no node exists for java.lang.Math.max and no CALLS edge can target it.
      * The lsp_static_import_text text-fallback strategy is unachievable on an
      * edge by design; assert the accurate no-resolvable-edge behaviour. */
-    return assert_no_resolvable_edge("Client.java", kJavaStaticImportText,
-                                     "java.lang.Math.max");
+    return assert_no_resolvable_edge("Client.java", kJavaStaticImportText, "java.lang.Math.max");
 }
 
 TEST(repro_lsp_java_super_dispatch) {
-    return assert_lsp_strategy("Derived.java", kJavaSuperDispatch,
-                               "lsp_super_dispatch");
+    return assert_lsp_strategy("Derived.java", kJavaSuperDispatch, "lsp_super_dispatch");
 }
 
 TEST(repro_lsp_java_this_dispatch) {
-    return assert_lsp_strategy("Widget.java", kJavaThisDispatch,
-                               "lsp_this_dispatch");
+    return assert_lsp_strategy("Widget.java", kJavaThisDispatch, "lsp_this_dispatch");
 }
 
 TEST(repro_lsp_java_static_call) {
-    return assert_lsp_strategy("Client.java", kJavaStaticCall,
-                               "lsp_static_call");
+    return assert_lsp_strategy("Client.java", kJavaStaticCall, "lsp_static_call");
+}
+
+/* The interface call's target as javac binds it (invokeinterface
+ * Shape.area): a CALLS edge from Client.run to Shape.area drawn by the
+ * engine's type dispatch, and no CALLS edge to an implementer's method. */
+static int assert_interface_method_target(const char *filename, const char *src) {
+    RProj lp;
+    cbm_store_t *store = rh_index(&lp, filename, src);
+    if (!store) {
+        printf("  %sFAIL%s %s:%d: index failed for the interface target\n", tf_red(), tf_reset(),
+               __FILE__, __LINE__);
+        rh_cleanup(&lp, store);
+        return 1;
+    }
+    cbm_edge_t *edges = NULL;
+    int count = 0;
+    int to_iface = 0;
+    if (cbm_store_find_edges_by_type(store, lp.project, "CALLS", &edges, &count) == CBM_STORE_OK) {
+        for (int i = 0; i < count; i++) {
+            cbm_node_t src_node = {0};
+            cbm_node_t tgt = {0};
+            bool ok =
+                cbm_store_find_node_by_id(store, edges[i].source_id, &src_node) == CBM_STORE_OK &&
+                cbm_store_find_node_by_id(store, edges[i].target_id, &tgt) == CBM_STORE_OK;
+            size_t tl = ok && tgt.qualified_name ? strlen(tgt.qualified_name) : 0;
+            if (ok && src_node.name && strcmp(src_node.name, "run") == 0 && tl >= 11 &&
+                strcmp(tgt.qualified_name + tl - 11, ".Shape.area") == 0 &&
+                edges[i].properties_json &&
+                strstr(edges[i].properties_json, "\"lsp_type_dispatch\"")) {
+                to_iface++;
+            }
+            cbm_node_free_fields(&src_node);
+            cbm_node_free_fields(&tgt);
+        }
+        cbm_store_free_edges(edges, count);
+    }
+    int rc = 0;
+    if (to_iface != 1) {
+        printf(
+            "  %sFAIL%s %s:%d: want one lsp_type_dispatch CALLS edge run -> Shape.area, have %d\n",
+            tf_red(), tf_reset(), __FILE__, __LINE__, to_iface);
+        rc = 1;
+    }
+    if (!inv_no_calls_edge_to_qn(store, lp.project, "Square.area") ||
+        !inv_no_calls_edge_to_qn(store, lp.project, "Circle.area")) {
+        printf("  %sFAIL%s %s:%d: a CALLS edge reaches an implementer's area\n", tf_red(),
+               tf_reset(), __FILE__, __LINE__);
+        rc = 1;
+    }
+    rh_cleanup(&lp, store);
+    return rc;
 }
 
 TEST(repro_lsp_java_interface_resolve) {
-    return assert_lsp_strategy("Client.java", kJavaInterfaceResolve,
-                               "lsp_interface_resolve");
+    return assert_interface_method_target("r1/Client.java", kJavaInterfaceResolve);
 }
 
 TEST(repro_lsp_java_interface_dispatch) {
-    return assert_lsp_strategy("Client.java", kJavaInterfaceDispatch,
-                               "lsp_interface_dispatch");
+    return assert_interface_method_target("r2/Client.java", kJavaInterfaceDispatch);
 }
 
 TEST(repro_lsp_java_method_ref_ctor) {
@@ -674,13 +694,11 @@ TEST(repro_lsp_java_method_ref) {
 }
 
 TEST(repro_lsp_java_constructor) {
-    return assert_lsp_strategy("Client.java", kJavaConstructor,
-                               "lsp_constructor");
+    return assert_lsp_strategy("Client.java", kJavaConstructor, "lsp_constructor");
 }
 
 TEST(repro_lsp_java_constructor_synth) {
-    return assert_lsp_strategy("Client.java", kJavaConstructorSynth,
-                               "lsp_constructor_synth");
+    return assert_lsp_strategy("Client.java", kJavaConstructorSynth, "lsp_constructor_synth");
 }
 
 TEST(repro_lsp_java_unresolved) {
@@ -709,8 +727,7 @@ TEST(repro_lsp_cs_method_typed) {
 }
 
 TEST(repro_lsp_cs_method_inherited) {
-    return assert_lsp_strategy("Derived.cs", kCsMethodInherited,
-                               "cs_method_inherited");
+    return assert_lsp_strategy("Derived.cs", kCsMethodInherited, "cs_method_inherited");
 }
 
 TEST(repro_lsp_cs_extension_method) {
@@ -723,8 +740,7 @@ TEST(repro_lsp_cs_extension_method) {
     printf("  %sSKIP%s parked: C# registry lacks param signatures + extension detection\n",
            tf_dim(), tf_reset());
     return -1; /* skip — not counted as pass or fail */
-    return assert_lsp_strategy("Client.cs", kCsExtensionMethod,
-                               "cs_extension_method");
+    return assert_lsp_strategy("Client.cs", kCsExtensionMethod, "cs_extension_method");
 }
 
 TEST(repro_lsp_cs_method_typed_unindexed) {
@@ -740,8 +756,7 @@ TEST(repro_lsp_cs_self_method) {
 }
 
 TEST(repro_lsp_cs_inherited_method) {
-    return assert_lsp_strategy("Derived.cs", kCsInheritedMethod,
-                               "cs_inherited_method");
+    return assert_lsp_strategy("Derived.cs", kCsInheritedMethod, "cs_inherited_method");
 }
 
 TEST(repro_lsp_cs_using_static) {
@@ -757,8 +772,7 @@ TEST(repro_lsp_cs_namespace_func) {
     printf("  %sSKIP%s parked: C# namespace-func lookup ignores static methods\n", tf_dim(),
            tf_reset());
     return -1; /* skip — not counted as pass or fail */
-    return assert_lsp_strategy("Client.cs", kCsNamespaceFunc,
-                               "cs_namespace_func");
+    return assert_lsp_strategy("Client.cs", kCsNamespaceFunc, "cs_namespace_func");
 }
 
 TEST(repro_lsp_cs_free_func_fallback) {
@@ -769,8 +783,7 @@ TEST(repro_lsp_cs_free_func_fallback) {
     printf("  %sSKIP%s parked: C# free-func fallback ignores static methods\n", tf_dim(),
            tf_reset());
     return -1; /* skip — not counted as pass or fail */
-    return assert_lsp_strategy("Client.cs", kCsFreeFuncFallback,
-                               "cs_free_func_fallback");
+    return assert_lsp_strategy("Client.cs", kCsFreeFuncFallback, "cs_free_func_fallback");
 }
 
 TEST(repro_lsp_cs_ctor) {
@@ -778,8 +791,53 @@ TEST(repro_lsp_cs_ctor) {
 }
 
 TEST(repro_lsp_cs_ctor_synthetic) {
-    return assert_lsp_strategy("Client.cs", kCsCtorSynthetic,
-                               "cs_ctor_synthetic");
+    return assert_lsp_strategy("Client.cs", kCsCtorSynthetic, "cs_ctor_synthetic");
+}
+
+/* Known red (whitelisted on this board): overload choice on the receiver's
+ * own class. javac 21 binds the most specific method applicable to the
+ * arguments' types, and tries non-varargs methods first: `b.f(o)` with
+ * Over1A.f(Object) and Over1B.f(String) binds Over1A.f; `s.log("x")` with
+ * Over2Base.log(String) and Over2Sub.log(String, Object...) binds
+ * Over2Base.log. The engine chooses by name and argument count on the
+ * receiver's class (the registry's lookup by arguments, shared), so it names
+ * Over1B.f and Over2Sub.log (lsp_type_dispatch), as main does. The inherited
+ * rule gives no answer where a farther overload or the argument count leaves
+ * the choice to the types (test_java_type_scope.c shape 35); the receiver's
+ * own class keeps main's answer, since the
+ * fix is overload resolution by argument types, which the shared member walk
+ * does not have. Each case asserts javac's answer: no edge to the nearer
+ * method. */
+static const char kJavaOverloadByTypes[] = "class Over1A {\n"
+                                           "    void f(Object o) { }\n"
+                                           "}\n"
+                                           "class Over1B extends Over1A {\n"
+                                           "    void f(String s) { }\n"
+                                           "    void ctl1() { }\n"
+                                           "}\n"
+                                           "public class Client {\n"
+                                           "    void use(Over1B b, Object o) { b.f(o); }\n"
+                                           "    void control(Over1B b) { b.ctl1(); }\n"
+                                           "}\n";
+
+static const char kJavaOverloadVarargs[] = "class Over2Base {\n"
+                                           "    void log(String m) { }\n"
+                                           "}\n"
+                                           "class Over2Sub extends Over2Base {\n"
+                                           "    void log(String f, Object... a) { }\n"
+                                           "    void ctl2() { }\n"
+                                           "}\n"
+                                           "public class Client {\n"
+                                           "    void use(Over2Sub s) { s.log(\"x\"); }\n"
+                                           "    void control(Over2Sub s) { s.ctl2(); }\n"
+                                           "}\n";
+
+TEST(repro_lsp_java_overload_by_types) {
+    return assert_no_resolvable_edge("Client.java", kJavaOverloadByTypes, "Over1B.f");
+}
+
+TEST(repro_lsp_java_overload_varargs) {
+    return assert_no_resolvable_edge("Client.java", kJavaOverloadVarargs, "Over2Sub.log");
 }
 
 /* ── Suite ───────────────────────────────────────────────────────────────── */
@@ -802,6 +860,8 @@ SUITE(repro_lsp_java_cs) {
     RUN_TEST(repro_lsp_java_constructor);
     RUN_TEST(repro_lsp_java_constructor_synth);
     RUN_TEST(repro_lsp_java_unresolved);
+    RUN_TEST(repro_lsp_java_overload_by_types); /* known red, see the note at the case */
+    RUN_TEST(repro_lsp_java_overload_varargs);  /* known red, see the note at the case */
 
     /* C# passes. */
     RUN_TEST(repro_lsp_cs_static_typed);

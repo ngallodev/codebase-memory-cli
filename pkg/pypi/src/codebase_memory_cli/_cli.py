@@ -42,10 +42,13 @@ _WINDOWS_ARCHIVE_NAMES = (
 _ALLOWED_SCHEMES = frozenset({"https"})
 _MAX_REDIRECTS = 5
 _NETWORK_TIMEOUT_SECONDS = 120
-_CANDIDATE_TIMEOUT_SECONDS = 15
+# How long a downloaded binary may take to answer --version: generous for a
+# slow host, finite so a candidate that never answers cannot hang the start.
+# Keep in sync with the Go wrapper (candidateVerifyBound) and the npm wrapper.
+_CANDIDATE_TIMEOUT_SECONDS = 300
 _MAX_CHECKSUM_MANIFEST_BYTES = 1024 * 1024
 # Release archive resource limits. Keep in sync with the Go wrapper
-# (pkg/go/cmd/codebase-memory-mcp/main.go) and the npm wrapper (install.js).
+# (pkg/go/cmd/codebase-memory-cli/main.go) and the npm wrapper (install.js).
 _MAX_RELEASE_ARCHIVE_BYTES = 256 * 1024 * 1024
 _MAX_ARCHIVE_MEMBERS = 64
 _MAX_ARCHIVE_MEMBER_BYTES = 512 * 1024 * 1024
