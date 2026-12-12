@@ -207,6 +207,7 @@ char *cbm_normalize_path_sep(char *path) {
 
 /* ── POSIX implementation ────────────────────────────────── */
 
+#include <pwd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -590,6 +591,22 @@ const char *cbm_get_home_dir(void) {
         cbm_normalize_path_sep(buf);
         return buf;
     }
+#ifndef _WIN32
+    /* Headless and managed-terminal agent workers are often started without
+     * HOME. The account's password-database entry is the authoritative home
+     * for the effective user, so use it instead of failing every start with
+     * "cache-resolve". An explicit HOME still wins above. */
+    struct passwd entry;
+    struct passwd *found = NULL;
+    char record[CBM_SZ_4K];
+    if (getpwuid_r(geteuid(), &entry, record, sizeof(record), &found) == 0 && found &&
+        found->pw_dir && found->pw_dir[0] == '/') {
+        int written = snprintf(buf, sizeof(buf), "%s", found->pw_dir);
+        if (written > 0 && (size_t)written < sizeof(buf)) {
+            return buf;
+        }
+    }
+#endif
     return NULL;
 }
 
