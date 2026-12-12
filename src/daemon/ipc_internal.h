@@ -120,6 +120,11 @@ void cbm_daemon_ipc_windows_legacy_guard_release_failures_set_for_test(unsigned 
  * and only its data write is refused -- exactly the reporter's failure shape. */
 void cbm_daemon_ipc_posix_record_write_failure_set_for_test(int errno_value);
 
+#if defined(CBM_ENABLE_TEST_SEAMS) && !defined(_WIN32)
+/* While non-zero, directory-tree chmod attempts fail with this errno. */
+void cbm_daemon_ipc_posix_directory_chmod_failure_set_for_test(int errno_value);
+#endif
+
 /* Deterministic-interleaving seam: fires on the Windows startup path once the
  * startup lock is held, before the rendezvous handoff. A test parks here to
  * pin the "startup is holding the lock" interleaving by construction. Polling

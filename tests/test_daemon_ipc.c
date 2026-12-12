@@ -5655,6 +5655,37 @@ TEST(daemon_ipc_posix_private_directory_hardens_existing_cache_root) {
     PASS();
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+TEST(daemon_ipc_posix_private_directory_read_only_cache_root) {
+    char parent[TEST_PATH_CAP] = {0};
+    char cache[TEST_PATH_CAP] = {0};
+    bool owner_only_accepted = false;
+    bool public_rejected_with_erofs = false;
+    char chmod_error[64];
+    (void)snprintf(chmod_error, sizeof(chmod_error), "chmod 0700 failed (errno %d)", EROFS);
+
+    if (ipc_test_parent_new(parent, "private-cache-read-only")) {
+        int written = snprintf(cache, sizeof(cache), "%s/cache", parent);
+        if (written > 0 && written < (int)sizeof(cache) && mkdir(cache, 0700) == 0 &&
+            chmod(cache, 0700) == 0) {
+            cbm_daemon_ipc_posix_directory_chmod_failure_set_for_test(EROFS);
+            owner_only_accepted = cbm_daemon_ipc_private_directory_secure(cache);
+            public_rejected_with_erofs =
+                chmod(cache, 0755) == 0 && !cbm_daemon_ipc_private_directory_secure(cache) &&
+                strstr(cbm_daemon_ipc_validation_detail(), chmod_error) != NULL;
+            cbm_daemon_ipc_posix_directory_chmod_failure_set_for_test(0);
+        }
+    }
+
+    (void)rmdir(cache);
+    ipc_test_remove_flat_dir(parent);
+
+    ASSERT_TRUE(owner_only_accepted);
+    ASSERT_TRUE(public_rejected_with_erofs);
+    PASS();
+}
+#endif
+
 TEST(daemon_ipc_posix_private_directory_rejects_world_writable_ancestor) {
     char parent[TEST_PATH_CAP] = {0};
     char unsafe[TEST_PATH_CAP] = {0};
@@ -6551,6 +6582,9 @@ SUITE(daemon_ipc) {
     RUN_TEST(daemon_ipc_posix_runtime_and_socket_are_owner_only);
     RUN_TEST(daemon_ipc_posix_private_log_creates_first_ever_cache_tree_safely);
     RUN_TEST(daemon_ipc_posix_private_directory_hardens_existing_cache_root);
+#ifdef CBM_ENABLE_TEST_SEAMS
+    RUN_TEST(daemon_ipc_posix_private_directory_read_only_cache_root);
+#endif
     RUN_TEST(daemon_ipc_posix_private_directory_rejects_world_writable_ancestor);
     RUN_TEST(daemon_ipc_posix_private_log_rejects_symlinks_and_is_owner_only);
     RUN_TEST(daemon_ipc_posix_rejects_non_socket_and_symlink_endpoints);
