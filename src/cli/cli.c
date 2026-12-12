@@ -8631,7 +8631,6 @@ typedef struct {
     const char *binary_path;
     const char *legacy_verify_content;
     cbm_graph_profile_dialect_t dialect;
-    bool force_handoff;
 } cbm_tiered_profile_set_t;
 
 static void uninstall_tiered_agent_profiles(cbm_tiered_profile_set_t profiles, bool dry_run);
@@ -9259,99 +9258,80 @@ static int cbm_tiered_profile_path(const char *verify_path, cbm_graph_tier_t tie
     return CLI_OK;
 }
 
-static cbm_graph_access_t cbm_tiered_profile_set_access(cbm_tiered_profile_set_t profiles) {
-    return !profiles.force_handoff && cbm_graph_dialect_direct_capable(profiles.dialect)
-               ? CBM_GRAPH_ACCESS_DIRECT
-               : CBM_GRAPH_ACCESS_HANDOFF;
-}
-
-/* Every earlier rendering of one tier's profile that install/uninstall must
- * still recognise as ours: the other access mode, the v0.9.1-rc.1 Codex
- * shape, the pre-tier Verify file, and the v0.10.8 OpenCode shape (#2264). */
-typedef struct {
-    char *owned[4];
-    size_t owned_count;
-    const char *content[5];
-    size_t count;
-} tiered_released_profiles_t;
-
-static void tiered_released_profiles_keep(tiered_released_profiles_t *released, char *rendered) {
-    if (rendered) {
-        released->owned[released->owned_count++] = rendered;
-        released->content[released->count++] = rendered;
-    }
-}
-
-static void tiered_released_profiles_collect(cbm_tiered_profile_set_t profiles,
-                                             cbm_graph_tier_t tier, cbm_graph_access_t access,
-                                             tiered_released_profiles_t *released) {
-    memset(released, 0, sizeof(*released));
-    cbm_graph_access_t alternate_access =
-        access == CBM_GRAPH_ACCESS_DIRECT ? CBM_GRAPH_ACCESS_HANDOFF : CBM_GRAPH_ACCESS_DIRECT;
-    tiered_released_profiles_keep(
-        released,
-        cbm_render_graph_profile(profiles.dialect, tier, alternate_access, profiles.binary_path));
-    if (profiles.dialect == CBM_GRAPH_DIALECT_CODEX && access == CBM_GRAPH_ACCESS_DIRECT) {
-        tiered_released_profiles_keep(released, cbm_render_graph_profile_codex_rc1(tier));
-    }
-    if (profiles.dialect == CBM_GRAPH_DIALECT_OPENCODE) {
-        tiered_released_profiles_keep(released,
-                                      cbm_render_graph_profile_opencode_v0108(tier, access));
-        tiered_released_profiles_keep(
-            released, cbm_render_graph_profile_opencode_v0108(tier, alternate_access));
-    }
-    if (tier == CBM_GRAPH_TIER_VERIFY && profiles.legacy_verify_content) {
-        released->content[released->count++] = profiles.legacy_verify_content;
-    }
-}
-
-static void tiered_released_profiles_free(tiered_released_profiles_t *released) {
-    for (size_t i = 0U; i < released->owned_count; i++) {
-        free(released->owned[i]);
-    }
-    released->owned_count = 0U;
-    released->count = 0U;
-}
-
-static void install_tiered_agent_profiles(cbm_tiered_profile_set_t profiles, bool dry_run) {
-    cbm_graph_access_t access = cbm_tiered_profile_set_access(profiles);
+static void reconcile_codex_agent_profiles(const char *verify_path, const char *binary_path,
+                                           const char *previous_binary_path, bool uninstall,
+                                           bool dry_run) {
+    const char *label = "Codex CLI";
     for (int value = 0; value < (int)CBM_GRAPH_TIER_COUNT; value++) {
         cbm_graph_tier_t tier = (cbm_graph_tier_t)value;
         char path[CLI_BUF_1K];
-        if (cbm_tiered_profile_path(profiles.verify_path, tier, path, sizeof(path)) != CLI_OK) {
-            record_agent_config_error(false, profiles.label, "agent_path", profiles.verify_path);
+        if (cbm_tiered_profile_path(verify_path, tier, path, sizeof(path)) != CLI_OK) {
+            record_agent_config_error(uninstall, label, "agent_path", verify_path);
             continue;
         }
-        if (g_install_plan) {
-            plan_record(profiles.label, "agent", path);
+        if (!uninstall && g_install_plan) {
+            plan_record(label, "agent", path);
             continue;
         }
-        if (dry_run) {
+        if (!uninstall && dry_run) {
             printf("  agent: %s\n", path);
             continue;
         }
-        char *current =
-            cbm_render_graph_profile(profiles.dialect, tier, access, profiles.binary_path);
+        if (uninstall && !cbm_file_exists(path)) {
+            continue;
+        }
+        char *current = cbm_render_codex_cli_profile(tier);
         if (!current) {
-            record_agent_config_error(false, profiles.label, "agent_render", path);
+            record_agent_config_error(uninstall, label, "agent_render", path);
             continue;
         }
-        tiered_released_profiles_t released;
-        tiered_released_profiles_collect(profiles, tier, access, &released);
-        int result =
-            prepare_config_parent(path)
-                ? cbm_text_migrate_owned_document(path, current, released.content, released.count)
-                : CLI_ERR;
-        tiered_released_profiles_free(&released);
-        free(current);
-        if (result != CLI_OK) {
-            if (result > CLI_OK) {
-                printf("  agent: preserved modified profile %s\n", path);
+        // Only exact legacy documents are eligible for migration or removal.
+        char *legacy[] = {
+            cbm_render_graph_profile(CBM_GRAPH_DIALECT_CODEX, tier, CBM_GRAPH_ACCESS_DIRECT,
+                                     binary_path),
+            previous_binary_path && strcmp(previous_binary_path, binary_path) != 0
+                ? cbm_render_graph_profile(CBM_GRAPH_DIALECT_CODEX, tier, CBM_GRAPH_ACCESS_DIRECT,
+                                           previous_binary_path)
+                : NULL,
+            cbm_render_graph_profile(CBM_GRAPH_DIALECT_CODEX, tier, CBM_GRAPH_ACCESS_HANDOFF, NULL),
+            cbm_render_graph_profile_codex_rc1(tier),
+        };
+        const char *released[5];
+        size_t count = 0U;
+        for (size_t i = 0U; i < sizeof(legacy) / sizeof(legacy[0]); i++) {
+            if (legacy[i]) {
+                released[count++] = legacy[i];
             }
-            record_agent_config_error(false, profiles.label, "agent_install", path);
-            continue;
         }
-        printf("  agent: %s\n", path);
+        if (tier == CBM_GRAPH_TIER_VERIFY) {
+            released[count++] = legacy_codex_verify_agent_content;
+        }
+
+        int result = CLI_ERR;
+        if (uninstall) {
+            result = dry_run ? cbm_text_owned_document_status(path, current, released, count)
+                             : cbm_text_remove_owned_document_any(path, current, released, count);
+        } else if (prepare_config_parent(path)) {
+            result = cbm_text_migrate_owned_document(path, current, released, count);
+        }
+        for (size_t i = 0U; i < sizeof(legacy) / sizeof(legacy[0]); i++) {
+            free(legacy[i]);
+        }
+        free(current);
+
+        if (result > CLI_OK) {
+            printf("  agent: preserved modified profile %s\n", path);
+            if (uninstall) {
+                continue;
+            }
+        }
+        if (result != CLI_OK) {
+            record_agent_config_error(uninstall, label,
+                                      uninstall ? "agent_uninstall" : "agent_install", path);
+        } else {
+            printf("  agent: %s%s\n", path,
+                   uninstall ? (dry_run ? " (would remove)" : " (removed)") : "");
+        }
     }
 }
 
@@ -10022,15 +10002,8 @@ static void install_cli_agent_configs(const cbm_detected_agents_t *agents, const
                 report_codex_activation_pointer_install(ip, pointer_installed);
             }
             install_codex_skill(home, config_dir, force, dry_run);
-            install_tiered_agent_profiles(
-                (cbm_tiered_profile_set_t){
-                    .label = "Codex CLI",
-                    .verify_path = ap,
-                    .binary_path = binary_path,
-                    .legacy_verify_content = legacy_codex_verify_agent_content,
-                    .dialect = CBM_GRAPH_DIALECT_CODEX,
-                },
-                dry_run);
+            reconcile_codex_agent_profiles(ap, binary_path, g_previous_managed_mcp_command, false,
+                                           dry_run);
         }
         if (cbm_installing_hooks()) {
             char command[CLI_BUF_8K];
@@ -12519,15 +12492,10 @@ static void uninstall_cli_agents(const cbm_detected_agents_t *agents, const char
         }
     codex_toml_done:
         uninstall_codex_skills(home, config_dir, dry_run);
-        uninstall_tiered_agent_profiles(
-            (cbm_tiered_profile_set_t){
-                .label = "Codex CLI",
-                .verify_path = ap,
-                .binary_path = installed_binary,
-                .legacy_verify_content = legacy_codex_verify_agent_content,
-                .dialect = CBM_GRAPH_DIALECT_CODEX,
-            },
-            dry_run);
+        char self_path[CLI_BUF_1K];
+        bool self_path_exact = cbm_detect_self_path(self_path, sizeof(self_path), home);
+        reconcile_codex_agent_profiles(ap, installed_binary, self_path_exact ? self_path : NULL,
+                                       true, dry_run);
         if (!dry_run) {
             char hooks_json[CLI_BUF_1K];
             snprintf(hooks_json, sizeof(hooks_json), "%s/hooks.json", config_dir);

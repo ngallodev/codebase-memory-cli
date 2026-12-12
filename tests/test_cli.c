@@ -2629,28 +2629,27 @@ TEST(cli_install_skip_binary_preserves_target_and_path_while_updating_config) {
             if (cbm_unlink(binary_path) != 0) {
                 break;
             }
-            /* Start the absent-target case with clean profiles; changing the
-             * executable embedded in earlier profiles tests migration policy,
-             * not whether --skip-binary leaves an absent target absent. */
-            snprintf(codex_dir, sizeof(codex_dir), "%s/.codex-absent", tmpdir);
-            if (test_mkdirp(codex_dir) != 0) {
-                break;
-            }
-            cbm_setenv("CODEX_HOME", codex_dir, 1);
-            snprintf(config_path, sizeof(config_path), "%s/config.toml", codex_dir);
         }
         int rc = cli_test_cmd_install(case_argc[i], cases[i]);
         char *config = read_test_file_alloc(config_path);
-        char profile_path[768];
-        snprintf(profile_path, sizeof(profile_path), "%s/agents/codebase-memory.toml", codex_dir);
-        char *profile = read_test_file_alloc(profile_path);
-        const char *config_binary = missing_source;
-        bool config_ok = profile && strstr(profile, "[mcp_servers.codebase-memory-mcp]") &&
-                         strstr(profile, config_binary) &&
-                         (!config || (!strstr(config, "[mcp_servers.codebase-memory-mcp]") &&
-                                      !strstr(config, "hook-augment")));
-        free(profile);
+        bool config_ok = !config || (!strstr(config, "[mcp_servers.codebase-memory-mcp]") &&
+                                     !strstr(config, "hook-augment"));
         free(config);
+        for (int tier = 0; tier < CBM_GRAPH_TIER_COUNT; tier++) {
+            char profile_path[768];
+            snprintf(profile_path, sizeof(profile_path), "%s/agents/%s.toml", codex_dir,
+                     cbm_graph_tier_slug((cbm_graph_tier_t)tier));
+            char *profile = read_test_file_alloc(profile_path);
+            config_ok = config_ok && profile && strstr(profile, "developer_instructions = ") &&
+                        strstr(profile, "codebase-memory-cli search") &&
+                        strstr(profile, "codebase-memory-cli trace") &&
+                        strstr(profile, "codebase-memory-cli snippet") &&
+                        strstr(profile, "codebase-memory-cli coverage") &&
+                        !strstr(profile, "mcp_servers") && !strstr(profile, "enabled_tools") &&
+                        !strstr(profile, "--tool-profile") && !strstr(profile, "search_graph") &&
+                        !strstr(profile, "trace_path") && !strstr(profile, missing_source);
+            free(profile);
+        }
         char *binary = i == 2U ? NULL : read_test_file_alloc(binary_path);
         cbm_path_info_t absent_status;
         bool target_absent =
@@ -10472,6 +10471,71 @@ TEST(cli_codex_skill_failed_destination_preserves_owned_legacy) {
     test_rmdir_r(tmpdir);
     if (!safe)
         FAIL("Codex migration must retain the owned legacy copy when canonical publication fails");
+    PASS();
+}
+
+TEST(cli_codex_profiles_migrate_and_remove_owned_legacy_files) {
+    char tmpdir[] = "/tmp/cli-codex-profile-XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
+
+    char codex_dir[512];
+    char agents_dir[640];
+    char cache_dir[512];
+    char scout[768];
+    char verify[768];
+    char auditor[768];
+    snprintf(codex_dir, sizeof(codex_dir), "%s/codex", tmpdir);
+    snprintf(cache_dir, sizeof(cache_dir), "%s/cache", tmpdir);
+    snprintf(agents_dir, sizeof(agents_dir), "%s/agents", codex_dir);
+    snprintf(scout, sizeof(scout), "%s/codebase-memory-scout.toml", agents_dir);
+    snprintf(verify, sizeof(verify), "%s/codebase-memory.toml", agents_dir);
+    snprintf(auditor, sizeof(auditor), "%s/codebase-memory-auditor.toml", agents_dir);
+
+    const char *binary = "/opt/codebase-memory-cli";
+    char *legacy_direct = cbm_render_graph_profile(CBM_GRAPH_DIALECT_CODEX, CBM_GRAPH_TIER_SCOUT,
+                                                   CBM_GRAPH_ACCESS_DIRECT, binary);
+    char *legacy_rc1 = cbm_render_graph_profile_codex_rc1(CBM_GRAPH_TIER_VERIFY);
+    char *legacy_handoff = cbm_render_graph_profile(CBM_GRAPH_DIALECT_CODEX, CBM_GRAPH_TIER_AUDIT,
+                                                    CBM_GRAPH_ACCESS_HANDOFF, NULL);
+    bool seeded = legacy_direct && legacy_rc1 && legacy_handoff && test_mkdirp(agents_dir) == 0 &&
+                  write_test_file(scout, legacy_direct) == 0 &&
+                  write_test_file(verify, legacy_rc1) == 0 &&
+                  write_test_file(auditor, legacy_handoff) == 0;
+
+    const char *const env_names[] = {"HOME", "CBM_CACHE_DIR", "CODEX_HOME", "PATH"};
+    const char *const env_values[] = {tmpdir, cache_dir, codex_dir, tmpdir};
+    char *saved_env[sizeof(env_names) / sizeof(env_names[0])];
+    for (size_t i = 0U; i < sizeof(env_names) / sizeof(env_names[0]); i++) {
+        saved_env[i] = save_test_env(env_names[i]);
+        cbm_setenv(env_names[i], env_values[i], 1);
+    }
+
+    bool migrated = seeded && cbm_install_agent_configs(tmpdir, binary, false, false) == 0;
+    const char *paths[] = {scout, verify, auditor};
+    for (size_t i = 0U; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        char *profile = read_test_file_alloc(paths[i]);
+        migrated = migrated && profile && strstr(profile, "codebase-memory-cli search") &&
+                   !strstr(profile, "mcp_servers") && !strstr(profile, "handoff");
+        free(profile);
+    }
+
+    const char *foreign = "# User-owned profile\nname = \"codebase-memory-auditor\"\n";
+    bool cleanup_seeded = seeded && write_test_file(verify, legacy_rc1) == 0 &&
+                          write_test_file(auditor, foreign) == 0;
+    char *uninstall_args[] = {"uninstall", "--yes"};
+    bool removed = cleanup_seeded && cli_test_cmd_uninstall(2, uninstall_args) == 0 &&
+                   !cbm_file_exists(scout) && !cbm_file_exists(verify) &&
+                   cli_test_file_equals(auditor, foreign);
+
+    for (size_t i = 0U; i < sizeof(env_names) / sizeof(env_names[0]); i++) {
+        restore_test_env(env_names[i], saved_env[i]);
+    }
+    free(legacy_direct);
+    free(legacy_rc1);
+    free(legacy_handoff);
+    test_rmdir_r(tmpdir);
+    ASSERT_TRUE(migrated);
+    ASSERT_TRUE(removed);
     PASS();
 }
 
@@ -19094,6 +19158,7 @@ SUITE(cli_b) {
     RUN_TEST(cli_codex_skill_preserves_foreign_legacy_until_force);
     RUN_TEST(cli_codex_skill_preserves_foreign_canonical_and_owned_legacy);
     RUN_TEST(cli_codex_skill_failed_destination_preserves_owned_legacy);
+    RUN_TEST(cli_codex_profiles_migrate_and_remove_owned_legacy_files);
     RUN_TEST(cli_codex_skill_uninstall_cleans_both_owned_locations);
     RUN_TEST(cli_codex_skill_deduplicates_agents_codex_home);
     RUN_TEST(cli_gemini_session_hook_uses_json_for_all_sources);
