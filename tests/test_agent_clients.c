@@ -119,10 +119,10 @@ static int agent_write_rovo_override(const char *config_path, const char *mcp_pa
 
 TEST(agent_clients_registry_is_stable_and_cleanup_driven) {
     static const char *expected[] = {
-        "qoder",    "kimi",     "gitlab-duo",       "rovo-dev",      "amp",
-        "devin",    "tabnine",  "continue",         "visual-studio", "trae",
-        "roo-code", "amazon-q", "codebuddy",        "ibm-bob-ide",   "ibm-bob-shell",
-        "pochi",    "pi",       "sourcegraph-cody", "omp",           "agentty",
+        "qoder",     "kimi",        "gitlab-duo",    "rovo-dev", "amp",      "devin",
+        "tabnine",   "continue",    "visual-studio", "trae",     "roo-code", "amazon-q",
+        "codebuddy", "ibm-bob-ide", "ibm-bob-shell", "pochi",    "pi",       "sourcegraph-cody",
+        "omp",       "agentty",     "minimax-code",
     };
     static const uint32_t expected_capabilities[] = {
         CBM_AGENT_CAP_SKILL | CBM_AGENT_CAP_AGENT | CBM_AGENT_CAP_HOOK,
@@ -145,10 +145,11 @@ TEST(agent_clients_registry_is_stable_and_cleanup_driven) {
         0U,
         CBM_AGENT_CAP_SKILL | CBM_AGENT_CAP_AGENT,
         CBM_AGENT_CAP_SKILL,
+        CBM_AGENT_CAP_INSTRUCTIONS | CBM_AGENT_CAP_SKILL,
     };
     static const bool expected_legacy_mcp_cleanup[] = {
-        true, true, true, true, true, true, true,  true, true, true,
-        true, true, true, true, true, true, false, true, true, true,
+        true, true, true, true, true, true,  true, true, true, true,  true,
+        true, true, true, true, true, false, true, true, true, false,
     };
     ASSERT_EQ(cbm_agent_client_count(), CBM_AGENT_CLIENT_COUNT);
     ASSERT_EQ(CBM_AGENT_CLIENT_COUNT, sizeof(expected) / sizeof(expected[0]));

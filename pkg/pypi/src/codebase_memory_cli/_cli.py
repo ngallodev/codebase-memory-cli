@@ -516,12 +516,21 @@ def _verify_checksum(archive_path: str, archive_name: str, version: str) -> None
                 pass
 
 
+# PyPI normalizes a release candidate to PEP 440 (0.11.1rc1). The matching
+# GitHub release uses the semver tag v0.11.1-rc.1.
+_PEP440_RELEASE_CANDIDATE = re.compile(r"(\d+\.\d+\.\d+)rc(\d+)")
+
+
 def _version() -> str:
     try:
         from importlib.metadata import version
-        return version("codebase-memory-cli")
+        installed = version("codebase-memory-cli")
     except Exception:
         return "0.11.0"
+    candidate = _PEP440_RELEASE_CANDIDATE.fullmatch(installed)
+    if candidate:
+        return f"{candidate.group(1)}-rc.{candidate.group(2)}"
+    return installed
 
 
 def _os_name() -> str:

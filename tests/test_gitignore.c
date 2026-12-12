@@ -145,6 +145,19 @@ TEST(gi_bracket_range) {
     PASS();
 }
 
+TEST(gi_unclosed_bracket_class) {
+    const char *patterns[] = {"[abc\n", "[a-z\n", "[!abc\n", "[^abc\n"};
+    const char *paths[] = {"a", "m", "z", "z"};
+    for (size_t i = 0; i < sizeof(patterns) / sizeof(patterns[0]); i++) {
+        cbm_gitignore_t *gi = cbm_gitignore_parse(patterns[i]);
+        ASSERT_NOT_NULL(gi);
+        bool matched = cbm_gitignore_matches(gi, paths[i], false);
+        cbm_gitignore_free(gi);
+        ASSERT_FALSE(matched);
+    }
+    PASS();
+}
+
 TEST(gi_multiple_patterns) {
     cbm_gitignore_t *gi = cbm_gitignore_parse("*.pyc\n"
                                               "__pycache__/\n"
@@ -168,7 +181,8 @@ TEST(gi_null_safe_free) {
 /* ── Load from file ────────────────────────────────────────────── */
 
 TEST(gi_load_file) {
-    char path[256]; snprintf(path, sizeof(path), "%s/test_gitignore_file", cbm_tmpdir());
+    char path[256];
+    snprintf(path, sizeof(path), "%s/test_gitignore_file", cbm_tmpdir());
     FILE *f = fopen(path, "w");
     ASSERT_NOT_NULL(f);
     fprintf(f, "*.o\nbuild/\n");
@@ -195,7 +209,7 @@ TEST(gi_load_nonexistent) {
 
 TEST(gi_merge_patterns) {
     cbm_gitignore_t *base_gi = cbm_gitignore_parse("*.log\n");
-    cbm_gitignore_t *extra   = cbm_gitignore_parse("tmp/\nbuild/\n");
+    cbm_gitignore_t *extra = cbm_gitignore_parse("tmp/\nbuild/\n");
     ASSERT_NOT_NULL(base_gi);
     ASSERT_NOT_NULL(extra);
 
@@ -229,8 +243,8 @@ TEST(gi_merge_into_empty) {
 
 TEST(gi_merge_null_safe) {
     cbm_gitignore_t *gi = cbm_gitignore_parse("*.log\n");
-    cbm_gitignore_merge(gi, NULL);  /* should not crash */
-    cbm_gitignore_merge(NULL, gi);  /* should not crash */
+    cbm_gitignore_merge(gi, NULL); /* should not crash */
+    cbm_gitignore_merge(NULL, gi); /* should not crash */
     cbm_gitignore_free(gi);
     PASS();
 }
@@ -368,6 +382,7 @@ SUITE(gitignore) {
     RUN_TEST(gi_path_with_slash);
     RUN_TEST(gi_question_mark);
     RUN_TEST(gi_bracket_range);
+    RUN_TEST(gi_unclosed_bracket_class);
     RUN_TEST(gi_multiple_patterns);
     RUN_TEST(gi_null_safe_free);
     RUN_TEST(gi_load_file);

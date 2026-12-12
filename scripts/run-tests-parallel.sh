@@ -164,9 +164,14 @@ fi
 shard_filter() {
     awk -v idx="$SHARD_INDEX" -v total="$SHARD_TOTAL" '
         BEGIN {
-            nh = split("store_arch daemon_runtime incremental cli extraction " \
+            nh = split("store_arch daemon_runtime incremental cli cli_b extraction " \
                        "watcher daemon_ipc subprocess httpd py_lsp_stress " \
-                       "grammar_regression daemon_frontend pipeline", h, " ")
+                       "grammar_regression " \
+                       "pipeline pipeline_b pipeline_c pipeline_d " \
+                       "c_lsp c_lsp_b doc_mentions doc_mentions_b doc_mentions_d doc_mentions_e " \
+                       "test_impact_git test_impact_git_b test_impact_git_c " \
+                       "complexity complexity_b grammar_probe_f grammar_probe_f_b " \
+                       "java_type_scope java_type_scope_b pipeline_semantic_manifest_repro_b", h, " ")
         }
         { present[$0] = NR; lines[NR] = $0 }
         END {
@@ -210,10 +215,10 @@ shard_filter() {
 # that 40 sits >=2x from both the linear and quadratic signals, so inflating it
 # would move the test toward the very thing it exists to catch. Quiet is the
 # fix, and at ~22s the suite is cheap to run alone.
-SERIAL_SUITES="cli subprocess watcher incremental httpd ui index_resilience \
+SERIAL_SUITES="cli cli_b subprocess watcher incremental httpd ui index_resilience \
     extraction \
     stack_overflow_a stack_overflow_b stack_overflow_c \
-    index_supervisor daemon_application daemon_runtime daemon_frontend \
+    index_supervisor daemon_application daemon_runtime \
     daemon_bootstrap daemon_ipc"
 is_serial() {
     case " $SERIAL_SUITES " in *" $1 "*) return 0 ;; *) return 1 ;; esac
@@ -301,8 +306,8 @@ run_wave "$PAR_FILE" "$JOBS"
 # the FLEX group's small fixed overlap is load the measurement would absorb.
 # Strictly sequential is what makes its verdict a function of the code instead
 # of the scheduler.
-TAIL_EXCL="cli index_supervisor daemon_application daemon_runtime \
-    daemon_frontend daemon_bootstrap daemon_ipc extraction"
+TAIL_EXCL="cli cli_b index_supervisor daemon_application daemon_runtime \
+    daemon_bootstrap daemon_ipc extraction"
 is_tail_excl() {
     case " $TAIL_EXCL " in *" $1 "*) return 0 ;; *) return 1 ;; esac
 }

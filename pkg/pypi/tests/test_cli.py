@@ -1174,3 +1174,16 @@ class ArchiveLimitTests(unittest.TestCase):
             )
             self.assertEqual(os.listdir(destination), [_cli._WINDOWS_BINARY_NAME])
 
+
+class ReleaseVersionTests(unittest.TestCase):
+    def test_pep440_release_candidate_maps_to_semver_tag(self):
+        for installed, expected in (
+            ("0.11.1rc1", "0.11.1-rc.1"),
+            ("1.0.0rc12", "1.0.0-rc.12"),
+            ("0.11.0", "0.11.0"),
+        ):
+            with self.subTest(installed=installed), mock.patch(
+                "importlib.metadata.version", return_value=installed
+            ) as version:
+                self.assertEqual(_cli._version(), expected)
+                version.assert_called_once_with("codebase-memory-cli")

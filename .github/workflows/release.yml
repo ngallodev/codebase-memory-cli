@@ -167,8 +167,8 @@ jobs:
     with:
       version: ${{ inputs.version }}
       attest: true
-      # Release builds have no scan bypass: both candidates in all eight
-      # immutable target tuples must complete before smoke or soak starts.
+      # Every candidate in the selected target set must complete scanning
+      # and selection before smoke or soak starts.
       scan_candidates: true
       platforms: ${{ inputs.platforms }}
     secrets: inherit
@@ -227,6 +227,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+      actions: read   # inspect earlier attempts for the release notes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -294,6 +295,13 @@ jobs:
       - name: Sign artifacts
         run: bash scripts/ci/release-artifacts.sh sign
 
+      - name: Note a pass on retry
+        id: retry
+        if: ${{ github.run_attempt > 1 }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/ci/retry-note.sh "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
       - name: Refuse an existing immutable release identity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -319,7 +327,7 @@ jobs:
           git tag "$VERSION" "$GITHUB_SHA"
           git push origin "refs/tags/$VERSION"
 
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+      - uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ inputs.version }}
           draft: true
@@ -334,7 +342,7 @@ jobs:
             checksums.txt
             sbom.json
             *.bundle
-          body: ${{ inputs.release_notes || '' }}
+          body: ${{ steps.retry.outputs.note }}${{ inputs.release_notes || '' }}
           generate_release_notes: ${{ inputs.release_notes == '' }}
 
   # ── 7. Verify + Publish (requires the security and CodeQL gates) ─
@@ -368,7 +376,7 @@ jobs:
           gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern 'release-selection.tsv' --output "$RUNNER_TEMP/release-selection.tsv"
           python3 scripts/ci/verify-release-selection.py \
             --selection "$RUNNER_TEMP/release-selection.tsv" \
-            --require-policy virustotal-v2 \
+            --require-policy virustotal-v3 \
             --targets "$RELEASE_TARGETS" \
             --archive-dir "$ARCHIVE_DIR"
           # CLI-only release contract: eight platform archives (four for
@@ -506,22 +514,17 @@ jobs:
           echo "Attach qualification-manifest.json and qualification-summary.md to the draft."
           echo "Then dispatch Promote Qualified Release for the same tag."
 
-  # ── 9. Publish package wrappers (npm + PyPI) ──────────────────
-  # Wrappers in pkg/npm and pkg/pypi download the released binary at
-  # install time, so they only need a version bump (already in the repo
-  # at this point) — no per-release sha256 substitution.
-  #
-  # Runs against the still-DRAFT GitHub release. If publish fails, the
-  # release stays in draft so we can re-run without a half-shipped state.
-  publish-registries:
+  # ── 9. Build registry packages without publish credentials ─────────
+  package-registries:
     needs: [verify]
     if: ${{ !cancelled() && !failure() && needs.verify.result == 'success' && !inputs.hold_for_external_qualification && inputs.publish_registries }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write   # for npm provenance
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The packaged versions MUST match the dispatched release version —
       # the 0.8.0 release failed here because pkg/npm still carried the
@@ -540,15 +543,64 @@ jobs:
           grep -q "^version = \"$V\"" pkg/pypi/pyproject.toml
           echo "packaging synced to $V"
 
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Pack npm distribution
+        working-directory: pkg/npm
+        run: |
+          mkdir -p "$RUNNER_TEMP/registry-packages/npm"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/registry-packages/npm"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Build PyPI distribution
+        working-directory: pkg/pypi
+        run: |
+          # The build backend and its dependencies are pinned by hash too.
+          python -m pip install --require-hashes -r requirements-publish.txt
+          python -m build --no-isolation --outdir "$RUNNER_TEMP/registry-packages/pypi"
+          twine check "$RUNNER_TEMP/registry-packages/pypi/"*
+
+      - name: Preserve the registry packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-packages
+          path: ${{ runner.temp }}/registry-packages
+          if-no-files-found: error
+
+  # The verified GitHub release stays in draft until both registries publish.
+  publish-registries:
+    needs: [verify, package-registries]
+    if: ${{ !cancelled() && !failure() && inputs.publish_registries && !inputs.hold_for_external_qualification && needs.verify.result == 'success' && needs.package-registries.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # for npm provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the registry packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: registry-packages
+          path: registry-packages
+
       # ── npm ──────────────────────────────────────────────────
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Publish to npm
-        working-directory: pkg/npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           RELEASE_VERSION: ${{ inputs.version }}
@@ -566,50 +618,38 @@ jobs:
           if npm view "codebase-memory-cli@$V" version >/dev/null 2>&1; then
             echo "npm already has codebase-memory-cli@$V — skipping publish (idempotent re-run)"
           elif [[ "$RELEASE_VERSION" == *-* ]]; then
-            npm publish --access public --provenance --tag next
+            npm publish "registry-packages/npm/codebase-memory-cli-$V.tgz" --ignore-scripts --access public --provenance --tag next
           else
-            npm publish --access public --provenance
-          fi
-          # `next` is "the newest you can opt into": once a stable release
-          # exists, an older RC must not stay behind it (0.9.1-rc.1 did until
-          # v0.12.1). Re-runnable: dist-tag add is idempotent.
-          if [[ "$RELEASE_VERSION" != *-* ]]; then
-            npm dist-tag add "codebase-memory-cli@$V" next
+            npm publish "registry-packages/npm/codebase-memory-cli-$V.tgz" --ignore-scripts --access public --provenance
           fi
 
-      # ── PyPI ─────────────────────────────────────────────────
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
-      - name: Build PyPI distribution
-        working-directory: pkg/pypi
-        run: |
-          # Every byte of the publish toolchain is bound by hash: version pins
-          # alone still let a compromised index serve different content, and a
-          # bare `pip install` resolves the whole transitive graph at run time
-          # (OSSF Scorecard pinned-dependencies). requirements-publish.txt is
-          # generated on a linux/amd64 python:3.12 image — see its header for
-          # the exact regeneration command.
-          #
-          # twine must stay >= 7 and hatchling is pinned in pyproject.toml:
-          # `python -m build` resolves its backend fresh in an isolated env, and
-          # a hatchling emitting Metadata-Version 2.5 against twine 6.2.0 is
-          # what broke the v0.10.1 publish.
-          python -m pip install --require-hashes -r requirements-publish.txt
-          python -m build
-          twine check dist/*
+      - name: Install the locked PyPI publishing tools
+        run: python -m pip install --require-hashes -r pkg/pypi/requirements-publish.txt
 
       - name: Publish to PyPI
-        working-directory: pkg/pypi
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}
         # --skip-existing: PyPI files are immutable like npm versions; a
         # re-run after partial success must treat already-uploaded files
         # as done, not as a fatal collision.
-        run: twine upload --non-interactive --skip-existing dist/*
+        run: twine upload --non-interactive --skip-existing registry-packages/pypi/*
+
+      - name: Move the npm next tag to the stable release
+        if: ${{ !contains(inputs.version, '-') }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          V="${RELEASE_VERSION#v}"
+          if ! npm dist-tag add "codebase-memory-cli@$V" next; then
+            echo "::warning::could not move the npm next tag to $V"
+          fi
 
   # ── 10. Atomic un-draft (only after npm + PyPI succeed) ───────
   # The GitHub release stays in DRAFT until both registries publish.

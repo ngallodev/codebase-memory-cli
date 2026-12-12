@@ -44,7 +44,8 @@ static CBMFileResult *extract_java_at(const char *source, const char *rel_path) 
 static int find_resolved(const CBMFileResult *r, const char *callerSub, const char *calleeSub) {
     for (int i = 0; i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *rc = &r->resolved_calls.items[i];
-        if (rc->confidence < 0.5f) continue;
+        if (rc->confidence < 0.5f)
+            continue;
         if (rc->caller_qn && strstr(rc->caller_qn, callerSub) && rc->callee_qn &&
             strstr(rc->callee_qn, calleeSub)) {
             return i;
@@ -61,8 +62,8 @@ static int require_resolved(const CBMFileResult *r, const char *callerSub, const
         for (int i = 0; i < r->resolved_calls.count; i++) {
             const CBMResolvedCall *rc = &r->resolved_calls.items[i];
             printf("    %s -> %s [%s %.2f]\n", rc->caller_qn ? rc->caller_qn : "(null)",
-                   rc->callee_qn ? rc->callee_qn : "(null)",
-                   rc->strategy ? rc->strategy : "(null)", rc->confidence);
+                   rc->callee_qn ? rc->callee_qn : "(null)", rc->strategy ? rc->strategy : "(null)",
+                   rc->confidence);
         }
     }
     return idx;
@@ -71,7 +72,8 @@ static int require_resolved(const CBMFileResult *r, const char *callerSub, const
 static int count_resolved(const CBMFileResult *r) {
     int n = 0;
     for (int i = 0; i < r->resolved_calls.count; i++) {
-        if (r->resolved_calls.items[i].confidence >= 0.5f) n++;
+        if (r->resolved_calls.items[i].confidence >= 0.5f)
+            n++;
     }
     return n;
 }
@@ -79,12 +81,11 @@ static int count_resolved(const CBMFileResult *r) {
 /* ── Category 1: java.lang.String resolution ─────────────────────── */
 
 TEST(jlsp_string_length) {
-    const char *src =
-        "public class Main {\n"
-        "  public int run(String s) {\n"
-        "    return s.length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int run(String s) {\n"
+                      "    return s.length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.length"), 0);
@@ -93,13 +94,12 @@ TEST(jlsp_string_length) {
 }
 
 TEST(jlsp_string_concat_method) {
-    const char *src =
-        "public class Main {\n"
-        "  public String greet(String name) {\n"
-        "    String hello = \"Hello, \" + name;\n"
-        "    return hello.toUpperCase();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public String greet(String name) {\n"
+                      "    String hello = \"Hello, \" + name;\n"
+                      "    return hello.toUpperCase();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "greet", "String.toUpperCase"), 0);
@@ -108,12 +108,11 @@ TEST(jlsp_string_concat_method) {
 }
 
 TEST(jlsp_string_chain) {
-    const char *src =
-        "public class Main {\n"
-        "  public String clean(String raw) {\n"
-        "    return raw.trim().toLowerCase();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public String clean(String raw) {\n"
+                      "    return raw.trim().toLowerCase();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "clean", "String.trim"), 0);
@@ -123,12 +122,11 @@ TEST(jlsp_string_chain) {
 }
 
 TEST(jlsp_string_static) {
-    const char *src =
-        "public class Main {\n"
-        "  public String fmt(int x) {\n"
-        "    return String.valueOf(x);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public String fmt(int x) {\n"
+                      "    return String.valueOf(x);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "fmt", "String.valueOf"), 0);
@@ -137,12 +135,11 @@ TEST(jlsp_string_static) {
 }
 
 TEST(jlsp_string_format) {
-    const char *src =
-        "public class Main {\n"
-        "  public String build(int n) {\n"
-        "    return String.format(\"count=%d\", n);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public String build(int n) {\n"
+                      "    return String.format(\"count=%d\", n);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "build", "String.format"), 0);
@@ -153,12 +150,11 @@ TEST(jlsp_string_format) {
 /* ── Category 2: java.lang.Math + System + Integer ────────────────── */
 
 TEST(jlsp_math_static) {
-    const char *src =
-        "public class Main {\n"
-        "  public double dist(double a, double b) {\n"
-        "    return Math.sqrt(a * a + b * b);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public double dist(double a, double b) {\n"
+                      "    return Math.sqrt(a * a + b * b);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "dist", "Math.sqrt"), 0);
@@ -167,12 +163,11 @@ TEST(jlsp_math_static) {
 }
 
 TEST(jlsp_math_chain) {
-    const char *src =
-        "public class Main {\n"
-        "  public double f(double x) {\n"
-        "    return Math.pow(Math.abs(x), 2);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public double f(double x) {\n"
+                      "    return Math.pow(Math.abs(x), 2);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "f", "Math.pow"), 0);
@@ -182,12 +177,11 @@ TEST(jlsp_math_chain) {
 }
 
 TEST(jlsp_system_currentTimeMillis) {
-    const char *src =
-        "public class Main {\n"
-        "  public long now() {\n"
-        "    return System.currentTimeMillis();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public long now() {\n"
+                      "    return System.currentTimeMillis();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "now", "System.currentTimeMillis"), 0);
@@ -196,12 +190,11 @@ TEST(jlsp_system_currentTimeMillis) {
 }
 
 TEST(jlsp_system_out_println) {
-    const char *src =
-        "public class Main {\n"
-        "  public void hi() {\n"
-        "    System.out.println(\"hi\");\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public void hi() {\n"
+                      "    System.out.println(\"hi\");\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "hi", "PrintStream.println"), 0);
@@ -210,12 +203,11 @@ TEST(jlsp_system_out_println) {
 }
 
 TEST(jlsp_integer_parse) {
-    const char *src =
-        "public class Main {\n"
-        "  public int toInt(String s) {\n"
-        "    return Integer.parseInt(s);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int toInt(String s) {\n"
+                      "    return Integer.parseInt(s);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "toInt", "Integer.parseInt"), 0);
@@ -226,11 +218,10 @@ TEST(jlsp_integer_parse) {
 /* ── Category 3: Local class methods (this, super, plain) ─────────── */
 
 TEST(jlsp_local_method_call) {
-    const char *src =
-        "public class Main {\n"
-        "  String greet() { return \"hi\"; }\n"
-        "  void run() { greet(); }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  String greet() { return \"hi\"; }\n"
+                      "  void run() { greet(); }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "greet"), 0);
@@ -239,11 +230,10 @@ TEST(jlsp_local_method_call) {
 }
 
 TEST(jlsp_this_method_call) {
-    const char *src =
-        "public class Main {\n"
-        "  String greet() { return \"hi\"; }\n"
-        "  void run() { this.greet(); }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  String greet() { return \"hi\"; }\n"
+                      "  void run() { this.greet(); }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "greet"), 0);
@@ -252,12 +242,11 @@ TEST(jlsp_this_method_call) {
 }
 
 TEST(jlsp_super_method_call) {
-    const char *src =
-        "public class Main extends java.lang.Object {\n"
-        "  public String describe() {\n"
-        "    return super.toString();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main extends java.lang.Object {\n"
+                      "  public String describe() {\n"
+                      "    return super.toString();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "describe", "Object.toString"), 0);
@@ -266,13 +255,12 @@ TEST(jlsp_super_method_call) {
 }
 
 TEST(jlsp_local_field_method) {
-    const char *src =
-        "public class Main {\n"
-        "  private String name;\n"
-        "  public int run() {\n"
-        "    return this.name.length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  private String name;\n"
+                      "  public int run() {\n"
+                      "    return this.name.length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.length"), 0);
@@ -281,13 +269,12 @@ TEST(jlsp_local_field_method) {
 }
 
 TEST(jlsp_field_no_this_method) {
-    const char *src =
-        "public class Main {\n"
-        "  private String name = \"x\";\n"
-        "  public int run() {\n"
-        "    return name.length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  private String name = \"x\";\n"
+                      "  public int run() {\n"
+                      "    return name.length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.length"), 0);
@@ -298,12 +285,11 @@ TEST(jlsp_field_no_this_method) {
 /* ── Category 4: Constructors ────────────────────────────────────── */
 
 TEST(jlsp_object_creation) {
-    const char *src =
-        "public class Main {\n"
-        "  public StringBuilder build() {\n"
-        "    return new StringBuilder();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public StringBuilder build() {\n"
+                      "    return new StringBuilder();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "build", "StringBuilder"), 0);
@@ -312,13 +298,12 @@ TEST(jlsp_object_creation) {
 }
 
 TEST(jlsp_arraylist_creation) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public ArrayList<String> empty() {\n"
-        "    return new ArrayList<>();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public ArrayList<String> empty() {\n"
+                      "    return new ArrayList<>();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "empty", "ArrayList"), 0);
@@ -327,12 +312,11 @@ TEST(jlsp_arraylist_creation) {
 }
 
 TEST(jlsp_constructor_then_method) {
-    const char *src =
-        "public class Main {\n"
-        "  public String go() {\n"
-        "    return new StringBuilder().append(\"x\").toString();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public String go() {\n"
+                      "    return new StringBuilder().append(\"x\").toString();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "go", "StringBuilder.append"), 0);
@@ -344,15 +328,14 @@ TEST(jlsp_constructor_then_method) {
 /* ── Category 5: java.util.ArrayList / List / Map ────────────────── */
 
 TEST(jlsp_list_add) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public void run() {\n"
-        "    ArrayList<String> xs = new ArrayList<>();\n"
-        "    xs.add(\"a\");\n"
-        "    xs.size();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public void run() {\n"
+                      "    ArrayList<String> xs = new ArrayList<>();\n"
+                      "    xs.add(\"a\");\n"
+                      "    xs.size();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "ArrayList.add"), 0);
@@ -362,13 +345,12 @@ TEST(jlsp_list_add) {
 }
 
 TEST(jlsp_list_get_chain) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public int len(ArrayList<String> xs) {\n"
-        "    return xs.get(0).length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public int len(ArrayList<String> xs) {\n"
+                      "    return xs.get(0).length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "len", "ArrayList.get"), 0);
@@ -379,14 +361,13 @@ TEST(jlsp_list_get_chain) {
 }
 
 TEST(jlsp_hashmap) {
-    const char *src =
-        "import java.util.HashMap;\n"
-        "public class Main {\n"
-        "  public int run(HashMap<String, Integer> m) {\n"
-        "    m.put(\"k\", 1);\n"
-        "    return m.size();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.HashMap;\n"
+                      "public class Main {\n"
+                      "  public int run(HashMap<String, Integer> m) {\n"
+                      "    m.put(\"k\", 1);\n"
+                      "    return m.size();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "HashMap.put"), 0);
@@ -396,13 +377,12 @@ TEST(jlsp_hashmap) {
 }
 
 TEST(jlsp_list_static_of) {
-    const char *src =
-        "import java.util.List;\n"
-        "public class Main {\n"
-        "  public List<String> ones() {\n"
-        "    return List.of(\"a\", \"b\");\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.List;\n"
+                      "public class Main {\n"
+                      "  public List<String> ones() {\n"
+                      "    return List.of(\"a\", \"b\");\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "ones", "List.of"), 0);
@@ -411,13 +391,12 @@ TEST(jlsp_list_static_of) {
 }
 
 TEST(jlsp_set_contains) {
-    const char *src =
-        "import java.util.HashSet;\n"
-        "public class Main {\n"
-        "  public boolean has(HashSet<String> s, String x) {\n"
-        "    return s.contains(x);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.HashSet;\n"
+                      "public class Main {\n"
+                      "  public boolean has(HashSet<String> s, String x) {\n"
+                      "    return s.contains(x);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "has", "HashSet.contains"), 0);
@@ -428,15 +407,14 @@ TEST(jlsp_set_contains) {
 /* ── Category 6: Inheritance ─────────────────────────────────────── */
 
 TEST(jlsp_inherited_method) {
-    const char *src =
-        "public class Main {\n"
-        "  static class Animal {\n"
-        "    public String name() { return \"x\"; }\n"
-        "  }\n"
-        "  static class Dog extends Animal {\n"
-        "    public void bark(Dog d) { d.name(); }\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  static class Animal {\n"
+                      "    public String name() { return \"x\"; }\n"
+                      "  }\n"
+                      "  static class Dog extends Animal {\n"
+                      "    public void bark(Dog d) { d.name(); }\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "bark", "name"), 0);
@@ -445,14 +423,13 @@ TEST(jlsp_inherited_method) {
 }
 
 TEST(jlsp_inherited_through_chain) {
-    const char *src =
-        "public class Main {\n"
-        "  static class A { public String greet() { return \"a\"; } }\n"
-        "  static class B extends A {}\n"
-        "  static class C extends B {\n"
-        "    public String go(C c) { return c.greet(); }\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  static class A { public String greet() { return \"a\"; } }\n"
+                      "  static class B extends A {}\n"
+                      "  static class C extends B {\n"
+                      "    public String go(C c) { return c.greet(); }\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "go", "greet"), 0);
@@ -461,12 +438,11 @@ TEST(jlsp_inherited_through_chain) {
 }
 
 TEST(jlsp_super_chain_object_toString) {
-    const char *src =
-        "public class Main {\n"
-        "  static class T {\n"
-        "    public String describe() { return super.toString(); }\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  static class T {\n"
+                      "    public String describe() { return super.toString(); }\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "describe", "Object.toString"), 0);
@@ -477,16 +453,15 @@ TEST(jlsp_super_chain_object_toString) {
 /* ── Category 7: Enhanced for ─────────────────────────────────────── */
 
 TEST(jlsp_enhanced_for_array) {
-    const char *src =
-        "public class Main {\n"
-        "  public int total(String[] xs) {\n"
-        "    int n = 0;\n"
-        "    for (String x : xs) {\n"
-        "      n += x.length();\n"
-        "    }\n"
-        "    return n;\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int total(String[] xs) {\n"
+                      "    int n = 0;\n"
+                      "    for (String x : xs) {\n"
+                      "      n += x.length();\n"
+                      "    }\n"
+                      "    return n;\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "total", "String.length"), 0);
@@ -495,17 +470,16 @@ TEST(jlsp_enhanced_for_array) {
 }
 
 TEST(jlsp_enhanced_for_list) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public int total(ArrayList<String> xs) {\n"
-        "    int n = 0;\n"
-        "    for (String x : xs) {\n"
-        "      n += x.length();\n"
-        "    }\n"
-        "    return n;\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public int total(ArrayList<String> xs) {\n"
+                      "    int n = 0;\n"
+                      "    for (String x : xs) {\n"
+                      "      n += x.length();\n"
+                      "    }\n"
+                      "    return n;\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "total", "String.length"), 0);
@@ -514,17 +488,16 @@ TEST(jlsp_enhanced_for_list) {
 }
 
 TEST(jlsp_enhanced_for_var) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public int total(ArrayList<String> xs) {\n"
-        "    int n = 0;\n"
-        "    for (var x : xs) {\n"
-        "      n += x.length();\n"
-        "    }\n"
-        "    return n;\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public int total(ArrayList<String> xs) {\n"
+                      "    int n = 0;\n"
+                      "    for (var x : xs) {\n"
+                      "      n += x.length();\n"
+                      "    }\n"
+                      "    return n;\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "total", "String.length"), 0);
@@ -535,13 +508,12 @@ TEST(jlsp_enhanced_for_var) {
 /* ── Category 8: var local-type inference ─────────────────────────── */
 
 TEST(jlsp_var_inference) {
-    const char *src =
-        "public class Main {\n"
-        "  public int run() {\n"
-        "    var s = \"hello\";\n"
-        "    return s.length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int run() {\n"
+                      "    var s = \"hello\";\n"
+                      "    return s.length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.length"), 0);
@@ -550,14 +522,13 @@ TEST(jlsp_var_inference) {
 }
 
 TEST(jlsp_var_inference_constructor) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public void run() {\n"
-        "    var xs = new ArrayList<String>();\n"
-        "    xs.add(\"a\");\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public void run() {\n"
+                      "    var xs = new ArrayList<String>();\n"
+                      "    xs.add(\"a\");\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "ArrayList.add"), 0);
@@ -568,12 +539,11 @@ TEST(jlsp_var_inference_constructor) {
 /* ── Category 9: Cast / instanceof / ternary / array ─────────────── */
 
 TEST(jlsp_cast_method) {
-    const char *src =
-        "public class Main {\n"
-        "  public int len(Object o) {\n"
-        "    return ((String) o).length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int len(Object o) {\n"
+                      "    return ((String) o).length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "len", "String.length"), 0);
@@ -582,12 +552,11 @@ TEST(jlsp_cast_method) {
 }
 
 TEST(jlsp_ternary) {
-    const char *src =
-        "public class Main {\n"
-        "  public int run(boolean b, String x) {\n"
-        "    return (b ? x : x).length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int run(boolean b, String x) {\n"
+                      "    return (b ? x : x).length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.length"), 0);
@@ -596,12 +565,11 @@ TEST(jlsp_ternary) {
 }
 
 TEST(jlsp_array_index) {
-    const char *src =
-        "public class Main {\n"
-        "  public int run(String[] xs) {\n"
-        "    return xs[0].length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int run(String[] xs) {\n"
+                      "    return xs[0].length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.length"), 0);
@@ -610,13 +578,12 @@ TEST(jlsp_array_index) {
 }
 
 TEST(jlsp_array_length_field) {
-    const char *src =
-        "public class Main {\n"
-        "  public int run(String[] xs) {\n"
-        "    int n = xs.length;\n"
-        "    return n;\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int run(String[] xs) {\n"
+                      "    int n = xs.length;\n"
+                      "    return n;\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     /* `xs.length` is a field access, no method call. Just confirms parse
@@ -628,13 +595,12 @@ TEST(jlsp_array_length_field) {
 /* ── Category 10: Optional / Streams / lambdas ───────────────────── */
 
 TEST(jlsp_optional_chain) {
-    const char *src =
-        "import java.util.Optional;\n"
-        "public class Main {\n"
-        "  public String run(Optional<String> o) {\n"
-        "    return o.orElse(\"\");\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.Optional;\n"
+                      "public class Main {\n"
+                      "  public String run(Optional<String> o) {\n"
+                      "    return o.orElse(\"\");\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Optional.orElse"), 0);
@@ -643,13 +609,12 @@ TEST(jlsp_optional_chain) {
 }
 
 TEST(jlsp_stream_filter_map) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public long run(ArrayList<String> xs) {\n"
-        "    return xs.stream().filter(x -> x.length() > 0).count();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public long run(ArrayList<String> xs) {\n"
+                      "    return xs.stream().filter(x -> x.length() > 0).count();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "stream"), 0);
@@ -660,14 +625,13 @@ TEST(jlsp_stream_filter_map) {
 }
 
 TEST(jlsp_stream_collect_toList) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "import java.util.stream.Collectors;\n"
-        "public class Main {\n"
-        "  public Object run(ArrayList<String> xs) {\n"
-        "    return xs.stream().collect(Collectors.toList());\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "import java.util.stream.Collectors;\n"
+                      "public class Main {\n"
+                      "  public Object run(ArrayList<String> xs) {\n"
+                      "    return xs.stream().collect(Collectors.toList());\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Collectors.toList"), 0);
@@ -678,13 +642,12 @@ TEST(jlsp_stream_collect_toList) {
 /* ── Category 11: Functional interfaces ──────────────────────────── */
 
 TEST(jlsp_predicate_test) {
-    const char *src =
-        "import java.util.function.Predicate;\n"
-        "public class Main {\n"
-        "  public boolean ok(Predicate<String> p, String s) {\n"
-        "    return p.test(s);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.function.Predicate;\n"
+                      "public class Main {\n"
+                      "  public boolean ok(Predicate<String> p, String s) {\n"
+                      "    return p.test(s);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "ok", "Predicate.test"), 0);
@@ -693,13 +656,12 @@ TEST(jlsp_predicate_test) {
 }
 
 TEST(jlsp_function_apply) {
-    const char *src =
-        "import java.util.function.Function;\n"
-        "public class Main {\n"
-        "  public Object run(Function<String, Integer> f, String s) {\n"
-        "    return f.apply(s);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.function.Function;\n"
+                      "public class Main {\n"
+                      "  public Object run(Function<String, Integer> f, String s) {\n"
+                      "    return f.apply(s);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Function.apply"), 0);
@@ -708,13 +670,12 @@ TEST(jlsp_function_apply) {
 }
 
 TEST(jlsp_supplier_get) {
-    const char *src =
-        "import java.util.function.Supplier;\n"
-        "public class Main {\n"
-        "  public Object run(Supplier<String> s) {\n"
-        "    return s.get();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.function.Supplier;\n"
+                      "public class Main {\n"
+                      "  public Object run(Supplier<String> s) {\n"
+                      "    return s.get();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Supplier.get"), 0);
@@ -725,17 +686,16 @@ TEST(jlsp_supplier_get) {
 /* ── Category 12: Throwable + try/catch ──────────────────────────── */
 
 TEST(jlsp_exception_message) {
-    const char *src =
-        "public class Main {\n"
-        "  public String describe() {\n"
-        "    try {\n"
-        "      Integer.parseInt(\"x\");\n"
-        "    } catch (NumberFormatException e) {\n"
-        "      return e.getMessage();\n"
-        "    }\n"
-        "    return \"\";\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public String describe() {\n"
+                      "    try {\n"
+                      "      Integer.parseInt(\"x\");\n"
+                      "    } catch (NumberFormatException e) {\n"
+                      "      return e.getMessage();\n"
+                      "    }\n"
+                      "    return \"\";\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "describe", "Throwable.getMessage"), 0);
@@ -746,13 +706,12 @@ TEST(jlsp_exception_message) {
 /* ── Category 13: Imports (static + on-demand) ───────────────────── */
 
 TEST(jlsp_static_import_method) {
-    const char *src =
-        "import static java.lang.Math.sqrt;\n"
-        "public class Main {\n"
-        "  public double run(double x) {\n"
-        "    return sqrt(x);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import static java.lang.Math.sqrt;\n"
+                      "public class Main {\n"
+                      "  public double run(double x) {\n"
+                      "    return sqrt(x);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Math.sqrt"), 0);
@@ -761,14 +720,13 @@ TEST(jlsp_static_import_method) {
 }
 
 TEST(jlsp_on_demand_import) {
-    const char *src =
-        "import java.util.*;\n"
-        "public class Main {\n"
-        "  public void run() {\n"
-        "    HashMap<String, Integer> m = new HashMap<>();\n"
-        "    m.put(\"x\", 1);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.*;\n"
+                      "public class Main {\n"
+                      "  public void run() {\n"
+                      "    HashMap<String, Integer> m = new HashMap<>();\n"
+                      "    m.put(\"x\", 1);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "HashMap.put"), 0);
@@ -779,13 +737,12 @@ TEST(jlsp_on_demand_import) {
 /* ── Category 14: Generics + nested templates ────────────────────── */
 
 TEST(jlsp_generic_get_method) {
-    const char *src =
-        "import java.util.HashMap;\n"
-        "public class Main {\n"
-        "  public int run(HashMap<String, String> m) {\n"
-        "    return m.get(\"k\").length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.HashMap;\n"
+                      "public class Main {\n"
+                      "  public int run(HashMap<String, String> m) {\n"
+                      "    return m.get(\"k\").length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "HashMap.get"), 0);
@@ -798,13 +755,12 @@ TEST(jlsp_generic_get_method) {
 }
 
 TEST(jlsp_list_of_string_chain) {
-    const char *src =
-        "import java.util.List;\n"
-        "public class Main {\n"
-        "  public int run(List<String> xs) {\n"
-        "    return xs.get(0).length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.List;\n"
+                      "public class Main {\n"
+                      "  public int run(List<String> xs) {\n"
+                      "    return xs.get(0).length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "List.get"), 0);
@@ -815,12 +771,11 @@ TEST(jlsp_list_of_string_chain) {
 /* ── Category 15: Throw + catch types ────────────────────────────── */
 
 TEST(jlsp_throw_runtime) {
-    const char *src =
-        "public class Main {\n"
-        "  public void run() {\n"
-        "    throw new IllegalArgumentException(\"bad\");\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public void run() {\n"
+                      "    throw new IllegalArgumentException(\"bad\");\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "IllegalArgumentException"), 0);
@@ -831,14 +786,13 @@ TEST(jlsp_throw_runtime) {
 /* ── Category 16: java.io Streams ────────────────────────────────── */
 
 TEST(jlsp_print_stream) {
-    const char *src =
-        "import java.io.PrintStream;\n"
-        "public class Main {\n"
-        "  public void run(PrintStream s) {\n"
-        "    s.println(\"hi\");\n"
-        "    s.flush();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.io.PrintStream;\n"
+                      "public class Main {\n"
+                      "  public void run(PrintStream s) {\n"
+                      "    s.println(\"hi\");\n"
+                      "    s.flush();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "PrintStream.println"), 0);
@@ -848,13 +802,12 @@ TEST(jlsp_print_stream) {
 }
 
 TEST(jlsp_buffered_reader) {
-    const char *src =
-        "import java.io.BufferedReader;\n"
-        "public class Main {\n"
-        "  public String run(BufferedReader r) throws java.io.IOException {\n"
-        "    return r.readLine();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.io.BufferedReader;\n"
+                      "public class Main {\n"
+                      "  public String run(BufferedReader r) throws java.io.IOException {\n"
+                      "    return r.readLine();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "BufferedReader.readLine"), 0);
@@ -863,13 +816,12 @@ TEST(jlsp_buffered_reader) {
 }
 
 TEST(jlsp_file_methods) {
-    const char *src =
-        "import java.io.File;\n"
-        "public class Main {\n"
-        "  public boolean run(File f) {\n"
-        "    return f.exists() && f.isFile();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.io.File;\n"
+                      "public class Main {\n"
+                      "  public boolean run(File f) {\n"
+                      "    return f.exists() && f.isFile();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "File.exists"), 0);
@@ -881,13 +833,12 @@ TEST(jlsp_file_methods) {
 /* ── Category 17: java.nio.file ──────────────────────────────────── */
 
 TEST(jlsp_paths_get) {
-    const char *src =
-        "import java.nio.file.Paths;\n"
-        "public class Main {\n"
-        "  public Object run() {\n"
-        "    return Paths.get(\"a\");\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.nio.file.Paths;\n"
+                      "public class Main {\n"
+                      "  public Object run() {\n"
+                      "    return Paths.get(\"a\");\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Paths.get"), 0);
@@ -896,14 +847,13 @@ TEST(jlsp_paths_get) {
 }
 
 TEST(jlsp_files_readString) {
-    const char *src =
-        "import java.nio.file.Files;\n"
-        "import java.nio.file.Path;\n"
-        "public class Main {\n"
-        "  public String run(Path p) throws java.io.IOException {\n"
-        "    return Files.readString(p);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.nio.file.Files;\n"
+                      "import java.nio.file.Path;\n"
+                      "public class Main {\n"
+                      "  public String run(Path p) throws java.io.IOException {\n"
+                      "    return Files.readString(p);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Files.readString"), 0);
@@ -914,13 +864,12 @@ TEST(jlsp_files_readString) {
 /* ── Category 18: java.util.regex ────────────────────────────────── */
 
 TEST(jlsp_regex_pattern_compile) {
-    const char *src =
-        "import java.util.regex.Pattern;\n"
-        "public class Main {\n"
-        "  public Pattern run() {\n"
-        "    return Pattern.compile(\"^x\");\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.regex.Pattern;\n"
+                      "public class Main {\n"
+                      "  public Pattern run() {\n"
+                      "    return Pattern.compile(\"^x\");\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Pattern.compile"), 0);
@@ -929,15 +878,14 @@ TEST(jlsp_regex_pattern_compile) {
 }
 
 TEST(jlsp_matcher_find) {
-    const char *src =
-        "import java.util.regex.Matcher;\n"
-        "import java.util.regex.Pattern;\n"
-        "public class Main {\n"
-        "  public boolean run(String s) {\n"
-        "    Matcher m = Pattern.compile(\"x\").matcher(s);\n"
-        "    return m.find();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.regex.Matcher;\n"
+                      "import java.util.regex.Pattern;\n"
+                      "public class Main {\n"
+                      "  public boolean run(String s) {\n"
+                      "    Matcher m = Pattern.compile(\"x\").matcher(s);\n"
+                      "    return m.find();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Pattern.compile"), 0);
@@ -949,13 +897,12 @@ TEST(jlsp_matcher_find) {
 /* ── Category 19: Concurrent + atomic ───────────────────────────── */
 
 TEST(jlsp_atomic_increment) {
-    const char *src =
-        "import java.util.concurrent.atomic.AtomicInteger;\n"
-        "public class Main {\n"
-        "  public int bump(AtomicInteger n) {\n"
-        "    return n.incrementAndGet();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.concurrent.atomic.AtomicInteger;\n"
+                      "public class Main {\n"
+                      "  public int bump(AtomicInteger n) {\n"
+                      "    return n.incrementAndGet();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "bump", "AtomicInteger.incrementAndGet"), 0);
@@ -964,15 +911,14 @@ TEST(jlsp_atomic_increment) {
 }
 
 TEST(jlsp_executor_submit) {
-    const char *src =
-        "import java.util.concurrent.ExecutorService;\n"
-        "import java.util.concurrent.Executors;\n"
-        "public class Main {\n"
-        "  public void run() {\n"
-        "    ExecutorService es = Executors.newFixedThreadPool(2);\n"
-        "    es.shutdown();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.concurrent.ExecutorService;\n"
+                      "import java.util.concurrent.Executors;\n"
+                      "public class Main {\n"
+                      "  public void run() {\n"
+                      "    ExecutorService es = Executors.newFixedThreadPool(2);\n"
+                      "    es.shutdown();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Executors.newFixedThreadPool"), 0);
@@ -982,13 +928,12 @@ TEST(jlsp_executor_submit) {
 }
 
 TEST(jlsp_completable_future_thenApply) {
-    const char *src =
-        "import java.util.concurrent.CompletableFuture;\n"
-        "public class Main {\n"
-        "  public Object run(CompletableFuture<String> f) {\n"
-        "    return f.thenApply(x -> x.length());\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.concurrent.CompletableFuture;\n"
+                      "public class Main {\n"
+                      "  public Object run(CompletableFuture<String> f) {\n"
+                      "    return f.thenApply(x -> x.length());\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "CompletableFuture.thenApply"), 0);
@@ -999,13 +944,12 @@ TEST(jlsp_completable_future_thenApply) {
 /* ── Category 20: java.time ──────────────────────────────────────── */
 
 TEST(jlsp_localdate_now) {
-    const char *src =
-        "import java.time.LocalDate;\n"
-        "public class Main {\n"
-        "  public LocalDate run() {\n"
-        "    return LocalDate.now();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.time.LocalDate;\n"
+                      "public class Main {\n"
+                      "  public LocalDate run() {\n"
+                      "    return LocalDate.now();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "LocalDate.now"), 0);
@@ -1014,13 +958,12 @@ TEST(jlsp_localdate_now) {
 }
 
 TEST(jlsp_duration_chain) {
-    const char *src =
-        "import java.time.Duration;\n"
-        "public class Main {\n"
-        "  public long run() {\n"
-        "    return Duration.ofSeconds(60).toMillis();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.time.Duration;\n"
+                      "public class Main {\n"
+                      "  public long run() {\n"
+                      "    return Duration.ofSeconds(60).toMillis();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Duration.ofSeconds"), 0);
@@ -1032,16 +975,15 @@ TEST(jlsp_duration_chain) {
 /* ── Category 21: User-defined cross-file like (within one file) ─── */
 
 TEST(jlsp_user_class_method) {
-    const char *src =
-        "public class Main {\n"
-        "  static class Greeter {\n"
-        "    public String greet(String name) { return \"hi \" + name; }\n"
-        "  }\n"
-        "  public String run() {\n"
-        "    Greeter g = new Greeter();\n"
-        "    return g.greet(\"world\");\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  static class Greeter {\n"
+                      "    public String greet(String name) { return \"hi \" + name; }\n"
+                      "  }\n"
+                      "  public String run() {\n"
+                      "    Greeter g = new Greeter();\n"
+                      "    return g.greet(\"world\");\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "greet"), 0);
@@ -1086,15 +1028,14 @@ TEST(jlsp_user_enum_methods) {
 }
 
 TEST(jlsp_user_static_method) {
-    const char *src =
-        "public class Main {\n"
-        "  static class Util {\n"
-        "    public static int twice(int x) { return x + x; }\n"
-        "  }\n"
-        "  public int run() {\n"
-        "    return Util.twice(21);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  static class Util {\n"
+                      "    public static int twice(int x) { return x + x; }\n"
+                      "  }\n"
+                      "  public int run() {\n"
+                      "    return Util.twice(21);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "twice"), 0);
@@ -1103,16 +1044,15 @@ TEST(jlsp_user_static_method) {
 }
 
 TEST(jlsp_user_chain) {
-    const char *src =
-        "public class Main {\n"
-        "  static class Box {\n"
-        "    public Box self() { return this; }\n"
-        "    public String tag() { return \"x\"; }\n"
-        "  }\n"
-        "  public String run(Box b) {\n"
-        "    return b.self().tag();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  static class Box {\n"
+                      "    public Box self() { return this; }\n"
+                      "    public String tag() { return \"x\"; }\n"
+                      "  }\n"
+                      "  public String run(Box b) {\n"
+                      "    return b.self().tag();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "self"), 0);
@@ -1124,19 +1064,19 @@ TEST(jlsp_user_chain) {
 /* ── Category 22: Diagnostics ────────────────────────────────────── */
 
 TEST(jlsp_unknown_variable_unresolved) {
-    const char *src =
-        "public class Main {\n"
-        "  public int run() {\n"
-        "    return blob.size();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int run() {\n"
+                      "    return blob.size();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     /* Should appear as an unresolved diagnostic (confidence 0) — confirm at
      * least one entry exists. */
     int diag = 0;
     for (int i = 0; i < r->resolved_calls.count; i++) {
-        if (r->resolved_calls.items[i].confidence == 0.0f) diag++;
+        if (r->resolved_calls.items[i].confidence == 0.0f)
+            diag++;
     }
     ASSERT_GTE(diag, 1);
     cbm_free_result(r);
@@ -1158,21 +1098,20 @@ TEST(jlsp_no_resolved_calls_for_empty_class) {
  * This test confirms: on a real-world-ish snippet, the LSP turns unresolved
  * tree-sitter calls into resolved calls with high confidence. */
 TEST(jlsp_lifts_treesitter_calls) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "import java.util.HashMap;\n"
-        "public class Main {\n"
-        "  private ArrayList<String> items = new ArrayList<>();\n"
-        "  private HashMap<String, Integer> counts = new HashMap<>();\n"
-        "  public int run() {\n"
-        "    items.add(\"a\");\n"
-        "    items.add(\"b\");\n"
-        "    counts.put(\"a\", 1);\n"
-        "    String first = items.get(0).toUpperCase();\n"
-        "    int n = first.length();\n"
-        "    return items.size() + counts.size() + n;\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "import java.util.HashMap;\n"
+                      "public class Main {\n"
+                      "  private ArrayList<String> items = new ArrayList<>();\n"
+                      "  private HashMap<String, Integer> counts = new HashMap<>();\n"
+                      "  public int run() {\n"
+                      "    items.add(\"a\");\n"
+                      "    items.add(\"b\");\n"
+                      "    counts.put(\"a\", 1);\n"
+                      "    String first = items.get(0).toUpperCase();\n"
+                      "    int n = first.length();\n"
+                      "    return items.size() + counts.size() + n;\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     /* Tree-sitter alone gives us only raw call nodes; LSP should resolve at
@@ -1192,11 +1131,10 @@ TEST(jlsp_lifts_treesitter_calls) {
 /* ── Category 24: cross-file LSP API (registry-fed) ──────────────── */
 
 TEST(jlsp_cross_file_basic) {
-    const char *src =
-        "package com.example;\n"
-        "public class Caller {\n"
-        "  public String run(com.example.Greeter g) { return g.greet(\"x\"); }\n"
-        "}\n";
+    const char *src = "package com.example;\n"
+                      "public class Caller {\n"
+                      "  public String run(com.example.Greeter g) { return g.greet(\"x\"); }\n"
+                      "}\n";
     /* Provide a single cross-file def for Greeter.greet returning String. */
     CBMArena arena;
     cbm_arena_init(&arena);
@@ -1225,7 +1163,8 @@ TEST(jlsp_cross_file_basic) {
 
     int found = 0;
     for (int i = 0; i < out.count; i++) {
-        if (out.items[i].confidence < 0.5f) continue;
+        if (out.items[i].confidence < 0.5f)
+            continue;
         if (out.items[i].callee_qn && strstr(out.items[i].callee_qn, "Greeter.greet")) {
             found = 1;
             break;
@@ -1249,13 +1188,12 @@ TEST(jlsp_cross_file_basic) {
 /* ── Category 25: Java-specific edge cases ──────────────────────── */
 
 TEST(jlsp_objects_requireNonNull) {
-    const char *src =
-        "import java.util.Objects;\n"
-        "public class Main {\n"
-        "  public Object run(Object x) {\n"
-        "    return Objects.requireNonNull(x);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.Objects;\n"
+                      "public class Main {\n"
+                      "  public Object run(Object x) {\n"
+                      "    return Objects.requireNonNull(x);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Objects.requireNonNull"), 0);
@@ -1264,12 +1202,11 @@ TEST(jlsp_objects_requireNonNull) {
 }
 
 TEST(jlsp_thread_currentThread) {
-    const char *src =
-        "public class Main {\n"
-        "  public Thread run() {\n"
-        "    return Thread.currentThread();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public Thread run() {\n"
+                      "    return Thread.currentThread();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Thread.currentThread"), 0);
@@ -1278,12 +1215,11 @@ TEST(jlsp_thread_currentThread) {
 }
 
 TEST(jlsp_class_class_literal) {
-    const char *src =
-        "public class Main {\n"
-        "  public String run() {\n"
-        "    return String.class.getName();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public String run() {\n"
+                      "    return String.class.getName();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Class.getName"), 0);
@@ -1292,12 +1228,11 @@ TEST(jlsp_class_class_literal) {
 }
 
 TEST(jlsp_string_join) {
-    const char *src =
-        "public class Main {\n"
-        "  public String run(String[] xs) {\n"
-        "    return String.join(\",\", xs);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public String run(String[] xs) {\n"
+                      "    return String.join(\",\", xs);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.join"), 0);
@@ -1306,13 +1241,12 @@ TEST(jlsp_string_join) {
 }
 
 TEST(jlsp_uuid_random) {
-    const char *src =
-        "import java.util.UUID;\n"
-        "public class Main {\n"
-        "  public String run() {\n"
-        "    return UUID.randomUUID().toString();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.UUID;\n"
+                      "public class Main {\n"
+                      "  public String run() {\n"
+                      "    return UUID.randomUUID().toString();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "UUID.randomUUID"), 0);
@@ -1334,7 +1268,8 @@ TEST(jlsp_stringbuilder_append_chain) {
     int appends = 0;
     for (int i = 0; i < r->resolved_calls.count; i++) {
         const CBMResolvedCall *rc = &r->resolved_calls.items[i];
-        if (rc->confidence >= 0.5f && rc->callee_qn && strstr(rc->callee_qn, "StringBuilder.append")) {
+        if (rc->confidence >= 0.5f && rc->callee_qn &&
+            strstr(rc->callee_qn, "StringBuilder.append")) {
             appends++;
         }
     }
@@ -1345,14 +1280,13 @@ TEST(jlsp_stringbuilder_append_chain) {
 }
 
 TEST(jlsp_arrays_aslist) {
-    const char *src =
-        "import java.util.Arrays;\n"
-        "import java.util.List;\n"
-        "public class Main {\n"
-        "  public List<String> run() {\n"
-        "    return Arrays.asList(\"a\", \"b\");\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.Arrays;\n"
+                      "import java.util.List;\n"
+                      "public class Main {\n"
+                      "  public List<String> run() {\n"
+                      "    return Arrays.asList(\"a\", \"b\");\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Arrays.asList"), 0);
@@ -1361,14 +1295,13 @@ TEST(jlsp_arrays_aslist) {
 }
 
 TEST(jlsp_collections_sort) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "import java.util.Collections;\n"
-        "public class Main {\n"
-        "  public void run(ArrayList<String> xs) {\n"
-        "    Collections.sort(xs);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "import java.util.Collections;\n"
+                      "public class Main {\n"
+                      "  public void run(ArrayList<String> xs) {\n"
+                      "    Collections.sort(xs);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "Collections.sort"), 0);
@@ -1377,18 +1310,17 @@ TEST(jlsp_collections_sort) {
 }
 
 TEST(jlsp_deeply_nested_block) {
-    const char *src =
-        "public class Main {\n"
-        "  public int run() {\n"
-        "    String s = \"hello\";\n"
-        "    if (true) {\n"
-        "      if (s.length() > 0) {\n"
-        "        return s.length();\n"
-        "      }\n"
-        "    }\n"
-        "    return 0;\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int run() {\n"
+                      "    String s = \"hello\";\n"
+                      "    if (true) {\n"
+                      "      if (s.length() > 0) {\n"
+                      "        return s.length();\n"
+                      "      }\n"
+                      "    }\n"
+                      "    return 0;\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     int length_calls = 0;
@@ -1404,13 +1336,12 @@ TEST(jlsp_deeply_nested_block) {
 }
 
 TEST(jlsp_method_reference_no_crash) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public void run(ArrayList<String> xs) {\n"
-        "    xs.forEach(System.out::println);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public void run(ArrayList<String> xs) {\n"
+                      "    xs.forEach(System.out::println);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     /* forEach should still resolve even if method-ref operand isn't typed. */
@@ -1420,13 +1351,12 @@ TEST(jlsp_method_reference_no_crash) {
 }
 
 TEST(jlsp_lambda_no_crash) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public void run(ArrayList<String> xs) {\n"
-        "    xs.forEach(x -> System.out.println(x));\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public void run(ArrayList<String> xs) {\n"
+                      "    xs.forEach(x -> System.out.println(x));\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "forEach"), 0);
@@ -1435,13 +1365,12 @@ TEST(jlsp_lambda_no_crash) {
 }
 
 TEST(jlsp_record_call) {
-    const char *src =
-        "public class Main {\n"
-        "  public record Point(int x, int y) {}\n"
-        "  public int xCoord(Point p) {\n"
-        "    return p.x();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public record Point(int x, int y) {}\n"
+                      "  public int xCoord(Point p) {\n"
+                      "    return p.x();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     /* Records create accessor methods; we don't currently model them
@@ -1453,16 +1382,15 @@ TEST(jlsp_record_call) {
 }
 
 TEST(jlsp_inner_class) {
-    const char *src =
-        "public class Main {\n"
-        "  static class Inner {\n"
-        "    public String tag() { return \"x\"; }\n"
-        "  }\n"
-        "  public String run() {\n"
-        "    Inner i = new Inner();\n"
-        "    return i.tag();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  static class Inner {\n"
+                      "    public String tag() { return \"x\"; }\n"
+                      "  }\n"
+                      "  public String run() {\n"
+                      "    Inner i = new Inner();\n"
+                      "    return i.tag();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "tag"), 0);
@@ -1471,15 +1399,14 @@ TEST(jlsp_inner_class) {
 }
 
 TEST(jlsp_interface_default_method) {
-    const char *src =
-        "public class Main {\n"
-        "  interface Greet {\n"
-        "    default String hello() { return \"hi\"; }\n"
-        "  }\n"
-        "  static class Impl implements Greet {\n"
-        "    public String run() { return hello(); }\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  interface Greet {\n"
+                      "    default String hello() { return \"hi\"; }\n"
+                      "  }\n"
+                      "  static class Impl implements Greet {\n"
+                      "    public String run() { return hello(); }\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     /* Some indirection — accept any resolved call. */
@@ -1489,12 +1416,11 @@ TEST(jlsp_interface_default_method) {
 }
 
 TEST(jlsp_file_path) {
-    const char *src =
-        "public class Main {\n"
-        "  public int run(String s) {\n"
-        "    return s.length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  public int run(String s) {\n"
+                      "    return s.length();\n"
+                      "  }\n"
+                      "}\n";
     /* Use a deeper rel_path to confirm FQN compute respects the path. */
     CBMFileResult *r = extract_java_at(src, "src/main/java/com/example/Main.java");
     ASSERT_NOT_NULL(r);
@@ -1504,13 +1430,12 @@ TEST(jlsp_file_path) {
 }
 
 TEST(jlsp_deeply_nested_chain) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public int run(ArrayList<String> xs) {\n"
-        "    return xs.get(0).trim().toLowerCase().length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public int run(ArrayList<String> xs) {\n"
+                      "    return xs.get(0).trim().toLowerCase().length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "ArrayList.get"), 0);
@@ -1524,13 +1449,12 @@ TEST(jlsp_deeply_nested_chain) {
 /* ── Category 26: Lambda SAM inference ────────────────────────────── */
 
 TEST(jlsp_lambda_param_typed_in_filter) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public long run(ArrayList<String> xs) {\n"
-        "    return xs.stream().filter(x -> x.length() > 0).count();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public long run(ArrayList<String> xs) {\n"
+                      "    return xs.stream().filter(x -> x.length() > 0).count();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     /* x has type String (from Predicate<String>), so x.length() must
@@ -1541,13 +1465,12 @@ TEST(jlsp_lambda_param_typed_in_filter) {
 }
 
 TEST(jlsp_lambda_param_typed_in_map) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public Object run(ArrayList<String> xs) {\n"
-        "    return xs.stream().map(x -> x.toUpperCase()).count();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public Object run(ArrayList<String> xs) {\n"
+                      "    return xs.stream().map(x -> x.toUpperCase()).count();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.toUpperCase"), 0);
@@ -1556,13 +1479,12 @@ TEST(jlsp_lambda_param_typed_in_map) {
 }
 
 TEST(jlsp_lambda_in_forEach) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public void run(ArrayList<String> xs) {\n"
-        "    xs.forEach(x -> { x.length(); });\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public void run(ArrayList<String> xs) {\n"
+                      "    xs.forEach(x -> { x.length(); });\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.length"), 0);
@@ -1571,16 +1493,15 @@ TEST(jlsp_lambda_in_forEach) {
 }
 
 TEST(jlsp_lambda_in_consumer) {
-    const char *src =
-        "import java.util.function.Consumer;\n"
-        "public class Main {\n"
-        "  public void run(Consumer<String> c) {\n"
-        "    c.accept(\"x\");\n"
-        "  }\n"
-        "  public void go() {\n"
-        "    run(s -> s.toUpperCase());\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.function.Consumer;\n"
+                      "public class Main {\n"
+                      "  public void run(Consumer<String> c) {\n"
+                      "    c.accept(\"x\");\n"
+                      "  }\n"
+                      "  public void go() {\n"
+                      "    run(s -> s.toUpperCase());\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "go", "String.toUpperCase"), 0);
@@ -1589,16 +1510,15 @@ TEST(jlsp_lambda_in_consumer) {
 }
 
 TEST(jlsp_lambda_with_block_body) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public void run(ArrayList<String> xs) {\n"
-        "    xs.stream().filter(x -> {\n"
-        "      String t = x.trim();\n"
-        "      return t.length() > 0;\n"
-        "    }).count();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public void run(ArrayList<String> xs) {\n"
+                      "    xs.stream().filter(x -> {\n"
+                      "      String t = x.trim();\n"
+                      "      return t.length() > 0;\n"
+                      "    }).count();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.trim"), 0);
@@ -1608,16 +1528,15 @@ TEST(jlsp_lambda_with_block_body) {
 }
 
 TEST(jlsp_lambda_typed_in_chained_stream) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public long run(ArrayList<String> xs) {\n"
-        "    return xs.stream()\n"
-        "      .filter(x -> x.length() > 0)\n"
-        "      .map(s -> s.toUpperCase())\n"
-        "      .count();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public long run(ArrayList<String> xs) {\n"
+                      "    return xs.stream()\n"
+                      "      .filter(x -> x.length() > 0)\n"
+                      "      .map(s -> s.toUpperCase())\n"
+                      "      .count();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.length"), 0);
@@ -1629,13 +1548,12 @@ TEST(jlsp_lambda_typed_in_chained_stream) {
 /* ── Category 27: Method-reference resolution ────────────────────── */
 
 TEST(jlsp_method_reference_static) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public void run(ArrayList<String> xs) {\n"
-        "    xs.forEach(System.out::println);\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public void run(ArrayList<String> xs) {\n"
+                      "    xs.forEach(System.out::println);\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "PrintStream.println"), 0);
@@ -1644,13 +1562,12 @@ TEST(jlsp_method_reference_static) {
 }
 
 TEST(jlsp_method_reference_instance) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  public Object run(ArrayList<String> xs) {\n"
-        "    return xs.stream().map(String::toUpperCase).count();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  public Object run(ArrayList<String> xs) {\n"
+                      "    return xs.stream().map(String::toUpperCase).count();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.toUpperCase"), 0);
@@ -1659,14 +1576,13 @@ TEST(jlsp_method_reference_instance) {
 }
 
 TEST(jlsp_method_reference_constructor) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "import java.util.function.Function;\n"
-        "public class Main {\n"
-        "  public Function<String, StringBuilder> run() {\n"
-        "    return StringBuilder::new;\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "import java.util.function.Function;\n"
+                      "public class Main {\n"
+                      "  public Function<String, StringBuilder> run() {\n"
+                      "    return StringBuilder::new;\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "StringBuilder"), 0);
@@ -1677,15 +1593,14 @@ TEST(jlsp_method_reference_constructor) {
 /* ── Category 28: User-class field resolution (non-this receiver) ──── */
 
 TEST(jlsp_user_field_method) {
-    const char *src =
-        "public class Main {\n"
-        "  static class Box {\n"
-        "    public String label = \"x\";\n"
-        "  }\n"
-        "  public int run(Box b) {\n"
-        "    return b.label.length();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "public class Main {\n"
+                      "  static class Box {\n"
+                      "    public String label = \"x\";\n"
+                      "  }\n"
+                      "  public int run(Box b) {\n"
+                      "    return b.label.length();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "String.length"), 0);
@@ -1694,16 +1609,15 @@ TEST(jlsp_user_field_method) {
 }
 
 TEST(jlsp_user_field_chain) {
-    const char *src =
-        "import java.util.ArrayList;\n"
-        "public class Main {\n"
-        "  static class Bag {\n"
-        "    public ArrayList<String> items = new ArrayList<>();\n"
-        "  }\n"
-        "  public int run(Bag b) {\n"
-        "    return b.items.size();\n"
-        "  }\n"
-        "}\n";
+    const char *src = "import java.util.ArrayList;\n"
+                      "public class Main {\n"
+                      "  static class Bag {\n"
+                      "    public ArrayList<String> items = new ArrayList<>();\n"
+                      "  }\n"
+                      "  public int run(Bag b) {\n"
+                      "    return b.items.size();\n"
+                      "  }\n"
+                      "}\n";
     CBMFileResult *r = extract_java(src);
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "run", "ArrayList.size"), 0);
@@ -1793,16 +1707,118 @@ TEST(jlsp_real_corpus_parity_90_percent) {
     /* `count_resolved` returns confidence ≥ 0.5 entries — tighten to 0.85+ */
     int strict = 0;
     for (int i = 0; i < r->resolved_calls.count; i++) {
-        if (r->resolved_calls.items[i].confidence >= 0.85f) strict++;
+        if (r->resolved_calls.items[i].confidence >= 0.85f)
+            strict++;
     }
-    printf("\n  [parity] tree-sitter calls=%d, resolved≥0.5=%d, resolved≥0.85=%d\n",
-           total_calls, resolved_high, strict);
+    printf("\n  [parity] tree-sitter calls=%d, resolved≥0.5=%d, resolved≥0.85=%d\n", total_calls,
+           resolved_high, strict);
     /* Demand at least 90% of tree-sitter calls have a high-confidence
      * resolution. (LSP can emit multiple resolved edges per call site —
      * inheritance, interface dispatch — so strict ≥ 0.9 * total_calls is
      * achievable when receiver types are pinned down.) */
     ASSERT_GTE(strict, (total_calls * 9) / 10);
     cbm_free_result(r);
+    PASS();
+}
+
+static char *build_wide_holder_java(CBMArena *a, int num_fields) {
+    enum { SRC_CAP = 65536, NUM_ENUM_CONSTS = 200 };
+    char *src = (char *)cbm_arena_alloc(a, SRC_CAP);
+    if (!src) {
+        return NULL;
+    }
+    size_t pos = 0;
+#define APPEND_FMT(...)                                           \
+    do {                                                          \
+        int n_ = snprintf(src + pos, SRC_CAP - pos, __VA_ARGS__); \
+        if (n_ < 0 || (size_t)n_ >= (size_t)SRC_CAP - pos) {      \
+            return NULL;                                          \
+        }                                                         \
+        pos += (size_t)n_;                                        \
+    } while (0)
+
+    APPEND_FMT("public class Holder {\n");
+    for (int i = 0; i < num_fields - 2; i++) {
+        APPEND_FMT("  public String f%d;\n", i);
+    }
+    if (num_fields >= 2) {
+        APPEND_FMT("  public String f%d, f%d;\n", num_fields - 2, num_fields - 1);
+    }
+    APPEND_FMT("  public static class Inner {\n"
+               "    public String innerVal;\n"
+               "  }\n"
+               "}\n"
+               "enum Code {\n");
+    for (int i = 0; i < NUM_ENUM_CONSTS; i++) {
+        APPEND_FMT("  C%d%s\n", i, i + 1 < NUM_ENUM_CONSTS ? "," : ";");
+    }
+    if (num_fields >= 250) {
+        APPEND_FMT("  public String label() { return \"x\"; }\n"
+                   "}\n"
+                   "class Runner {\n"
+                   "  public int run(Holder h, Holder.Inner in, Code c) {\n"
+                   "    int a = h.f0.length();\n"
+                   "    int b = h.f249.length();\n"
+                   "    int d = h.f%d.length();\n"
+                   "    int e = h.f%d.length();\n"
+                   "    String u = in.innerVal.toUpperCase();\n"
+                   "    String t = c.label().trim();\n"
+                   "    return a + b + d + e + u.length() + t.length();\n"
+                   "  }\n"
+                   "}\n",
+                   num_fields - 2, num_fields - 1);
+    } else {
+        APPEND_FMT("  public String label() { return \"x\"; }\n"
+                   "}\n");
+    }
+#undef APPEND_FMT
+    return src;
+}
+
+/* Regression test: a wide Java class with many fields must populate registry
+ * field arrays in O(F) arena space (batching once per class instead of
+ * reallocating field_names/field_types on every field) and still resolve
+ * fields across the class, multi-declarator fields, nested classes, and wide
+ * enums. */
+TEST(jlsp_wide_class_fields_linear_arena) {
+    CBMArena src_arena;
+    cbm_arena_init(&src_arena);
+
+    char *src0 = build_wide_holder_java(&src_arena, 0);
+    char *src100 = build_wide_holder_java(&src_arena, 100);
+    char *src500 = build_wide_holder_java(&src_arena, 500);
+    ASSERT_NOT_NULL(src0);
+    ASSERT_NOT_NULL(src100);
+    ASSERT_NOT_NULL(src500);
+
+    CBMFileResult *r0 = extract_java(src0);
+    CBMFileResult *r100 = extract_java(src100);
+    CBMFileResult *r500 = extract_java(src500);
+    ASSERT_NOT_NULL(r0);
+    ASSERT_NOT_NULL(r100);
+    ASSERT_NOT_NULL(r500);
+
+    ASSERT_GTE(require_resolved(r500, "Runner.run", "String.length"), 0);
+    ASSERT_GTE(require_resolved(r500, "Runner.run", "String.toUpperCase"), 0);
+    ASSERT_GTE(require_resolved(r500, "Runner.run", "Code.label"), 0);
+    ASSERT_GTE(require_resolved(r500, "Runner.run", "String.trim"), 0);
+    /* 4 Holder field .length() + innerVal.toUpperCase() + c.label() + .trim()
+     * + u.length() + t.length() = 9 resolved calls. */
+    ASSERT_GTE(count_resolved(r500), 9);
+
+    /* Going from 100 to 500 fields (5x) must grow r->arena linearly (~5x),
+     * not quadratically (~12x+ with per-field append_field_to_class). */
+    size_t b0 = cbm_arena_total(&r0->arena);
+    size_t b100 = cbm_arena_total(&r100->arena);
+    size_t b500 = cbm_arena_total(&r500->arena);
+    ASSERT_GT(b100, b0);
+    ASSERT_GT(b500, b100);
+    ASSERT_LT(b500 - b0, 7 * (b100 - b0));
+
+    cbm_free_result(r0);
+    cbm_free_result(r100);
+    cbm_free_result(r500);
+    cbm_arena_destroy(&src_arena);
     PASS();
 }
 
@@ -1958,6 +1974,7 @@ void suite_java_lsp(void) {
     /* User-class fields on non-this receivers. */
     RUN_TEST(jlsp_user_field_method);
     RUN_TEST(jlsp_user_field_chain);
+    RUN_TEST(jlsp_wide_class_fields_linear_arena);
 
     /* Real-corpus 90% parity benchmark (multi-class realistic Java). */
     RUN_TEST(jlsp_real_corpus_parity_90_percent);

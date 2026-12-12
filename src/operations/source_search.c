@@ -1844,14 +1844,14 @@ static bool validate_search_path_arg(const char *s) {
     return true;
 }
 
-static bool validate_search_args(const char *root_path, const char *file_pattern) {
-    if (!validate_search_path_arg(root_path)) {
-        return false;
-    }
-    if (file_pattern && !validate_search_path_arg(file_pattern)) {
-        return false;
-    }
-    return true;
+static bool validate_search_root(const char *root_path) {
+#ifdef _WIN32
+    return validate_search_path_arg(root_path);
+#else
+    /* POSIX scan routes pass the root through argv or in-process code. Only
+     * line breaks are unsafe because the scoped file list is line-delimited. */
+    return root_path && !strpbrk(root_path, "\r\n");
+#endif
 }
 
 /* Private scratch for one search_code scan: the grep -f pattern file and the
@@ -2660,7 +2660,8 @@ cbm_operation_result_t cbm_source_search_operation_execute(const char *args,
         return error;
     }
 
-    if (!validate_search_args(root_path, file_pattern)) {
+    bool root_ok = validate_search_root(root_path);
+    if (!root_ok || (file_pattern && !validate_search_path_arg(file_pattern))) {
         if (has_path_filter) {
             cbm_regfree(&path_regex);
         }
@@ -2669,7 +2670,9 @@ cbm_operation_result_t cbm_source_search_operation_execute(const char *args,
         cbm_operation_arg_free(pattern);
         cbm_operation_arg_free(project);
         cbm_operation_arg_free(file_pattern);
-        return source_error("path or file_pattern contains invalid characters");
+        return source_error(root_ok ? "path or file_pattern contains invalid characters"
+                                    : "project root_path contains characters search_code cannot "
+                                      "pass to the scan command");
     }
 
     /* issue #283: when regex=true, a syntactically invalid pattern (e.g. an
@@ -2710,7 +2713,7 @@ cbm_operation_result_t cbm_source_search_operation_execute(const char *args,
     /* If pattern contains whitespace and is not already a regex, convert to a
      * regex that matches all words in order: "foo bar baz" → "foo.*bar.*baz".
      * This avoids requiring the exact phrase as a contiguous substring. */
-    if (!use_regex && strchr(pattern, ' ')) {
+    if (!use_regex && strpbrk(pattern, " \t")) {
         size_t plen = strlen(pattern);
         /* Worst case: every char is a space → ".*" between each char */
         char *regex_pat = cbm_alloc(CBM_MEM_CLASS_OPERATION_ARG, plen * 3 + 1);

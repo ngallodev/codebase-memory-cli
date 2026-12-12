@@ -13,6 +13,8 @@ The package downloads and verifies the native runtime set for the current platfo
 npm install -g codebase-memory-cli
 ```
 
+To update an npm installation, run `npm install -g codebase-memory-cli@latest`.
+
 ## Quick start
 
 From a repository:
@@ -35,13 +37,16 @@ Running `codebase-memory-cli --help` shows the installed command surface. Operat
 
 ## Agent integrations
 
-The CLI can install compatible skills, durable instructions, and lifecycle/context hooks for detected coding agents:
+Install compatible skills and durable instructions for detected coding agents:
 
 ```bash
 codebase-memory-cli install --skip-binary
 ```
 
-Use `codebase-memory-cli install --plan` to inspect planned writes before applying them. New installs do not create MCP server registrations.
+Inspect those changes with `codebase-memory-cli install --plan`. To opt into CLI-owned
+hooks, run `codebase-memory-cli install-hooks`. Preview those changes with
+`codebase-memory-cli install-hooks --plan`. For MiniMax Code, add
+`--clients=minimax-code` when installing skills and instructions.
 
 ## Supported platforms
 
