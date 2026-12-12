@@ -266,10 +266,13 @@ static cbm_version_cohort_status_t version_cohort_status_from_lock(
 
 static cbm_private_file_lock_status_t version_cohort_lock_until(
     cbm_version_cohort_manager_t *manager, const char *base_name, cbm_private_file_lock_mode_t mode,
-    uint64_t deadline_ms, cbm_private_file_lock_t **lock_out) {
+    uint64_t deadline_ms, bool read_only, cbm_private_file_lock_t **lock_out) {
     for (;;) {
         cbm_private_file_lock_status_t status =
-            cbm_private_file_lock_try_acquire(manager->directory, base_name, mode, lock_out);
+            read_only
+                ? cbm_private_file_lock_try_acquire_read_only(manager->directory, base_name, mode,
+                                                              lock_out)
+                : cbm_private_file_lock_try_acquire(manager->directory, base_name, mode, lock_out);
         if (status != CBM_PRIVATE_FILE_LOCK_BUSY ||
             (deadline_ms != UINT64_MAX && cbm_now_ms() >= deadline_ms)) {
             return status;
@@ -457,7 +460,55 @@ static cbm_version_cohort_status_t version_cohort_claim_new(
     }
     return version_cohort_status_from_lock(
         version_cohort_lock_until(lease->manager, VERSION_COHORT_LIFETIME_FILE,
-                                  CBM_PRIVATE_FILE_LOCK_SH, deadline_ms, &lease->lifetime));
+                                  CBM_PRIVATE_FILE_LOCK_SH, deadline_ms, false, &lease->lifetime));
+}
+
+/* The caller holds lifetime SH or EX, so the payload cannot change. An
+ * empty record still needs an exclusive liveness check before it can be used. */
+static cbm_version_cohort_status_t version_cohort_compare_record(
+    cbm_private_file_lock_t *lifetime, const cbm_daemon_build_identity_t *identity,
+    cbm_daemon_conflict_t *conflict_out) {
+    unsigned char record[VERSION_COHORT_RECORD_SIZE];
+    size_t record_length = 0;
+    char active_version[CBM_DAEMON_VERSION_TEXT_SIZE];
+    char active_build[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
+    char active_cache[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
+    cbm_daemon_build_identity_t active;
+    cbm_private_file_lock_status_t payload_status =
+        cbm_private_file_lock_payload_read(lifetime, record, sizeof(record), &record_length);
+    if (payload_status == CBM_PRIVATE_FILE_LOCK_OK && record_length == 0) {
+        return CBM_VERSION_COHORT_UNVERIFIED;
+    }
+    if (payload_status != CBM_PRIVATE_FILE_LOCK_OK ||
+        !version_cohort_record_decode(record, record_length, &active, active_version, active_build,
+                                      active_cache)) {
+        char len_text[16];
+        (void)snprintf(len_text, sizeof(len_text), "%zu", record_length);
+        cbm_log_warn("version_cohort.record_undecodable", "payload_status",
+                     payload_status == CBM_PRIVATE_FILE_LOCK_OK ? "read_ok" : "read_failed",
+                     "bytes", len_text);
+        return CBM_VERSION_COHORT_UNSAFE;
+    }
+    cbm_daemon_hello_status_t comparison =
+        cbm_daemon_hello_compare(&active, identity, conflict_out);
+    if (comparison == CBM_DAEMON_HELLO_INVALID) {
+        cbm_log_warn("version_cohort.active_identity_invalid", "version", active_version, "build",
+                     active_build, "cache", active_cache);
+        return CBM_VERSION_COHORT_UNSAFE;
+    }
+    if (comparison == CBM_DAEMON_HELLO_COMPATIBLE &&
+        strcmp(active.cache_fingerprint, identity->cache_fingerprint) != 0) {
+        comparison = CBM_DAEMON_HELLO_CACHE_CONFLICT;
+        conflict_out->status = comparison;
+        (void)snprintf(conflict_out->active_cache_fingerprint,
+                       sizeof(conflict_out->active_cache_fingerprint), "%s",
+                       active.cache_fingerprint);
+        (void)snprintf(conflict_out->requested_cache_fingerprint,
+                       sizeof(conflict_out->requested_cache_fingerprint), "%s",
+                       identity->cache_fingerprint);
+    }
+    return comparison == CBM_DAEMON_HELLO_COMPATIBLE ? CBM_VERSION_COHORT_OK
+                                                     : CBM_VERSION_COHORT_CONFLICT;
 }
 
 static cbm_version_cohort_status_t version_cohort_acquire_once(
@@ -491,7 +542,7 @@ static cbm_version_cohort_status_t version_cohort_acquire_once(
     }
     lock_status =
         version_cohort_lock_until(manager, VERSION_COHORT_ADMISSION_FILE, CBM_PRIVATE_FILE_LOCK_EX,
-                                  deadline_ms, &lease->admission);
+                                  deadline_ms, false, &lease->admission);
     if (lock_status != CBM_PRIVATE_FILE_LOCK_OK) {
         return version_cohort_failed(lease, version_cohort_status_from_lock(lock_status),
                                      lease_out);
@@ -521,76 +572,26 @@ static cbm_version_cohort_status_t version_cohort_acquire_once(
                                               CBM_PRIVATE_FILE_LOCK_SH, &lease->lifetime);
         status = version_cohort_status_from_lock(lock_status);
         if (status == CBM_VERSION_COHORT_OK) {
-            unsigned char record[VERSION_COHORT_RECORD_SIZE];
-            size_t record_length = 0;
-            char active_version[CBM_DAEMON_VERSION_TEXT_SIZE];
-            char active_build[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
-            char active_cache[CBM_DAEMON_BUILD_FINGERPRINT_SIZE];
-            cbm_daemon_build_identity_t active;
-            cbm_private_file_lock_status_t payload_status = cbm_private_file_lock_payload_read(
-                lease->lifetime, record, sizeof(record), &record_length);
-            bool decoded = payload_status == CBM_PRIVATE_FILE_LOCK_OK &&
-                           version_cohort_record_decode(record, record_length, &active,
-                                                        active_version, active_build, active_cache);
-            if (!decoded) {
-                /* The active lifetime record could not be read/decoded from a
-                 * peer holder - names whether the cross-process payload was
-                 * unreadable vs present-but-malformed (a Windows lock-payload
-                 * visibility question the unix flock path does not hit). */
-                char len_text[16];
-                (void)snprintf(len_text, sizeof(len_text), "%zu", record_length);
-                cbm_log_warn("version_cohort.record_undecodable", "payload_status",
-                             payload_status == CBM_PRIVATE_FILE_LOCK_OK ? "read_ok" : "read_failed",
-                             "bytes", len_text);
+            status = version_cohort_compare_record(lease->lifetime, identity, conflict_out);
+            if (status == CBM_VERSION_COHORT_UNVERIFIED) {
+                cbm_log_warn("version_cohort.record_undecodable", "payload_status", "read_ok",
+                             "bytes", "0");
                 status = CBM_VERSION_COHORT_UNSAFE;
-            } else {
-                cbm_daemon_hello_status_t comparison =
-                    cbm_daemon_hello_compare(&active, identity, conflict_out);
-                if (comparison == CBM_DAEMON_HELLO_INVALID) {
-                    /* The record decoded but hello_compare rejected an identity
-                     * field as invalid (empty version/fingerprint/cache). Name
-                     * the decoded active values so the malformed field on the
-                     * Windows cross-process read path is visible. */
-                    cbm_log_warn(
-                        "version_cohort.active_identity_invalid", "version",
-                        active.semantic_version ? active.semantic_version : "<null>", "build",
-                        active.build_fingerprint ? active.build_fingerprint : "<null>", "cache",
-                        active.cache_fingerprint ? active.cache_fingerprint : "<null>");
-                }
-                const char *active_cache_fingerprint =
-                    active.cache_fingerprint ? active.cache_fingerprint : "";
-                const char *requested_cache_fingerprint =
-                    identity->cache_fingerprint ? identity->cache_fingerprint : "";
-                if (comparison == CBM_DAEMON_HELLO_COMPATIBLE &&
-                    strcmp(active_cache_fingerprint, requested_cache_fingerprint) != 0) {
-                    comparison = CBM_DAEMON_HELLO_CACHE_CONFLICT;
-                    conflict_out->status = comparison;
-                    (void)snprintf(conflict_out->active_cache_fingerprint,
-                                   sizeof(conflict_out->active_cache_fingerprint), "%s",
-                                   active_cache_fingerprint);
-                    (void)snprintf(conflict_out->requested_cache_fingerprint,
-                                   sizeof(conflict_out->requested_cache_fingerprint), "%s",
-                                   requested_cache_fingerprint);
-                }
-                if (comparison == CBM_DAEMON_HELLO_COMPATIBLE) {
-                    status = CBM_VERSION_COHORT_OK;
-                } else if (comparison == CBM_DAEMON_HELLO_INVALID) {
-                    status = CBM_VERSION_COHORT_UNSAFE;
+            }
+            if (status == CBM_VERSION_COHORT_CONFLICT) {
+                cbm_private_file_lock_status_t release_status =
+                    cbm_private_file_lock_release(&lease->lifetime);
+                if (release_status != CBM_PRIVATE_FILE_LOCK_OK) {
+                    status = CBM_VERSION_COHORT_IO;
                 } else {
-                    cbm_private_file_lock_status_t release_status =
-                        cbm_private_file_lock_release(&lease->lifetime);
-                    if (release_status != CBM_PRIVATE_FILE_LOCK_OK) {
-                        status = CBM_VERSION_COHORT_IO;
-                    } else {
-                        lock_status = cbm_private_file_lock_try_acquire(
-                            manager->directory, VERSION_COHORT_LIFETIME_FILE,
-                            CBM_PRIVATE_FILE_LOCK_EX, &lease->lifetime);
-                        status = version_cohort_status_from_lock(lock_status);
-                        if (status == CBM_VERSION_COHORT_OK) {
-                            status = version_cohort_claim_new(lease, identity, deadline_ms);
-                        } else if (status == CBM_VERSION_COHORT_BUSY) {
-                            status = CBM_VERSION_COHORT_CONFLICT;
-                        }
+                    lock_status = cbm_private_file_lock_try_acquire(
+                        manager->directory, VERSION_COHORT_LIFETIME_FILE, CBM_PRIVATE_FILE_LOCK_EX,
+                        &lease->lifetime);
+                    status = version_cohort_status_from_lock(lock_status);
+                    if (status == CBM_VERSION_COHORT_OK) {
+                        status = version_cohort_claim_new(lease, identity, deadline_ms);
+                    } else if (status == CBM_VERSION_COHORT_BUSY) {
+                        status = CBM_VERSION_COHORT_CONFLICT;
                     }
                 }
             }
@@ -612,6 +613,61 @@ static cbm_version_cohort_status_t version_cohort_acquire_once(
     }
     *lease_out = lease;
     return CBM_VERSION_COHORT_OK;
+}
+
+static cbm_version_cohort_status_t version_cohort_read_only_lock_record(
+    cbm_version_cohort_lease_t *lease, cbm_private_file_lock_mode_t mode, uint64_t deadline_ms,
+    const cbm_daemon_build_identity_t *identity, cbm_daemon_conflict_t *conflict_out) {
+    if (lease->lifetime &&
+        cbm_private_file_lock_release(&lease->lifetime) != CBM_PRIVATE_FILE_LOCK_OK) {
+        return CBM_VERSION_COHORT_IO;
+    }
+    cbm_private_file_lock_status_t lock_status = version_cohort_lock_until(
+        lease->manager, VERSION_COHORT_LIFETIME_FILE, mode, deadline_ms, true, &lease->lifetime);
+    return lock_status == CBM_PRIVATE_FILE_LOCK_OK
+               ? version_cohort_compare_record(lease->lifetime, identity, conflict_out)
+               : version_cohort_status_from_lock(lock_status);
+}
+
+static cbm_version_cohort_status_t version_cohort_acquire_read_only_once(
+    cbm_version_cohort_manager_t *manager, const cbm_daemon_build_identity_t *identity,
+    uint64_t deadline_ms, cbm_version_cohort_lease_t **lease_out,
+    cbm_daemon_conflict_t *conflict_out) {
+    if (lease_out) {
+        *lease_out = NULL;
+    }
+    if (conflict_out) {
+        memset(conflict_out, 0, sizeof(*conflict_out));
+    }
+    if (!manager || !lease_out || !conflict_out || !version_cohort_identity_valid(identity)) {
+        return CBM_VERSION_COHORT_UNSAFE;
+    }
+    cbm_version_cohort_lease_t *lease = version_cohort_lease_new(manager);
+    if (!lease) {
+        return CBM_VERSION_COHORT_IO;
+    }
+
+    cbm_version_cohort_status_t status = version_cohort_read_only_lock_record(
+        lease, CBM_PRIVATE_FILE_LOCK_SH, deadline_ms, identity, conflict_out);
+    if (status == CBM_VERSION_COHORT_UNVERIFIED) {
+        cbm_version_cohort_status_t probe = version_cohort_read_only_lock_record(
+            lease, CBM_PRIVATE_FILE_LOCK_EX, cbm_now_ms(), identity, conflict_out);
+        if (probe != CBM_VERSION_COHORT_OK && probe != CBM_VERSION_COHORT_UNVERIFIED) {
+            status = probe == CBM_VERSION_COHORT_BUSY ? CBM_VERSION_COHORT_UNSAFE : probe;
+        } else {
+            /* A writer may publish between the EX probe and reacquiring SH. */
+            status = version_cohort_read_only_lock_record(lease, CBM_PRIVATE_FILE_LOCK_SH,
+                                                          deadline_ms, identity, conflict_out);
+            if (status == CBM_VERSION_COHORT_UNVERIFIED && probe != CBM_VERSION_COHORT_UNVERIFIED) {
+                status = CBM_VERSION_COHORT_UNSAFE;
+            }
+        }
+    }
+    if (status != CBM_VERSION_COHORT_OK && status != CBM_VERSION_COHORT_UNVERIFIED) {
+        return version_cohort_failed(lease, status, lease_out);
+    }
+    *lease_out = lease;
+    return status;
 }
 
 #ifdef CBM_ENABLE_TEST_SEAMS
@@ -661,15 +717,17 @@ static const char *version_cohort_conflict_kind(const cbm_daemon_conflict_t *con
  * wait. On deadline the last observed conflict is reported exactly as before;
  * an indefinite deadline keeps failing fast because a mismatched holder may
  * never leave. */
-cbm_version_cohort_status_t cbm_version_cohort_acquire(cbm_version_cohort_manager_t *manager,
-                                                       const cbm_daemon_build_identity_t *identity,
-                                                       uint64_t deadline_ms,
-                                                       cbm_version_cohort_lease_t **lease_out,
-                                                       cbm_daemon_conflict_t *conflict_out) {
+static cbm_version_cohort_status_t version_cohort_acquire(
+    cbm_version_cohort_manager_t *manager, const cbm_daemon_build_identity_t *identity,
+    uint64_t deadline_ms, bool read_only, cbm_version_cohort_lease_t **lease_out,
+    cbm_daemon_conflict_t *conflict_out) {
     bool retry_logged = false;
     for (;;) {
         cbm_version_cohort_status_t status =
-            version_cohort_acquire_once(manager, identity, deadline_ms, lease_out, conflict_out);
+            read_only ? version_cohort_acquire_read_only_once(manager, identity, deadline_ms,
+                                                              lease_out, conflict_out)
+                      : version_cohort_acquire_once(manager, identity, deadline_ms, lease_out,
+                                                    conflict_out);
         if (status != CBM_VERSION_COHORT_CONFLICT || deadline_ms == UINT64_MAX ||
             cbm_now_ms() >= deadline_ms) {
             return status;
@@ -683,6 +741,21 @@ cbm_version_cohort_status_t cbm_version_cohort_acquire(cbm_version_cohort_manage
         version_cohort_note_conflict_retry();
         version_cohort_retry_sleep();
     }
+}
+
+cbm_version_cohort_status_t cbm_version_cohort_acquire(cbm_version_cohort_manager_t *manager,
+                                                       const cbm_daemon_build_identity_t *identity,
+                                                       uint64_t deadline_ms,
+                                                       cbm_version_cohort_lease_t **lease_out,
+                                                       cbm_daemon_conflict_t *conflict_out) {
+    return version_cohort_acquire(manager, identity, deadline_ms, false, lease_out, conflict_out);
+}
+
+cbm_version_cohort_status_t cbm_version_cohort_acquire_read_only(
+    cbm_version_cohort_manager_t *manager, const cbm_daemon_build_identity_t *identity,
+    uint64_t deadline_ms, cbm_version_cohort_lease_t **lease_out,
+    cbm_daemon_conflict_t *conflict_out) {
+    return version_cohort_acquire(manager, identity, deadline_ms, true, lease_out, conflict_out);
 }
 
 static cbm_version_cohort_status_t version_cohort_reserve_for_mutation_internal(
@@ -712,14 +785,14 @@ static cbm_version_cohort_status_t version_cohort_reserve_for_mutation_internal(
     cbm_private_file_lock_status_t lock_status = version_cohort_lock_until(
         manager, VERSION_COHORT_MAINTENANCE_FILE,
         expected_cache_fingerprint ? CBM_PRIVATE_FILE_LOCK_SH : CBM_PRIVATE_FILE_LOCK_EX,
-        deadline_ms, &lease->maintenance);
+        deadline_ms, false, &lease->maintenance);
     if (lock_status != CBM_PRIVATE_FILE_LOCK_OK) {
         return version_cohort_failed(lease, version_cohort_status_from_lock(lock_status),
                                      lease_out);
     }
     lock_status =
         version_cohort_lock_until(manager, VERSION_COHORT_ADMISSION_FILE, CBM_PRIVATE_FILE_LOCK_EX,
-                                  deadline_ms, &lease->admission);
+                                  deadline_ms, false, &lease->admission);
     if (lock_status != CBM_PRIVATE_FILE_LOCK_OK) {
         return version_cohort_failed(lease, version_cohort_status_from_lock(lock_status),
                                      lease_out);
@@ -825,9 +898,9 @@ static cbm_version_cohort_status_t version_cohort_reserve_for_mutation_internal(
             cbm_private_file_lock_release(&lease->lifetime) != CBM_PRIVATE_FILE_LOCK_OK) {
             return version_cohort_failed(lease, CBM_VERSION_COHORT_IO, lease_out);
         }
-        lock_status =
-            version_cohort_lock_until(manager, VERSION_COHORT_LIFETIME_FILE,
-                                      CBM_PRIVATE_FILE_LOCK_EX, deadline_ms, &lease->lifetime);
+        lock_status = version_cohort_lock_until(manager, VERSION_COHORT_LIFETIME_FILE,
+                                                CBM_PRIVATE_FILE_LOCK_EX, deadline_ms, false,
+                                                &lease->lifetime);
     }
     if (lock_status != CBM_PRIVATE_FILE_LOCK_OK) {
         return version_cohort_failed(lease, version_cohort_status_from_lock(lock_status),

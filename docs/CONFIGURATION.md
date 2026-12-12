@@ -240,6 +240,13 @@ same validation as the default, and a value that fails it is refused rather than
 silently ignored. Because the rendezvous is how sessions find each other, every
 process that should share one daemon must see the same value — set it consistently for any shells or agent processes that should share the same retained runtime coordination.
 
+When the runtime filesystem is read-only, local reads such as `status`, `search`,
+`snippet`, and `trace` can use an existing index if they can join its lifetime
+lock and verify the build and cache identity. An existing lock with an empty
+record is usable only after an exclusive probe finds no active holder. The CLI
+prints a warning to stderr in that case. Prepare the index and its runtime locks
+with the same build and cache path before entering the sandbox.
+
 ### Windows: permission refusal
 
 Symptoms: activation or install is refused for `%USERPROFILE%\.cache` with
