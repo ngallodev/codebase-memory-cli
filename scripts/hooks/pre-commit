@@ -3,20 +3,20 @@ set -euo pipefail
 
 # Pre-commit hook: format staged C-family files.
 #
-# Activated automatically via scripts/setup.sh or manually:
+# Enable explicitly with:
 #   git config core.hooksPath scripts/hooks
 
 # Format staged C-family files before checking them. Refuse partially staged
 # files: re-staging a formatter rewrite would otherwise capture unrelated
 # working-tree edits.
+# Leave vendored sources, grammar tooling and generated LSP data as supplied.
 FORMATTER="${CLANG_FORMAT:-clang-format-20}"
 FORMAT_FILES=()
 while IFS= read -r file; do
     [ -n "$file" ] && FORMAT_FILES+=("$file")
-# Vendored sources are pinned by scripts/vendored-checksums.txt and must stay
-# byte-identical to upstream, so they are never reformatted.
 done < <(git diff --cached --name-only --diff-filter=ACMR -- '*.c' '*.h' \
-    ':(exclude)internal/cbm/vendored/**' ':(exclude)vendored/**')
+    ':(exclude)internal/cbm/vendored/**' ':(exclude)vendored/**' \
+    ':(exclude)tools/**' ':(exclude)internal/cbm/lsp/generated/**')
 if [ "${#FORMAT_FILES[@]}" -gt 0 ]; then
     command -v "$FORMATTER" >/dev/null 2>&1 || {
         echo "pre-commit: required formatter not found: $FORMATTER" >&2
