@@ -1228,6 +1228,34 @@
         3309
       ],
       "qualification": "Pending: Jenkins release-tooling on the exact head of PR #45."
+    },
+    {
+      "batch": "15C",
+      "upstream_start": "b3668897a457032cb0217a8e2fe6dd534016201f",
+      "upstream_checkpoint": "37227a754dd38f3a505aa08311e0f8b4aeb8bf14",
+      "upstream_commits": 16,
+      "ancestry_validated": true,
+      "fork_base": "a20054950c057d9f63744b317c02e014f9780a07",
+      "depends_on": [
+        "15B"
+      ],
+      "state": "integrated_provisional",
+      "branch": "sync/upstream-16-20261212",
+      "merge_commit": "f1af61ec85a6c8ecef12bee7bcf94c67acf11bea",
+      "receipt": "15c.md",
+      "adaptations": [
+        "Catch2 TEST_CASE, SCENARIO, TEMPLATE_TEST_CASE and TEST_CASE_METHOD bodies extracted as C++ tests; Lens and Service map UI fixes; bounded non-fatal macOS ccache install in _test.yml.",
+        "CBM_SEMANTIC_INDEX_VERSION 25 -> 26. CBM_INDEX_FORMAT_VERSION stays 7."
+      ],
+      "exclusions": [
+        "Kept cache-warm.yml and pr.yml deleted."
+      ],
+      "verification": {
+        "local": "scripts/build-dev.sh and 7 suites at f1af61ec8: 1198 passed, 1 skipped. Actions policy passed. See 15c.md.",
+        "jenkins": "not_run",
+        "windows": "not_run"
+      },
+      "qualification": "Pending: Jenkins codebase-memory-cli-main full gate on main after merge."
     }
   ],
   "reconciliation": [
