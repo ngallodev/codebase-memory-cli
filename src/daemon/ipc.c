@@ -2066,6 +2066,27 @@ static bool posix_directory_transition_secure(int parent_fd, int child_fd, const
     return true;
 }
 
+#ifdef CBM_ENABLE_TEST_SEAMS
+static atomic_int g_posix_directory_chmod_failure_errno_for_test;
+
+void cbm_daemon_ipc_posix_directory_chmod_failure_set_for_test(int errno_value) {
+    atomic_store_explicit(&g_posix_directory_chmod_failure_errno_for_test, errno_value,
+                          memory_order_release);
+}
+#endif
+
+static int posix_directory_chmod_private(int fd) {
+#ifdef CBM_ENABLE_TEST_SEAMS
+    int injected =
+        atomic_load_explicit(&g_posix_directory_chmod_failure_errno_for_test, memory_order_acquire);
+    if (injected != 0) {
+        errno = injected;
+        return -1;
+    }
+#endif
+    return fchmod(fd, 0700);
+}
+
 static int private_directory_tree_open(const char *directory_path) {
     if (!directory_path || !directory_path[0] || O_DIRECTORY == 0 || O_NOFOLLOW == 0) {
         return -1;
@@ -2138,7 +2159,7 @@ static int private_directory_tree_open(const char *directory_path) {
                  S_ISDIR(status.st_mode) &&
                  posix_directory_transition_secure(current_fd, next_fd, path);
             if (ok && created) {
-                ok = status.st_uid == geteuid() && fchmod(next_fd, 0700) == 0 &&
+                ok = status.st_uid == geteuid() && posix_directory_chmod_private(next_fd) == 0 &&
                      cbm_macos_extended_acl_fd_clear(next_fd) &&
                      cbm_macos_extended_acl_fd_is_empty(next_fd);
             }
@@ -2170,12 +2191,12 @@ static int private_directory_tree_open(const char *directory_path) {
                                   (long)final_status.st_uid, (long)geteuid());
         ok = false;
     }
-    /* Tighten only when the mode is wrong. A directory that is already 0700
-     * needs no write, and an unconditional fchmod fails with EROFS on a
-     * read-only bind mount (sandboxed agent workers), refusing a cache the
-     * process may read but not write. The mode is re-checked below either
-     * way, so skipping the no-op never accepts a looser directory. */
-    if (ok && (final_status.st_mode & 07777) != 0700 && fchmod(current_fd, 0700) != 0) {
+    /* Require exactly 0700, including removal of special bits such as setgid.
+     * Skip redundant chmod on read-only mounts and recheck the mode below.
+     * On non-Darwin hosts this relies on the filesystem reflecting effective
+     * ACL permissions in st_mode. */
+    if (ok && (final_status.st_mode & 07777) != 0700 &&
+        posix_directory_chmod_private(current_fd) != 0) {
         ipc_validation_detail_set("%s: chmod 0700 failed (errno %d)", directory_path, errno);
         ok = false;
     }
