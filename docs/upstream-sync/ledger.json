@@ -1147,6 +1147,87 @@
         2971
       ],
       "qualification": "Pending: Jenkins release-tooling on exact head 76ec0f51b."
+    },
+    {
+      "batch": "15A",
+      "upstream_start": "9a4da7a314833d8d965b74612e1f25fef5371861",
+      "upstream_checkpoint": "cf96394f12470e2ad3b6b016b0972a22b67f6179",
+      "upstream_commits": 292,
+      "ancestry_validated": true,
+      "fork_base": "f2b5428a06686e4394ed011862b51320aaa0a261",
+      "depends_on": [
+        "14B"
+      ],
+      "state": "integrated_provisional",
+      "branch": "sync/upstream-15a-20261211",
+      "merge_commit": "e8f0f4211e287d3e4d781234fe34b24d624a3f1a",
+      "head": "034a161dd968a1016882469c0a64036943d586d8",
+      "receipt": "15a.md",
+      "adaptations": [
+        "Ported deploy tracing over DEPENDS_ON, dead-code and semantic-search guidance, Markdown section snippets, and non-UTF-8 architecture projections in 02b96baeb.",
+        "Adopted the 300-second wrapper candidate verification timeout and releaseVersionFrom while retaining finite installer archive limits.",
+        "Adapted the #2994 skip-binary test to assert the Codex agent profile in b686b2e99.",
+        "CBM_SEMANTIC_INDEX_VERSION 13 -> 22. CBM_INDEX_FORMAT_VERSION stays 7."
+      ],
+      "exclusions": [
+        "Kept the MCP server and tests, scripts/smoke-wrappers.sh, pr.yml, and scorecard.yml deleted.",
+        "Excluded the MCP description byte budget (306bd2d64) and the wrapper smoke runner and its test from 9623856a7."
+      ],
+      "verification": {
+        "local": "scripts/build-dev.sh and focused suites at 02b96baeb: 1692 passed, 1 failed, 1 skipped. The skip-binary failure was fixed and rerun in b686b2e99 (1 passed). Go vet, Go tests, and Actions policy passed. See 15a.md.",
+        "jenkins": "not_run",
+        "windows": "not_run; macOS and FreeBSD also not run"
+      },
+      "upstream_prs": [
+        2877,
+        2994,
+        3053,
+        3091,
+        3101,
+        3175
+      ],
+      "qualification": "Pending: Jenkins release-tooling on the exact head of PR #44."
+    },
+    {
+      "batch": "15B",
+      "upstream_start": "cf96394f12470e2ad3b6b016b0972a22b67f6179",
+      "upstream_checkpoint": "b3668897a457032cb0217a8e2fe6dd534016201f",
+      "upstream_commits": 232,
+      "ancestry_validated": true,
+      "fork_base": "e8f0f4211e287d3e4d781234fe34b24d624a3f1a",
+      "depends_on": [
+        "15A"
+      ],
+      "state": "integrated_provisional",
+      "branch": "sync/upstream-15b-20261211",
+      "merge_commit": "343b0545140fa5e88b5c71bf87383327889784d0",
+      "head": "28e7ca704cd1d544ecc98bae9d9fad248517551c",
+      "receipt": "15b.md",
+      "adaptations": [
+        "Adopted per-object Makefile builds (#3210) and added MiniMax Code as a skill and instructions client (#3309).",
+        "Owned-hook uninstall uses the selected binary path (#3019).",
+        "Ported search diagnostics, argument help, snippet outline hints, POSIX roots containing $, tab-separated queries, and optional expected_generation to CLI operations in 314da8083.",
+        "CBM_SEMANTIC_INDEX_VERSION 22 -> 25. CBM_INDEX_FORMAT_VERSION stays 7. Structured Text brings the language count to 165."
+      ],
+      "exclusions": [
+        "Kept the MCP server, tests and packaging, SMART_CI.md, cache-warm.yml, pr.yml, and test-impact-artifact.yml deleted.",
+        "Removed the scheduled release controller and its tests. Kept fork version 0.11.0 and finite archive limits (#3296 excluded).",
+        "Excluded f89d2b834 (pending index job in the no-projects reply). The CLI reports jobs via index --status."
+      ],
+      "verification": {
+        "local": "scripts/build-dev.sh and 23 suites at 8a813cc98: 2431 passed, 1 skipped. Focused suites at 314da8083: 506 passed, 1 skipped. Release contracts and Actions policy passed. PyPI tests: 47 passed. See 15b.md.",
+        "jenkins": "not_run",
+        "windows": "not_run; macOS, FreeBSD, live registry or workflow operations, and Nix also not run"
+      },
+      "upstream_prs": [
+        2397,
+        3019,
+        3210,
+        3287,
+        3296,
+        3309
+      ],
+      "qualification": "Pending: Jenkins release-tooling on the exact head of PR #45."
     }
   ],
   "reconciliation": [

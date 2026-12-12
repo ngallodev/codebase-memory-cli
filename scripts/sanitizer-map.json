@@ -75,7 +75,7 @@
     {
       "name": "hostile input",
       "cells": {
-        "linux-x64": {"status": "partial", "lane": "security-fuzz+libfuzzer", "why": "fixed MCP payloads in CI; libFuzzer targets for extractors, Cypher and config editors run in dry-run/nightly"},
+        "linux-x64": {"status": "partial", "lane": "security-fuzz+libfuzzer", "why": "deterministic invalid and hostile CLI inputs in CI; libFuzzer targets for extractors, Cypher and config editors run in dry-run/nightly"},
         "linux-arm64": {"status": "partial", "lane": "libfuzzer", "why": "local only"},
         "macos-arm64": {"status": "partial", "lane": "libfuzzer", "why": "local only (Homebrew LLVM ships libFuzzer; Apple clang does not)"},
         "windows-x64": {"status": "limit", "lane": "none", "why": "libFuzzer is not built for the MinGW toolchain"},

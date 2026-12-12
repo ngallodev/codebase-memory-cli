@@ -149,10 +149,10 @@ SMOKE = {"scripts/smoke-test.sh", "scripts/smoke-local.sh",
          "scripts/smoke-fixture-server.py", "scripts/smoke-invariants.sh",
          "test-infrastructure/vm/vm-smoke.sh",
          "test-infrastructure/vm/windows-user-path-guard.ps1",
-         "scripts/test-windows.ps1", "scripts/smoke-wrappers.sh",
+         "scripts/test-windows.ps1",
          "scripts/security-fuzz.sh", "scripts/security-fuzz-random.sh",
          "scripts/security-install.sh", "scripts/security-network.sh",
-         "scripts/security-strings.sh", "scripts/test_mcp_interactive.py"}
+         "scripts/security-strings.sh"}
 LINT_CONFIG = {"scripts/memory-core-baseline.txt", "scripts/lint-memory-core.py",
                "scripts/hooks/pre-commit", ".cppcheck", "scripts/check-no-test-skips.sh",
                "scripts/check-nolint-whitelist.sh", "scripts/lint-mem-gate.py",
@@ -168,8 +168,7 @@ NON_GATING = {"scripts/package-release.sh", "scripts/benchmark-index.sh",
               "scripts/gen-py-stdlib.py", "scripts/generate-lang-code.py",
               "scripts/new-languages.json", "scripts/git-hooks/commit-msg",
               "scripts/install-git-hooks.sh", "scripts/sanitizer-coverage-map.py",
-              "scripts/sanitizer-map.json", "scripts/test_mcp_rapid_init.py",
-              "scripts/vendor-grammar.sh"}
+              "scripts/sanitizer-map.json", "scripts/vendor-grammar.sh"}
 # The license-gate lane runs these (and only that lane).
 LICENSE_TOOLS = {"scripts/license-gate.sh", "scripts/license-gate-check.py",
                  "scripts/license-gate-check-npm.py", "scripts/license-policy.json",
@@ -273,8 +272,7 @@ def category(path):
 
 # ── Categories -> tier (highest wins) ──
 EXTRACT = {"grammar", "lsp-core", "extract"}
-# "operations" replaced the removed src/mcp; "mcp" stays so history-shaped inputs
-# (and tests/test_select_lanes.sh fixtures) still land in the same tier.
+# "operations" replaced the removed src/mcp; "mcp" stays for historical inputs.
 MID = {"pipeline", "operations", "mcp", "store", "cypher", "discover", "git", "graph_buffer",
        "semantic", "simhash", "traces", "personal_memory"}
 PLATFORM = {"daemon", "cli", "watcher", "ui", "foundation", "smoke", "pkg", "test-win"}

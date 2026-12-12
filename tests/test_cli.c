@@ -4945,6 +4945,66 @@ TEST(cli_uninstall_cleans_user_owned_symlinked_config) {
 #endif
 
 #ifndef _WIN32
+/* Use real activation without accessing the Windows user PATH registry. */
+TEST(cli_uninstall_dir_removes_agent_entries_written_for_that_dir) {
+    char tmpdir[] = "/tmp/cli-custom-uninstall-XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
+
+    char bin_dir[512], binary[640], dir_arg[640], cache[512];
+    char cursor_dir[512], cursor_config[640], skill[640];
+    snprintf(bin_dir, sizeof(bin_dir), "%s/custom/bin", tmpdir);
+    snprintf(binary, sizeof(binary), "%s/codebase-memory-cli", bin_dir);
+    snprintf(dir_arg, sizeof(dir_arg), "--dir=%s", bin_dir);
+    snprintf(cache, sizeof(cache), "%s/cache", tmpdir);
+    snprintf(cursor_dir, sizeof(cursor_dir), "%s/.cursor", tmpdir);
+    snprintf(cursor_config, sizeof(cursor_config), "%s/mcp.json", cursor_dir);
+    snprintf(skill, sizeof(skill), "%s/skills/codebase-memory-cli/SKILL.md", cursor_dir);
+
+    const char *legacy = "{\"mcpServers\":{\"codebase-memory-mcp\":{"
+                         "\"command\":\"/usr/bin/codebase-memory-mcp\"}}}\n";
+    bool seeded = test_mkdirp(bin_dir) == 0 && test_mkdirp(cursor_dir) == 0 &&
+                  write_test_file(binary, "installed CLI\n") == 0 &&
+                  write_test_file(cursor_config, legacy) == 0;
+    const char *const env_names[] = {"HOME", "CBM_CACHE_DIR", "PATH", "APPDATA", "XDG_CONFIG_HOME"};
+    const char *const env_values[] = {tmpdir, cache, tmpdir, tmpdir, tmpdir};
+    char *saved_env[sizeof(env_names) / sizeof(env_names[0])];
+    for (size_t i = 0; i < sizeof(env_names) / sizeof(env_names[0]); i++) {
+        saved_env[i] = save_test_env(env_names[i]);
+        cbm_setenv(env_names[i], env_values[i], 1);
+    }
+
+    /* Exercise the real asset install and uninstall around an existing binary. */
+    char *install_args[] = {"--yes", "--skip-binary", "--clients=cursor", dir_arg};
+    int install_rc = seeded ? cbm_cmd_install(4, install_args) : -1;
+    const char *const skill_markers[] = {"codebase-memory-cli search"};
+    bool installed = cli_uninstall_test_file_is(binary, "installed CLI\n") &&
+                     test_file_contains_all(skill, skill_markers, 1);
+    bool legacy_after_install = cli_uninstall_test_file_is(cursor_config, legacy);
+
+    char *uninstall_args[] = {"--yes", dir_arg};
+    int uninstall_rc = install_rc == 0 ? cbm_cmd_uninstall(2, uninstall_args) : -1;
+    struct stat state;
+    bool binary_gone = stat(binary, &state) != 0 && errno == ENOENT;
+    bool skill_gone = stat(skill, &state) != 0 && errno == ENOENT;
+    bool legacy_preserved = cli_uninstall_test_file_is(cursor_config, legacy);
+
+    cbm_set_auto_answer_for_test(0);
+    for (size_t i = 0; i < sizeof(env_names) / sizeof(env_names[0]); i++) {
+        restore_test_env(env_names[i], saved_env[i]);
+    }
+    test_rmdir_r(tmpdir);
+
+    ASSERT_TRUE(seeded);
+    ASSERT_EQ(install_rc, 0);
+    ASSERT_TRUE(installed);
+    ASSERT_TRUE(legacy_after_install);
+    ASSERT_EQ(uninstall_rc, 0);
+    ASSERT_TRUE(binary_gone);
+    ASSERT_TRUE(skill_gone);
+    ASSERT_TRUE(legacy_preserved);
+    PASS();
+}
+
 /* The Gemini coverage hook embeds the installed executable identity. */
 TEST(cli_uninstall_dir_removes_owned_gemini_coverage_hook) {
     char tmpdir[] = "/tmp/cli-uninstall-dir-XXXXXX";
@@ -5861,6 +5921,34 @@ TEST(cli_codex_instructions) {
     ASSERT(strstr(instr, "`coverage`") != NULL);
     ASSERT(strstr(instr, "search_graph") == NULL);
     ASSERT(strstr(instr, "trace_path") == NULL);
+    PASS();
+}
+
+TEST(cli_generated_guidance_states_executable_call_forms) {
+    char tmpdir[512];
+    snprintf(tmpdir, sizeof(tmpdir), "%s/cli-guidance-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
+    char instructions[640], skill[640];
+    snprintf(instructions, sizeof(instructions), "%s/AGENTS.md", tmpdir);
+    snprintf(skill, sizeof(skill), "%s/codebase-memory-cli/SKILL.md", tmpdir);
+
+    int instructions_rc = cbm_upsert_instructions(instructions, cbm_get_agent_instructions());
+    int skills_written = cbm_install_skills(tmpdir, false, false);
+    const char *const instruction_commands[] = {
+        "`codebase-memory-cli search QUERY`", "`codebase-memory-cli trace SYMBOL --direction both`",
+        "`codebase-memory-cli snippet SYMBOL`"};
+    const char *const skill_commands[] = {
+        "codebase-memory-cli search \"ClaimValidator\" --json\n",
+        "codebase-memory-cli trace ClaimValidator.validate --direction both --json\n",
+        "codebase-memory-cli snippet ClaimValidator.validate --json\n"};
+    bool instructions_ok = test_file_contains_all(instructions, instruction_commands, 3);
+    bool skill_ok = test_file_contains_all(skill, skill_commands, 3);
+    test_rmdir_r(tmpdir);
+
+    ASSERT_EQ(instructions_rc, 0);
+    ASSERT_EQ(skills_written, CBM_SKILL_COUNT);
+    ASSERT_TRUE(instructions_ok);
+    ASSERT_TRUE(skill_ok);
     PASS();
 }
 
@@ -18919,6 +19007,7 @@ SUITE(cli) {
     RUN_TEST(cli_uninstall_cleans_user_owned_symlinked_config);
 #endif
 #ifndef _WIN32
+    RUN_TEST(cli_uninstall_dir_removes_agent_entries_written_for_that_dir);
     RUN_TEST(cli_uninstall_dir_removes_owned_gemini_coverage_hook);
 #endif
     RUN_TEST(cli_activation_guard_is_bypassed_for_dry_run_and_plan);
@@ -18971,6 +19060,7 @@ SUITE(cli_b) {
     RUN_TEST(cli_remove_old_monolithic_skill);
     RUN_TEST(cli_skill_files_content);
     RUN_TEST(cli_codex_instructions);
+    RUN_TEST(cli_generated_guidance_states_executable_call_forms);
 
     /* Legacy editor-config ownership/cleanup contracts. */
 #ifndef _WIN32
