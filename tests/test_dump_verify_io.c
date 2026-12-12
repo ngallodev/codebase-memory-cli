@@ -7,8 +7,8 @@
  * uncommitted WAL frames are discarded on the next open and the gate trips when
  * persisted rows fall short of the committed dump intent.
  *
- * Store-linked (excluded from the fast test-foundation target); runs under the
- * full test-runner. The pure-function matrix lives in test_dump_verify.c.
+ * Runs in both the store and full runners. The pure-function matrix lives in
+ * test_dump_verify.c.
  */
 #include "../src/foundation/compat.h"
 #include "../src/foundation/dump_verify.h"
@@ -99,9 +99,8 @@ TEST(dump_verify_io_shortfall_after_delete) {
     dv_cleanup(path);
 
     ASSERT_EQ(dv_write_nodes(path, 1000), 1000);
-    ASSERT_FALSE(cbm_dump_verify_is_degraded(1000, dv_persisted_nodes(path),
-                                             CBM_DUMP_VERIFY_DEFAULT_RATIO,
-                                             CBM_DUMP_VERIFY_MIN_FLOOR));
+    ASSERT_FALSE(cbm_dump_verify_is_degraded(
+        1000, dv_persisted_nodes(path), CBM_DUMP_VERIFY_DEFAULT_RATIO, CBM_DUMP_VERIFY_MIN_FLOOR));
 
     /* Simulate persisted loss: most rows vanish while the committed intent
      * (1000) is unchanged — the #334 silent-degradation signature. */

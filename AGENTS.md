@@ -7,6 +7,11 @@
   files and the compiler cache.
 - Prefer `scripts/test.sh --suites <suite>` for local validation. This uses the
   incremental test runner; choose the smallest relevant suite set.
+- Use `umask 022; scripts/test.sh --suites store_nodes,store_search` for
+  store-only iteration. Selections of `store_*`, `architecture_projection`,
+  and `dump_verify_io` use a runner that builds without LSP or grammar objects.
+  Mixed selections, `graph_mem`, per-test filters, coverage, and `--smart`
+  use the full test runner.
 - For resumable per-test iteration, use `scripts/test.sh --smart` with
   `--suites`, `--changed`, `--tests`, or `--failed`; use `--dry-run` on
   `scripts/testsched/schedule.py` to inspect its timing based plan.

@@ -7,6 +7,7 @@
  * would misread: such a suffix degrades to its hashed form.
  */
 #include "callable_sig.h"
+#include "callable_sig_internal.h"
 #include "cbm.h"
 #include "helpers.h"
 #include <ctype.h>
@@ -16,27 +17,17 @@
 #include <string.h>
 
 enum {
-    SIG_DEPTH_LIMIT = 64,                   /* type subtree recursion bound */
     SIG_DECL_DEPTH = 8,                     /* C-family declarator chain bound */
     SIG_MAX_ENTRIES = 256,                  /* entries tracked for the cap; more => capped */
     SIG_INITIAL_CAP = 256,                  /* first render buffer; grows by doubling */
     SIG_HASH_HEX = 16,                      /* FNV-1a 64 rendered as hex */
-    SIG_OPERATOR_LEN = 8,                   /* strlen("operator") */
-    SIG_CONST_LEN = 5,                      /* strlen("const") */
-    SIG_ASYNC_LEN = 5,                      /* strlen("async") */
-    SIG_ARROW_LEN = 2,                      /* strlen("=>") */
-    SIG_VOLATILE_LEN = 8,                   /* strlen("volatile") */
     SIG_ARITY_DIGITS = 16,                  /* "(%d)" scratch */
     SIG_CAPPED_TAIL = 1 + SIG_HASH_HEX + 1, /* "#" hex ")" */
-    SIG_CHAR_LEN = 1,
     SIG_SWIFT_DEFAULT_BITS = 64,
 };
 
 static const uint64_t SIG_FNV_OFFSET = 0xcbf29ce484222325ULL; /* FNV-1a 64 basis */
 static const uint64_t SIG_FNV_PRIME = 0x100000001b3ULL;
-static const char SIG_OPERATOR_CHARS[] = "+-*/%^&|~!=<>?[]";
-static const char SIG_TYPE_OPEN[] = "([<";
-static const char SIG_TYPE_CLOSE[] = ")]>";
 
 CBMCallableIdentity cbm_callable_identity(CBMLanguage lang) {
     /* Each language enables identity with its own index-format bump. */
@@ -69,10 +60,6 @@ typedef struct {
     bool skip_names;  /* nested C parameter lists: leave out parameter names */
     bool expand_swift_closure_aliases;
 } sig_ctx_t;
-
-static bool sig_ident_char(unsigned char ch) {
-    return isalnum(ch) || ch == '_' || ch == '$' || ch >= 0x80;
-}
 
 /* Grow by doubling inside the arena; the abandoned copies are bounded by the
  * final size (geometric), and the arena is the extraction's scratch anyway. */
@@ -1377,211 +1364,4 @@ const char *cbm_callable_sig_mode(CBMArena *a, TSNode func_node, const char *sou
 
 const char *cbm_callable_sig(CBMArena *a, TSNode func_node, const char *source, CBMLanguage lang) {
     return cbm_callable_sig_mode(a, func_node, source, lang, cbm_callable_identity(lang));
-}
-
-/* ── Inverse ───────────────────────────────────────────────────── */
-
-static bool sig_ends_with_operator(const char *qn, size_t end) {
-    if (end < SIG_OPERATOR_LEN ||
-        memcmp(qn + end - SIG_OPERATOR_LEN, "operator", SIG_OPERATOR_LEN) != 0) {
-        return false;
-    }
-    size_t at = end - SIG_OPERATOR_LEN;
-    return at == 0 || !sig_ident_char((unsigned char)qn[at - 1]);
-}
-
-/* Whether qn[0..end) ends in a leaf a suffix may follow: an identifier (but
- * not a make `$(VAR)` reference), the '>' closing template parameters, a C++
- * `operator...` leaf, or operator symbols — alone (Swift/Scala `+`, `==`) or
- * after a Scala `_` (`unary_!`). A path such as `app/(auth)`, an anonymous
- * `(anon)` leaf or an empty leaf is never a callable followed by a suffix. */
-static bool sig_callable_leaf_before(const char *qn, size_t end) {
-    size_t start = end;
-    while (start > 0 && qn[start - 1] != '.') {
-        start--;
-    }
-    if (start == end) {
-        return false;
-    }
-    unsigned char last = (unsigned char)qn[end - 1];
-    if (last == '>' || (sig_ident_char(last) && last != '$')) {
-        return true;
-    }
-    if (end - start >= SIG_OPERATOR_LEN && memcmp(qn + start, "operator", SIG_OPERATOR_LEN) == 0) {
-        return true;
-    }
-    size_t op = end;
-    while (op > start && strchr(SIG_OPERATOR_CHARS, qn[op - 1]) != NULL) {
-        op--;
-    }
-    return op < end && (op == start || qn[op - 1] == '_');
-}
-
-size_t cbm_qn_callable_base_len_named(const char *qn, const char *name) {
-    size_t base = cbm_qn_callable_base_len(qn);
-    if (!qn || !name) {
-        return base;
-    }
-    size_t len = strlen(qn);
-    size_t n = strlen(name);
-    if (base == len || n == 0 || base < n || memcmp(qn + base - n, name, n) != 0) {
-        return len;
-    }
-    size_t at = base - n;
-    bool anchored =
-        at == 0 || qn[at - 1] == '.' || (at >= 2 && qn[at - 1] == ':' && qn[at - 2] == ':');
-    return anchored ? base : len;
-}
-
-/* Locate only a declaration's return marker, never a nested closure arrow or
- * an arrow in generic requirements. Shared by inverse and Swift registry. */
-static bool sig_return_type_valid(const char *type) {
-    char stack[SIG_DEPTH_LIMIT];
-    unsigned depth = 0;
-    if (!type[0] || strpbrk(type, ".#;{}") || strstr(type, "::") || strstr(type, "->")) {
-        return false;
-    }
-    for (size_t i = 0; type[i]; i++) {
-        char ch = type[i];
-        if (ch == '>' && i > 0 && type[i - SIG_CHAR_LEN] == '=') {
-            continue;
-        }
-        const char *closing = strchr(SIG_TYPE_CLOSE, ch);
-        if (strchr(SIG_TYPE_OPEN, ch)) {
-            if (depth == SIG_DEPTH_LIMIT) {
-                return false;
-            }
-            stack[depth++] = ch;
-        } else if (closing) {
-            if (!depth) {
-                return false;
-            }
-            depth--;
-            if (stack[depth] != SIG_TYPE_OPEN[closing - SIG_TYPE_CLOSE]) {
-                return false;
-            }
-        }
-    }
-    return depth == 0;
-}
-
-static size_t sig_swift_qualifiers_start(const char *text, size_t end) {
-    static const char *const qualifiers[] = {"async", "static", "class"};
-    for (size_t i = 0; i < sizeof(qualifiers) / sizeof(qualifiers[0]); i++) {
-        size_t len = strlen(qualifiers[i]);
-        if (end > len && memcmp(text + end - len, qualifiers[i], len) == 0 &&
-            (text[end - len - 1] == ')' || text[end - len - 1] == ' ')) {
-            end -= len;
-            while (end && text[end - 1] == ' ') {
-                end--;
-            }
-        }
-    }
-    return end;
-}
-
-size_t cbm_callable_return_offset(const char *suffix) {
-    size_t len = strlen(suffix);
-    if (!strstr(suffix, "=>")) {
-        return len;
-    }
-    int parens = 0;
-    int brackets = 0;
-    int angles = 0;
-    for (size_t i = 0; i + SIG_CHAR_LEN < len; i++) {
-        char ch = suffix[i];
-        bool arrow = ch == '=' && suffix[i + SIG_CHAR_LEN] == '>';
-        size_t params_end = sig_swift_qualifiers_start(suffix, i);
-        bool after_params = params_end && suffix[params_end - SIG_CHAR_LEN] == ')';
-        if (arrow && after_params && parens == 0 && brackets == 0 && angles == 0) {
-            return sig_return_type_valid(suffix + i + SIG_ARROW_LEN) ? i : 0;
-        }
-        if (ch == '(') {
-            parens++;
-        } else if (ch == ')') {
-            parens--;
-        } else if (ch == '[') {
-            brackets++;
-        } else if (ch == ']') {
-            brackets--;
-        } else if (ch == '<' &&
-                   (angles > 0 || sig_ident_char((unsigned char)suffix[i + SIG_CHAR_LEN]))) {
-            angles++;
-        } else if (ch == '>' && angles > 0 && (i == 0 || suffix[i - SIG_CHAR_LEN] != '=')) {
-            angles--;
-        }
-    }
-    return len;
-}
-
-size_t cbm_qn_callable_base_len(const char *qn) {
-    if (!qn) {
-        return 0;
-    }
-    size_t len = strlen(qn);
-    /* Trailing cvref (C++): const / volatile / & / && after the ')'. */
-    size_t t = sig_swift_qualifiers_start(qn, cbm_callable_return_offset(qn));
-    for (;;) {
-        if (t > 0 && qn[t - 1] == '&') {
-            t--;
-        } else if (t >= SIG_CONST_LEN &&
-                   memcmp(qn + t - SIG_CONST_LEN, "const", SIG_CONST_LEN) == 0) {
-            t -= SIG_CONST_LEN;
-        } else if (t >= SIG_VOLATILE_LEN &&
-                   memcmp(qn + t - SIG_VOLATILE_LEN, "volatile", SIG_VOLATILE_LEN) == 0) {
-            t -= SIG_VOLATILE_LEN;
-        } else {
-            break;
-        }
-    }
-    if (t == 0 || qn[t - 1] != ')') {
-        return len;
-    }
-    /* The balanced "(...)" that ends at t. */
-    int depth = 0;
-    size_t p = t;
-    bool found = false;
-    while (p > 0) {
-        p--;
-        if (qn[p] == ')') {
-            depth++;
-        } else if (qn[p] == '(') {
-            depth--;
-            if (depth == 0) {
-                found = true;
-                break;
-            }
-        }
-    }
-    if (!found || !sig_callable_leaf_before(qn, p)) {
-        return len;
-    }
-    /* A bare C++ call-operator leaf `...operator()` is a name, not a suffix. */
-    if (t - p == 2 && sig_ends_with_operator(qn, p)) {
-        return len;
-    }
-    /* Optional "<tparams>" right before the "(". */
-    if (qn[p - 1] == '>') {
-        int adepth = 0;
-        size_t q = p;
-        while (q > 0) {
-            q--;
-            if (qn[q] == '>' && (q == 0 || qn[q - SIG_CHAR_LEN] != '=')) {
-                adepth++;
-            } else if (qn[q] == '<') {
-                adepth--;
-                if (adepth == 0) {
-                    break;
-                }
-            } else if (qn[q] == '.') {
-                q = 0;
-                adepth = 1;
-                break;
-            }
-        }
-        if (adepth == 0 && q > 0 && qn[q - 1] != '.' && !sig_ends_with_operator(qn, q)) {
-            return q;
-        }
-    }
-    return p;
 }

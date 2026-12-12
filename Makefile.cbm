@@ -384,6 +384,8 @@ EXTRACTION_SRCS = \
     $(CBM_DIR)/cbm.c \
     $(CBM_DIR)/extract_defs.c \
     $(CBM_DIR)/callable_sig.c \
+    $(CBM_DIR)/callable_sig_inverse.c \
+    $(CBM_DIR)/graph_labels.c \
     $(CBM_DIR)/extract_calls.c \
     $(CBM_DIR)/extract_imports.c \
     $(CBM_DIR)/extract_usages.c \
@@ -809,6 +811,9 @@ TEST_STORE_SRCS = \
     tests/test_store_checkpoint.c \
     tests/test_dump_verify_io.c
 
+# The graph_mem suite exercises operation dispatch and needs the full runner.
+TEST_STORE_ONLY_SRCS = $(filter-out tests/test_graph_mem.c,$(TEST_STORE_SRCS))
+
 TEST_CYPHER_SRCS = \
     tests/test_cypher.c
 
@@ -1060,6 +1065,12 @@ TEST_CORE_OBJS = $(patsubst %.c,$(BUILD_DIR)/t/%.o,$(CORE_C_SRCS))
 TEST_SUITE_OBJS = $(patsubst %.c,$(BUILD_DIR)/t/%.o,$(ALL_TEST_SRCS))
 TEST_RUNNER_OBJS = $(TEST_SUITE_OBJS) $(TEST_CORE_OBJS)
 TEST_FOUNDATION_OBJS = $(patsubst %.c,$(BUILD_DIR)/t/%.o,$(TEST_FOUNDATION_SRCS) $(TEST_FOUNDATION_CORE_SRCS) internal/cbm/vendored/ts_runtime/src/alloc.c)
+# Reuse the full runner's test objects and link only the store's dependencies.
+TEST_STORE_OBJS = $(patsubst %.c,$(BUILD_DIR)/t/%.o,tests/store_main.c \
+                  $(TEST_STORE_ONLY_SRCS) $(STORE_SRCS) $(YYJSON_SRC) \
+                  src/operations/architecture_jobs.c $(CBM_DIR)/callable_sig_inverse.c \
+                  $(CBM_DIR)/graph_labels.c \
+                  $(filter-out src/foundation/slab_alloc.c,$(TEST_FOUNDATION_CORE_SRCS)))
 TEST_REPRO_OBJS = $(patsubst %.c,$(BUILD_DIR)/t/%.o,$(TEST_REPRO_SRCS)) $(TEST_CORE_OBJS)
 FUZZ_OBJ = $(patsubst %.c,$(BUILD_DIR)/t/%.o,$(FUZZ_SRC))
 
@@ -1075,7 +1086,7 @@ test-build-config-check:
 $(BUILD_DIR)/.test-build-config: test-build-config-check | $(BUILD_DIR)
 	@printf '%s\n' '$(TEST_BUILD_CONFIG_SIG)' > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; \
-	else mv -f $@.tmp $@; rm -f $(BUILD_DIR)/test-runner $(BUILD_DIR)/test-runner-image-probe $(BUILD_DIR)/test-repro-runner $(BUILD_DIR)/test-foundation $(BUILD_DIR)/cbm-fuzz; fi
+	else mv -f $@.tmp $@; rm -f $(BUILD_DIR)/test-runner $(BUILD_DIR)/test-runner-image-probe $(BUILD_DIR)/test-repro-runner $(BUILD_DIR)/test-foundation $(BUILD_DIR)/test-store-runner $(BUILD_DIR)/cbm-fuzz; fi
 
 TSAN_BUILD_CONFIG_SIG := CC=$(CC)|CXX=$(CXX)|TSAN_SANITIZE=$(TSAN_SANITIZE)|CXX_STDLIB_FLAGS=$(CXX_STDLIB_FLAGS)
 tsan-build-config-check:
@@ -1277,6 +1288,9 @@ $(BUILD_DIR)/test-runner: $(TEST_RUNNER_OBJS) $(OBJS_VENDORED_TEST) $(PROJECT_HD
 		$(TEST_RUNNER_OBJS) \
 		$(OBJS_VENDORED_TEST) \
 		$(LDFLAGS_TEST)
+
+$(BUILD_DIR)/test-store-runner: $(TEST_STORE_OBJS) $(SQLITE3_OBJ_TEST) $(MIMALLOC_OBJ_TEST) $(TRE_OBJ_TEST)
+	$(CC) $(CFLAGS_TEST) -o $@ $^ $(LDFLAGS_TEST)
 
 test: $(BUILD_DIR)/test-runner
 	cd "$(CURDIR)" && $(BUILD_DIR)/test-runner
@@ -1518,9 +1532,7 @@ lint-tidy:
 	@echo "=== clang-tidy ==="
 	@$(CLANG_TIDY) --quiet $(LINT_SRCS) -- $(CFLAGS_COMMON) $(CLANG_TIDY_FLAGS) $(SYSROOT_FLAG)
 
-# clang-tidy, scoped to this commit's staged changes only (scripts/lint-tidy-diff.sh).
-# The pre-commit hook runs this instead of the full lint-tidy sweep above, so a
-# clean commit is not blocked by pre-existing findings elsewhere in the tree.
+# clang-tidy on staged C sources, with findings gated by their primary location.
 lint-tidy-diff:
 	@scripts/lint-tidy-diff.sh "$(CLANG_TIDY)" $(LINT_SRCS) -- $(CFLAGS_COMMON) $(CLANG_TIDY_FLAGS) $(SYSROOT_FLAG)
 
@@ -1812,6 +1824,7 @@ security: cbm
 # Placed after .SECONDEXPANSION and every *_SRCS definition so $$(@D),
 # all object paths, and depfiles expand accurately.
 ALL_FIRST_PARTY_OBJS = $(sort $(TEST_RUNNER_OBJS) $(TEST_FOUNDATION_OBJS) \
+                       $(TEST_STORE_OBJS) \
                        $(TEST_REPRO_OBJS) $(FUZZ_OBJ) \
                        $(IMAGE_PROBE_TEST_OBJS) $(IMAGE_PROBE_TSAN_OBJS) \
                        $(TSAN_RUNNER_OBJS) $(PROD_BIN_OBJS) $(PROD_UI_BIN_OBJS))
