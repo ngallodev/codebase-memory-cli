@@ -35958,7 +35958,7 @@ TEST(pipeline_lsp_surface_persisted_and_body_edit_invariant) {
 
 TEST(pipeline_lsp_surface_decode_preserves_array_order_and_nulls) {
     const char *json =
-        "{\"v\":5,\"lang\":0,\"py\":null,\"lsp\":["
+        "{\"v\":8,\"lang\":0,\"py\":null,\"lsp\":["
         "{\"qn\":\"first\",\"sn\":\"one\",\"lb\":\"Function\",\"rt\":null,\"spt\":[\"A\",null,"
         "\"C\"]},"
         "{\"qn\":\"second\",\"sn\":\"two\",\"lb\":\"Method\",\"rt\":\"Receiver\",\"spt\":[\"D\"]},"
