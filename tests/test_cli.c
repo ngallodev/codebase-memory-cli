@@ -2641,11 +2641,15 @@ TEST(cli_install_skip_binary_preserves_target_and_path_while_updating_config) {
         }
         int rc = cli_test_cmd_install(case_argc[i], cases[i]);
         char *config = read_test_file_alloc(config_path);
-        const char *config_binary = i == 2U ? missing_source : binary_path;
-        bool config_ok =
-            config && strstr(config, "[mcp_servers.codebase-memory-mcp]") &&
-            strstr(config, config_binary) &&
-            (i == 1U ? !strstr(config, "hook-augment") : strstr(config, "hook-augment") != NULL);
+        char profile_path[768];
+        snprintf(profile_path, sizeof(profile_path), "%s/agents/codebase-memory.toml", codex_dir);
+        char *profile = read_test_file_alloc(profile_path);
+        const char *config_binary = missing_source;
+        bool config_ok = profile && strstr(profile, "[mcp_servers.codebase-memory-mcp]") &&
+                         strstr(profile, config_binary) &&
+                         (!config || (!strstr(config, "[mcp_servers.codebase-memory-mcp]") &&
+                                      !strstr(config, "hook-augment")));
+        free(profile);
         free(config);
         char *binary = i == 2U ? NULL : read_test_file_alloc(binary_path);
         cbm_path_info_t absent_status;
@@ -5823,6 +5827,25 @@ TEST(cli_skill_files_content) {
     ASSERT(strstr(sk[0].content, "Verify") != NULL);
     ASSERT(strstr(sk[0].content, "Auditor") != NULL);
     ASSERT(strstr(sk[0].content, "search_graph") == NULL);
+    ASSERT(strstr(sk[0].content, "codebase-memory-cli query 'MATCH (f:Function)") != NULL);
+    ASSERT(strstr(sk[0].content, "NOT EXISTS { (f)<-[:CALL_REFERENCE]-() }") != NULL);
+    ASSERT(strstr(sk[0].content, "--semantic-query '[\"handle\",\"scan\"]'") != NULL);
+    const char *commands[] = {
+        "index",    "status",        "search",  "trace",          "snippet",
+        "coverage", "projects",      "schema",  "query",          "architecture",
+        "changes",  "source-search", "outline", "delete-project", "manage-adr",
+        "compare",  "ingest-traces",
+    };
+    const char *inventory = strstr(sk[0].content, "## Core commands\n\n");
+    ASSERT_NOT_NULL(inventory);
+    const char *inventory_end = strstr(inventory + strlen("## Core commands\n\n"), "\n\n");
+    ASSERT_NOT_NULL(inventory_end);
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++) {
+        char command[32];
+        snprintf(command, sizeof(command), "`%s`", commands[i]);
+        const char *listed = strstr(inventory, command);
+        ASSERT_TRUE(listed && listed < inventory_end);
+    }
 
     PASS();
 }

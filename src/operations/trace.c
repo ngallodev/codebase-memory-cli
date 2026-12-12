@@ -364,11 +364,9 @@ static yyjson_doc *resolve_edge_types(const char *args, const char *mode, const 
      * Kustomization's path, a HelmRelease's chart). */
     static const char *mode_topology[] = {"INFRA_MAPS", "USAGE",   "DEPENDS_ON", "HANDLES",
                                           "DEFINES",    "DEPLOYS", "CONNECTS_TO"};
-    /* deploy (#2597): what a CI job, script or Make rule starts (SPAWNS:
-     * scripts, make targets, programs), calls (CALLS: shell functions) and
-     * puts on a cluster (DEPLOYS) — outbound from the job, inbound from a
-     * chart. */
-    static const char *mode_deploy[] = {"DEPLOYS", "SPAWNS", "CALLS"};
+    /* Deploy chains follow the scripts and rules that run (SPAWNS, CALLS),
+     * their prerequisites (DEPENDS_ON) and what they deploy (DEPLOYS). */
+    static const char *mode_deploy[] = {"DEPLOYS", "SPAWNS", "CALLS", "DEPENDS_ON"};
     /* run (#2597): what a Service or workload runs — traffic to the workload
      * (INFRA_MAPS), the Image its container runs (USAGE), the Dockerfile that
      * builds it and what that builds on (DEPENDS_ON), the program the

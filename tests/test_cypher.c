@@ -2092,7 +2092,7 @@ TEST(cypher_skill_dead_code_recipe_excludes_referenced_callbacks) {
     cbm_cypher_result_t r = {0};
     int rc = cbm_cypher_execute(s,
                                 "MATCH (f:Function) WHERE NOT EXISTS { (f)<-[:CALLS]-() } AND NOT "
-                                "EXISTS { (f)<-[:CALL_REFERENCE]-() } RETURN f.name",
+                                "EXISTS { (f)<-[:CALL_REFERENCE]-() } RETURN f.name, f.file_path",
                                 "test", 0, &r);
     ASSERT_EQ(rc, 0);
     ASSERT_EQ(r.row_count, 2);

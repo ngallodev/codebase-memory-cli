@@ -2108,6 +2108,60 @@ static void port_cache_end(port_cache_fixture_t *fx) {
     memset(fx, 0, sizeof(*fx));
 }
 
+TEST(integ_snippet_pages_markdown_section_body) {
+    port_cache_fixture_t cache;
+    ASSERT_TRUE(port_cache_begin(&cache));
+    char repo[512];
+    snprintf(repo, sizeof(repo), "%s/cbm-section-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    cbm_normalize_path_sep(repo);
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "PRD.md"), "# Qualification evidence\n"
+                                                     "\n"
+                                                     "The witness stored health.\n"
+                                                     "## Run details\n"
+                                                     "A second line of evidence.\n"
+                                                     "# Planned replacement\n"
+                                                     "Replacement prose.\n"),
+              0);
+    cbm_test_operation_host_t *host = cbm_test_operation_host_new(NULL);
+    ASSERT_NOT_NULL(host);
+    char args[1024];
+    snprintf(args, sizeof(args),
+             "{\"repo_path\":\"%s\",\"name\":\"snippet-section\",\"mode\":\"full\"}", repo);
+    bool index_error = false;
+    char *indexed = cbm_test_operation_execute_ex(host, "index_repository", args, &index_error);
+    ASSERT_NOT_NULL(indexed);
+    ASSERT_FALSE(index_error);
+    free(indexed);
+
+    const char *request = "{\"project\":\"snippet-section\","
+                          "\"qualified_name\":\"snippet-section.PRD.Qualification-evidence\","
+                          "\"format\":\"json\",\"max_lines\":3";
+    snprintf(args, sizeof(args), "%s}", request);
+    char *first = cbm_test_operation_execute(host, "get_code_snippet", args);
+    snprintf(args, sizeof(args), "%s,\"start_line\":4}", request);
+    char *second = cbm_test_operation_execute(host, "get_code_snippet", args);
+    cbm_test_operation_host_free(host);
+    th_rmtree(repo);
+    port_cache_end(&cache);
+
+    ASSERT_NOT_NULL(first);
+    ASSERT_NOT_NULL(strstr(first, "\"original_end_line\":5"));
+    ASSERT_NOT_NULL(strstr(first, "\"next_start_line\":4"));
+    ASSERT_NOT_NULL(strstr(first, "The witness stored health."));
+    ASSERT_NULL(strstr(first, "Run details"));
+    free(first);
+    ASSERT_NOT_NULL(second);
+    ASSERT_NOT_NULL(strstr(second, "\"start_line\":4"));
+    ASSERT_NOT_NULL(strstr(second, "\"end_line\":5"));
+    ASSERT_NOT_NULL(strstr(second, "## Run details"));
+    ASSERT_NOT_NULL(strstr(second, "A second line of evidence."));
+    ASSERT_NULL(strstr(second, "Planned replacement"));
+    ASSERT_NULL(strstr(second, "next_start_line"));
+    free(second);
+    PASS();
+}
+
 /* Create (or open) <cache>/<project>.db and register the project. */
 static bool port_create_project(const char *cache, const char *project, const char *root_path) {
     char path[CBM_SZ_1K];
@@ -3541,6 +3595,7 @@ SUITE(integration) {
     RUN_TEST(integ_mcp_search_code_match_limit_and_budget);
     RUN_TEST(integ_mcp_trace_path_output_budget);
     RUN_TEST(integ_mcp_snippet_line_and_output_budget);
+    RUN_TEST(integ_snippet_pages_markdown_section_body);
     RUN_TEST(integ_js_path_module_default_client);
     RUN_TEST(integ_mcp_index_status);
     RUN_TEST(integ_mcp_adr_outline_fence_status);
