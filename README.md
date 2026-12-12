@@ -111,6 +111,27 @@ codebase-memory-cli coverage --help
 
 When the working directory does not identify the intended index unambiguously, pass `--project NAME`.
 
+Repeat `--paths` or `--scopes` once per file or prefix, or pass a quoted JSON
+array. Bare comma-separated lists are rejected. Use a JSON array to pass a
+flag value containing a literal comma.
+
+```sh
+codebase-memory-cli coverage --paths src/main.c --paths src/cli/cli.c
+codebase-memory-cli coverage --scopes '["src/cli","src/operations"]'
+```
+
+Each missing file has `status` set to `missing_path`. Coverage can return a
+successful exit status for a report containing missing files, so automation
+should check each path's status.
+
+`trace --limit` caps the combined page size. With `--direction both`, callees
+come first. Pass the response's `next_cursor` as `--cursor` with the original
+flags to read the next page. If the result is truncated and has no cursor,
+check `truncation_reason`, the effective `limit`, and the caller and callee
+totals. An older index may require a larger limit or a reindex. Increase
+`--max-output-tokens` if the output budget cannot fit a row. A traversal
+ceiling reports its total as a lower bound (`gte`).
+
 ### Compatibility interface
 
 The generic operation form remains available for scripts that need the complete
