@@ -1,5 +1,5 @@
 /*
- * legacy_agent_profiles.c — Exact historical agent-profile renderer for ownership-aware cleanup.
+ * legacy_agent_profiles.c — Codex CLI profiles and exact historical renderings for cleanup.
  *
  * Tier behavior and abstract read-only tool sets live here once. Dialect
  * renderers translate them to documented client syntax without granting any
@@ -452,20 +452,23 @@ static char *render_kiro_profile(cbm_graph_tier_t tier, cbm_graph_access_t acces
     return result;
 }
 
-/* Codex deserializes role files standalone: a server table without command/url
- * is rejected as "invalid transport" and the whole role is dropped, so direct
- * profiles must declare the transport. rc1_transportless reproduces the
- * v0.9.1-rc.1 rendering so installs can migrate those files. */
+static bool append_codex_role(profile_buffer_t *buffer, cbm_graph_tier_t tier,
+                              cbm_graph_access_t access, const char *prompt) {
+    return profile_buffer_append(buffer, "name = \"") &&
+           profile_buffer_append(buffer, cbm_graph_tier_slug(tier)) &&
+           profile_buffer_append(buffer, "\"\ndescription = \"") &&
+           profile_buffer_append(buffer, profile_description(tier, access)) &&
+           profile_buffer_append(buffer,
+                                 "\"\nsandbox_mode = \"read-only\"\ndeveloper_instructions = "
+                                 "\"\"\"\n") &&
+           profile_buffer_append(buffer, prompt) && profile_buffer_append(buffer, "\"\"\"\n");
+}
+
+/* Reproduce the legacy server table, including the transportless v0.9.1-rc.1 form. */
 static bool append_codex_profile(profile_buffer_t *buffer, cbm_graph_tier_t tier,
                                  cbm_graph_access_t access, const char *binary_path,
                                  const char *prompt, bool rc1_transportless) {
-    if (!profile_buffer_append(buffer, "name = \"") ||
-        !profile_buffer_append(buffer, cbm_graph_tier_slug(tier)) ||
-        !profile_buffer_append(buffer, "\"\ndescription = \"") ||
-        !profile_buffer_append(buffer, profile_description(tier, access)) ||
-        !profile_buffer_append(buffer, "\"\nsandbox_mode = \"read-only\"\ndeveloper_instructions = "
-                                       "\"\"\"\n") ||
-        !profile_buffer_append(buffer, prompt) || !profile_buffer_append(buffer, "\"\"\"\n")) {
+    if (!append_codex_role(buffer, tier, access, prompt)) {
         return false;
     }
     if (access != CBM_GRAPH_ACCESS_DIRECT) {
@@ -744,4 +747,16 @@ char *cbm_render_graph_profile_opencode_v0108(cbm_graph_tier_t tier, cbm_graph_a
 
 char *cbm_render_graph_profile_codex_rc1(cbm_graph_tier_t tier) {
     return render_released_profile(CBM_GRAPH_DIALECT_CODEX, tier, CBM_GRAPH_ACCESS_DIRECT);
+}
+
+char *cbm_render_codex_cli_profile(cbm_graph_tier_t tier) {
+    char *prompt = cbm_render_graph_prompt(tier, CBM_GRAPH_ACCESS_DIRECT);
+    if (!prompt) {
+        return NULL;
+    }
+    profile_buffer_t buffer;
+    profile_buffer_init(&buffer);
+    append_codex_role(&buffer, tier, CBM_GRAPH_ACCESS_DIRECT, prompt);
+    free(prompt);
+    return profile_buffer_finish(&buffer);
 }

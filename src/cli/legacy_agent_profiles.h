@@ -1,14 +1,10 @@
 /*
- * legacy_agent_profiles.h — Historical tiered profile renderers retained only for safe cleanup.
+ * legacy_agent_profiles.h — Codex CLI profiles and historical tiered profile renderers.
  */
 #ifndef CBM_CLI_LEGACY_AGENT_PROFILES_H
 #define CBM_CLI_LEGACY_AGENT_PROFILES_H
 
 #include <stdbool.h>
-
-/* These renderers are not an install/product surface. They reproduce bytes from
- * historical releases so update/uninstall can remove only exact Codebase
- * Memory-owned documents and preserve modified or foreign files. */
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,7 +51,11 @@ const char *cbm_graph_tier_slug(cbm_graph_tier_t tier);
 const char *cbm_graph_tier_display_name(cbm_graph_tier_t tier);
 bool cbm_graph_dialect_direct_capable(cbm_graph_profile_dialect_t dialect);
 
-/* Returns malloc-owned profile content, or NULL for invalid/unsafe combinations.
+/* Current Codex profile with shell CLI instructions. Returns malloc-owned content. */
+char *cbm_render_codex_cli_profile(cbm_graph_tier_t tier);
+
+/* Reproduces historical profile bytes for ownership checks.
+ * Returns malloc-owned content, or NULL for invalid/unsafe combinations.
  * binary_path is required for direct Kiro and Codex profiles and ignored otherwise. */
 char *cbm_render_graph_profile(cbm_graph_profile_dialect_t dialect, cbm_graph_tier_t tier,
                                cbm_graph_access_t access, const char *binary_path);
