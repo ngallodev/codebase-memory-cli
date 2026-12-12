@@ -2170,7 +2170,12 @@ static int private_directory_tree_open(const char *directory_path) {
                                   (long)final_status.st_uid, (long)geteuid());
         ok = false;
     }
-    if (ok && fchmod(current_fd, 0700) != 0) {
+    /* Tighten only when the mode is wrong. A directory that is already 0700
+     * needs no write, and an unconditional fchmod fails with EROFS on a
+     * read-only bind mount (sandboxed agent workers), refusing a cache the
+     * process may read but not write. The mode is re-checked below either
+     * way, so skipping the no-op never accepts a looser directory. */
+    if (ok && (final_status.st_mode & 07777) != 0700 && fchmod(current_fd, 0700) != 0) {
         ipc_validation_detail_set("%s: chmod 0700 failed (errno %d)", directory_path, errno);
         ok = false;
     }

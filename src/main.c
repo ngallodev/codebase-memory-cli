@@ -3308,7 +3308,7 @@ int main(int argc, char **argv) {
         configure_stateless) {
         const char *settings_cache = cbm_resolve_cache_dir();
         if (settings_cache && !cbm_runtime_settings_init(settings_cache)) {
-            (void)fprintf(stderr, "codebase-memory-mcp: could not load saved runtime settings\n");
+            (void)fprintf(stderr, "codebase-memory-cli: could not load saved runtime settings\n");
             return EXIT_FAILURE;
         }
     }
