@@ -18,6 +18,7 @@ typedef enum {
     CBM_VERSION_COHORT_BUSY = 2,
     CBM_VERSION_COHORT_UNSAFE = 3,
     CBM_VERSION_COHORT_IO = 4,
+    CBM_VERSION_COHORT_UNVERIFIED = 5,
 } cbm_version_cohort_status_t;
 
 typedef enum {
@@ -72,6 +73,17 @@ cbm_version_cohort_status_t cbm_version_cohort_acquire(cbm_version_cohort_manage
                                                        uint64_t deadline_ms,
                                                        cbm_version_cohort_lease_t **lease_out,
                                                        cbm_daemon_conflict_t *conflict_out);
+
+/* Join an existing lifetime file without creating or publishing anything.
+ * OK and UNVERIFIED retain lifetime SH. UNVERIFIED means the record was
+ * empty and a read-only EX probe found no holder. The caller must warn before
+ * using this lease and use it only for reads when writable admission is
+ * unavailable. An absent lock file or an invalid record cannot be joined.
+ * Deadline and cleanup ownership follow cbm_version_cohort_acquire(). */
+cbm_version_cohort_status_t cbm_version_cohort_acquire_read_only(
+    cbm_version_cohort_manager_t *manager, const cbm_daemon_build_identity_t *identity,
+    uint64_t deadline_ms, cbm_version_cohort_lease_t **lease_out,
+    cbm_daemon_conflict_t *conflict_out);
 
 /* Binary activation takes the lifetime file EX. It therefore refuses while
  * any CLI/bootstrap/daemon participant is active and blocks new admissions

@@ -33,6 +33,12 @@ cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire(
     cbm_private_lock_directory_t *directory, const char *base_name,
     cbm_private_file_lock_mode_t mode, cbm_private_file_lock_t **lock_out);
 
+/* Existing file only. Both SH and EX are available, but neither permits
+ * payload writes or a timestamp refresh. The release contract is identical. */
+cbm_private_file_lock_status_t cbm_private_file_lock_try_acquire_read_only(
+    cbm_private_lock_directory_t *directory, const char *base_name,
+    cbm_private_file_lock_mode_t mode, cbm_private_file_lock_t **lock_out);
+
 /* OK terminally closes the native handle and clears *lock_io. IO retains a
  * non-NULL object only while native ownership is safely retryable. POSIX
  * close(2) consumes descriptor ownership once invoked even if it reports an

@@ -198,6 +198,141 @@ TEST(version_cohort_shares_exact_build_rejects_conflict_and_turns_over) {
     PASS();
 }
 
+static const char READ_ONLY_TEST_LIFETIME[] = "cbm-version-cohort-lifetime-v1.lock";
+
+TEST(version_cohort_read_only_joins_exact_build_and_refuses_live_conflicts) {
+#ifndef _WIN32
+    if (geteuid() == 0) {
+        SKIP_PLATFORM("POSIX root bypasses chmod write restrictions");
+    }
+#endif
+    version_cohort_fixture_t fixture;
+    ASSERT_TRUE(version_cohort_fixture_start(&fixture, "read-only"));
+    cbm_version_cohort_manager_t *manager = cbm_version_cohort_manager_new(fixture.endpoint);
+    ASSERT_NOT_NULL(manager);
+    cbm_private_lock_directory_t *directory = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_private_lock_directory_new(fixture.endpoint, &directory),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    cbm_daemon_build_identity_t identity = version_cohort_identity("2.4.0", VERSION_COHORT_BUILD_A);
+    cbm_daemon_build_identity_t different = identity;
+    different.build_fingerprint = VERSION_COHORT_BUILD_B;
+    cbm_daemon_conflict_t conflict;
+    cbm_version_cohort_lease_t *holder = NULL;
+    cbm_version_cohort_lease_t *reader = NULL;
+    cbm_version_cohort_lease_t *other = NULL;
+    ASSERT_EQ(cbm_version_cohort_acquire(manager, &identity, cbm_now_ms(), &holder, &conflict),
+              CBM_VERSION_COHORT_OK);
+
+    cbm_private_file_lock_t *snapshot = NULL;
+    ASSERT_EQ(cbm_private_file_lock_try_acquire_read_only(directory, READ_ONLY_TEST_LIFETIME,
+                                                          CBM_PRIVATE_FILE_LOCK_SH, &snapshot),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    unsigned char before[4096];
+    unsigned char after[4096];
+    size_t before_length = 0;
+    size_t after_length = 0;
+    ASSERT_EQ(cbm_private_file_lock_payload_read(snapshot, before, sizeof(before), &before_length),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_TRUE(before_length > 0);
+    ASSERT_EQ(cbm_private_file_lock_release(&snapshot), CBM_PRIVATE_FILE_LOCK_OK);
+
+#ifndef _WIN32
+    const char *runtime = cbm_daemon_ipc_endpoint_runtime_dir(fixture.endpoint);
+    ASSERT_EQ(chmod(runtime, 0500), 0);
+    ASSERT_EQ(cbm_version_cohort_acquire(manager, &identity, cbm_now_ms(), &other, &conflict),
+              CBM_VERSION_COHORT_UNSAFE);
+    ASSERT_NULL(other);
+#endif
+    ASSERT_EQ(
+        cbm_version_cohort_acquire_read_only(manager, &identity, cbm_now_ms(), &reader, &conflict),
+        CBM_VERSION_COHORT_OK);
+    ASSERT_NOT_NULL(reader);
+    ASSERT_EQ(
+        cbm_version_cohort_acquire_read_only(manager, &different, cbm_now_ms(), &other, &conflict),
+        CBM_VERSION_COHORT_CONFLICT);
+    ASSERT_EQ(conflict.status, CBM_DAEMON_HELLO_BUILD_CONFLICT);
+    ASSERT_NULL(other);
+    different = identity;
+    different.cache_fingerprint = VERSION_COHORT_CACHE_B;
+    ASSERT_EQ(
+        cbm_version_cohort_acquire_read_only(manager, &different, cbm_now_ms(), &other, &conflict),
+        CBM_VERSION_COHORT_CONFLICT);
+    ASSERT_EQ(conflict.status, CBM_DAEMON_HELLO_CACHE_CONFLICT);
+    ASSERT_NULL(other);
+    ASSERT_EQ(cbm_private_file_lock_try_acquire_read_only(directory, READ_ONLY_TEST_LIFETIME,
+                                                          CBM_PRIVATE_FILE_LOCK_SH, &snapshot),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(cbm_private_file_lock_payload_read(snapshot, after, sizeof(after), &after_length),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(before_length, after_length);
+    ASSERT_TRUE(memcmp(before, after, before_length) == 0);
+    ASSERT_EQ(cbm_private_file_lock_release(&snapshot), CBM_PRIVATE_FILE_LOCK_OK);
+#ifndef _WIN32
+    ASSERT_EQ(chmod(runtime, 0700), 0);
+#endif
+    version_cohort_release(&holder);
+    ASSERT_EQ(cbm_version_cohort_reserve_exclusive(manager, cbm_now_ms(), &other),
+              CBM_VERSION_COHORT_BUSY);
+    ASSERT_NULL(other);
+    version_cohort_release(&reader);
+    ASSERT_EQ(cbm_version_cohort_reserve_exclusive(manager, cbm_now_ms(), &other),
+              CBM_VERSION_COHORT_OK);
+    version_cohort_release(&other);
+    cbm_private_lock_directory_close(directory);
+    version_cohort_manager_close(&manager);
+    version_cohort_fixture_finish(&fixture);
+    PASS();
+}
+
+TEST(version_cohort_empty_read_only_record_requires_an_exclusive_probe) {
+    version_cohort_fixture_t fixture;
+    ASSERT_TRUE(version_cohort_fixture_start(&fixture, "read-only-empty"));
+    cbm_version_cohort_manager_t *manager = cbm_version_cohort_manager_new(fixture.endpoint);
+    ASSERT_NOT_NULL(manager);
+    cbm_private_lock_directory_t *directory = NULL;
+    ASSERT_EQ(cbm_daemon_ipc_private_lock_directory_new(fixture.endpoint, &directory),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    cbm_daemon_build_identity_t identity = version_cohort_identity("2.4.0", VERSION_COHORT_BUILD_A);
+    cbm_daemon_conflict_t conflict;
+    cbm_version_cohort_lease_t *reader = NULL;
+    cbm_private_file_lock_t *holder = NULL;
+    ASSERT_EQ(
+        cbm_version_cohort_acquire_read_only(manager, &identity, cbm_now_ms(), &reader, &conflict),
+        CBM_VERSION_COHORT_IO);
+    ASSERT_NULL(reader);
+    ASSERT_EQ(cbm_private_file_lock_try_acquire(directory, READ_ONLY_TEST_LIFETIME,
+                                                CBM_PRIVATE_FILE_LOCK_SH, &holder),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(
+        cbm_version_cohort_acquire_read_only(manager, &identity, cbm_now_ms(), &reader, &conflict),
+        CBM_VERSION_COHORT_UNSAFE);
+    ASSERT_NULL(reader);
+    ASSERT_EQ(cbm_private_file_lock_release(&holder), CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(
+        cbm_version_cohort_acquire_read_only(manager, &identity, cbm_now_ms(), &reader, &conflict),
+        CBM_VERSION_COHORT_UNVERIFIED);
+    ASSERT_NOT_NULL(reader);
+    ASSERT_EQ(cbm_private_file_lock_try_acquire_read_only(directory, READ_ONLY_TEST_LIFETIME,
+                                                          CBM_PRIVATE_FILE_LOCK_EX, &holder),
+              CBM_PRIVATE_FILE_LOCK_BUSY);
+    ASSERT_NULL(holder);
+    version_cohort_release(&reader);
+    ASSERT_EQ(cbm_private_file_lock_try_acquire(directory, READ_ONLY_TEST_LIFETIME,
+                                                CBM_PRIVATE_FILE_LOCK_EX, &holder),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(cbm_private_file_lock_payload_write(holder, "bad record", sizeof("bad record")),
+              CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(cbm_private_file_lock_release(&holder), CBM_PRIVATE_FILE_LOCK_OK);
+    ASSERT_EQ(
+        cbm_version_cohort_acquire_read_only(manager, &identity, cbm_now_ms(), &reader, &conflict),
+        CBM_VERSION_COHORT_UNSAFE);
+    ASSERT_NULL(reader);
+    cbm_private_lock_directory_close(directory);
+    version_cohort_manager_close(&manager);
+    version_cohort_fixture_finish(&fixture);
+    PASS();
+}
+
 TEST(version_cohort_rejects_same_hash_with_different_abi) {
     version_cohort_fixture_t fixture;
     ASSERT_TRUE(version_cohort_fixture_start(&fixture, "abi"));
@@ -1245,6 +1380,8 @@ TEST(version_cohort_crash_releases_process_lifetime_lease) {
 SUITE(version_cohort) {
     RUN_TEST(version_cohort_foreign_cache_does_not_publish_maintenance_while_waiting);
     RUN_TEST(version_cohort_shares_exact_build_rejects_conflict_and_turns_over);
+    RUN_TEST(version_cohort_read_only_joins_exact_build_and_refuses_live_conflicts);
+    RUN_TEST(version_cohort_empty_read_only_record_requires_an_exclusive_probe);
     RUN_TEST(version_cohort_rejects_same_hash_with_different_abi);
     RUN_TEST(version_cohort_rejects_missing_cache_fingerprint);
     RUN_TEST(version_cohort_rejects_exact_build_with_different_cache_root);

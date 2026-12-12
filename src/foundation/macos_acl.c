@@ -78,6 +78,10 @@ bool cbm_macos_extended_acl_fd_clear(int fd) {
     if (fd < 0) {
         return false;
     }
+    /* An empty ACL needs no metadata write, even on a read-only mount. */
+    if (cbm_macos_extended_acl_fd_is_empty(fd)) {
+        return true;
+    }
     acl_t empty = acl_init(0);
     if (!empty) {
         return false;
