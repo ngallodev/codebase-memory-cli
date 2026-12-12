@@ -46,18 +46,14 @@ if [[ "$manifest_count" != "$expected" ]]; then
 fi
 
 # --- 3. Every published surface must claim exactly that number. ---
-# The #2729 messaging refresh dropped the count from docs/index.html,
-# docs/llms.txt, pkg/npm/README.md, scripts/package-release.sh and server.json;
-# section 4 below still fails if any of them states a count again unregistered.
+# These surfaces currently publish the count. Section 4 checks for claims
+# on additional surfaces.
 SURFACES=(
     README.md
-
     docs/index.html
     docs/llms.txt
     pkg/chocolatey/codebase-memory-cli.nuspec
     scripts/package-release.sh
-
-
 )
 
 # Files that legitimately say "<N> languages" about something OTHER than the
@@ -110,6 +106,27 @@ for path in "${SURFACES[@]}"; do
         fi
     done <<<"$hits"
 done
+
+# --- 4. No UNREGISTERED file may make the claim. ---
+# Without this, adding an eighth surface reintroduces exactly the drift this
+# contract exists to prevent, and every check above would still pass.
+while IFS= read -r path; do
+    [[ -z "$path" ]] && continue
+    for known in "${SURFACES[@]}"; do
+        [[ "$path" == "$known" ]] && continue 2
+    done
+    for skip in "${EXEMPT[@]}"; do
+        [[ "$path" == "$skip"* ]] && continue 2
+    done
+    echo "FAIL: $path states a language count but is not registered. Add it to" \
+        "SURFACES so it stays in step with the registry, or to EXEMPT with a" \
+        "note saying what its number actually counts." >&2
+    failures=$((failures + 1))
+# Skip the generated tree-sitter parser tables. This cuts scan time on Windows
+# while keeping the manifest, docs, packaging metadata, and source in scope.
+done < <(git grep -IlE '[0-9]{2,3} languages|languages-[0-9]{2,3}' -- \
+    ':(glob,exclude)internal/cbm/vendored/grammars/**/parser.c' \
+    ':(glob,exclude)tools/**/parser.c' || true)
 
 if ((failures > 0)); then
     echo "FAIL: $failures language-count contract violation(s)" >&2

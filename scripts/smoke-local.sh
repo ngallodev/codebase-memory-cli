@@ -25,8 +25,8 @@ Arguments:
 Environment:
   SMOKE_REQUIRE_UI=1   Phase 15's "no embedded assets" SKIP becomes a FAILURE.
                        Set by scripts/ci/smoke-artifact.sh, which builds and
-                       packages the shipped --with-ui composition. Unset in the
-                       fast PR lane, which builds without the frontend.
+                       packages the shipped --with-ui composition. Leave unset
+                       for local builds without the frontend.
 
 Environment:
   CBM_SMOKE_ARTIFACT_DIR   Release mode: an EXTRACTED release artifact
@@ -34,10 +34,10 @@ Environment:
                are validated and served from THERE instead of regenerated, so
                the release venue smokes exactly the bytes it publishes; an
                incomplete archive fails the smoke. Unset (default): sidecars
-               come from this checkout (local/PR mode).
+               come from this checkout.
 
-Callers: pr.yml pr-smoke (ubuntu/macos) · _smoke.yml smoke-unix +
-smoke-linux-portable (with CBM_SMOKE_ARTIFACT_DIR) · compose smoke services.
+Callers: _smoke.yml smoke-unix and smoke-linux-portable (with
+CBM_SMOKE_ARTIFACT_DIR), and compose smoke services.
 Windows uses the sibling test-infrastructure/vm/vm-smoke.sh.
 EOF
 }
@@ -197,6 +197,7 @@ env \
     -u VIBE_HOME \
     -u GLAB_CONFIG_DIR \
     -u KIMI_CODE_HOME \
+    -u MINIMAX_DATA_DIR \
     -u CBM_CONTINUE_CONFIG_PATH \
     -u CBM_TRAE_CONFIG_PATH \
     -u CBM_ROO_CONFIG_PATH \

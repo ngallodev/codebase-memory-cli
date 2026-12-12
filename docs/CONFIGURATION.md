@@ -9,7 +9,7 @@ This page documents the configuration and persisted runtime files used by `codeb
 | Global custom extension mapping | `$XDG_CONFIG_HOME/codebase-memory-cli/config.json` | JSON | Falls back to `~/.config/codebase-memory-cli/config.json` when `XDG_CONFIG_HOME` is unset. |
 | Per-project custom extension mapping | `{repo_root}/.codebase-memory.json` | JSON | Overrides conflicting global `extra_extensions` entries. |
 | CLI-managed runtime settings | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/_config.db` | SQLite | Written by `codebase-memory-cli config set/reset`. |
-| UI settings | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/config.json` | JSON | Stores `ui_enabled` and `ui_port`. |
+| Legacy UI settings | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/config.json` | JSON | Fallback for `ui_enabled` and `ui_port` when unset in `_config.db`. |
 | Daemon operation log | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/logs/cbm-daemon.log` | Structured log | Durable daemon lifecycle, watcher/indexing, UI, resource, and error events. |
 | Admission conflict log | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/logs/daemon-conflicts.ndjson` | NDJSON | Exact-build, ABI, and canonical-cache conflicts. |
 | Activation log | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/logs/activation-events.ndjson` | NDJSON | Install/update/uninstall activation progress and outcomes. |
@@ -105,6 +105,9 @@ Current keys:
 | `index_max_rss_mb` | `off` | Optional maximum charged memory in MiB for the complete contained index-worker process tree (`64..1048576`). On macOS this is phys_footprint, not resident size. |
 | `index_max_duration_seconds` | `off` | Optional maximum wall-clock duration in seconds for the whole index request, including crash/hang recovery (`1..86400`). Like `index_max_rss_mb`, it stops a worker only before it starts to publish the new index; see [INDEX_RESOURCE_LIMITS.md](INDEX_RESOURCE_LIMITS.md). |
 | `install_hooks` | `true` | Whether CLI-owned client hooks may be installed. `install --no-hooks` removes CLI-owned hooks and persists `false`; `install --hooks` restores `true`. |
+| `ui-lang` | `auto` | Pin the graph UI language (`en`, `zh`, or `auto`). Applied on subsequent HTTP requests. |
+| `ui_enabled` | `false` | Serve the graph UI on a loopback HTTP port (`true` or `false`). Persisted in `_config.db` (with legacy `config.json` as fallback); restart the daemon for changes to take effect. See [UI Settings](#3-ui-settings). |
+| `ui_port` | `9749` | Loopback HTTP port for the graph UI listener (`1..65535`). Persisted in `_config.db` (with legacy `config.json` as fallback); restart the daemon for changes to take effect. See [UI Settings](#3-ui-settings). |
 
 While `install_hooks` is `false`, `install`, `update`, and `install-hooks` leave CLI-owned hooks off (`install` and `update` re-remove them); user-owned hook entries are never touched. `install --hooks` only clears the opt-out; run `install-hooks` afterwards to add hooks. Skills and instructions are unaffected.
 
@@ -168,13 +171,9 @@ The default is `false`, so indexing behavior is unchanged unless you opt in.
 
 ## 3. UI Settings
 
-The optional built-in graph UI stores its settings in:
-
-```text
-${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/config.json
-```
-
-Current format:
+The optional built-in graph UI reads settings from `_config.db` in the cache directory.
+For settings unset in the database, it can read legacy values from
+`${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/config.json` in this format:
 
 ```json
 {

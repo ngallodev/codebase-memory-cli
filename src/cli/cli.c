@@ -2097,7 +2097,10 @@ static const char *const released_skill_contents[] = {
     /* Fork CLI-first skill before the query-guidance update. */
     released_skill_content_cli_before_15a,
 };
-enum { RELEASED_SKILL_CONTENT_COUNT = 5 };
+enum {
+    RELEASED_SKILL_CONTENT_COUNT =
+        sizeof(released_skill_contents) / sizeof(released_skill_contents[0])
+};
 
 static const char codex_instructions_content[] =
     "# Codebase Memory\n"
@@ -9444,6 +9447,7 @@ typedef struct {
     char cody_config_path[CLI_BUF_1K];
     char omp_agent_dir[CLI_BUF_1K];
     char agentty_mcp_config[CLI_BUF_1K];
+    char minimax_data_dir[CLI_BUF_1K];
 } cbm_agent_registry_context_t;
 
 static const char *cbm_agent_registry_env_path(const char *env_name, const char *home,
@@ -9501,6 +9505,8 @@ static void cbm_init_agent_registry_context(const char *home,
     registry->options.agentty_mcp_config =
         cbm_agent_registry_env_path("AGENTTY_MCP_CONFIG", home, registry->agentty_mcp_config,
                                     sizeof(registry->agentty_mcp_config));
+    registry->options.minimax_data_dir = cbm_agent_registry_env_path(
+        "MINIMAX_DATA_DIR", home, registry->minimax_data_dir, sizeof(registry->minimax_data_dir));
 #ifdef _WIN32
     registry->options.is_windows = true;
 #else
@@ -9858,6 +9864,37 @@ static void install_omp_durable_context(const cbm_agent_registry_context_t *regi
     install_agent_skill("Oh My Pi (omp)", skills_dir, force, dry_run);
 }
 
+/* MiniMax Code reads AGENTS.md and skills from $MINIMAX_DATA_DIR or ~/.minimax. */
+static bool minimax_code_paths(const cbm_agent_registry_context_t *registry,
+                               char instructions_path[CLI_BUF_1K], char skills_dir[CLI_BUF_1K]) {
+    const char *data_dir = registry->options.minimax_data_dir;
+    const char *suffix = "";
+    if (!data_dir) {
+        data_dir = registry->options.home_dir;
+        suffix = "/.minimax";
+    }
+    int instructions_len =
+        snprintf(instructions_path, CLI_BUF_1K, "%s%s/AGENTS.md", data_dir, suffix);
+    int skills_len = snprintf(skills_dir, CLI_BUF_1K, "%s%s/skills", data_dir, suffix);
+    return instructions_len >= 0 && instructions_len < CLI_BUF_1K && skills_len >= 0 &&
+           skills_len < CLI_BUF_1K;
+}
+
+static void install_minimax_code_durable_context(const cbm_agent_registry_context_t *registry,
+                                                 bool force, bool dry_run) {
+    if (!cbm_installing_assets()) {
+        return;
+    }
+    char instructions_path[CLI_BUF_1K];
+    char skills_dir[CLI_BUF_1K];
+    if (!minimax_code_paths(registry, instructions_path, skills_dir)) {
+        record_agent_config_error(false, "MiniMax Code", "context_resolve", "MINIMAX_DATA_DIR");
+        return;
+    }
+    install_managed_agent_instructions("MiniMax Code", instructions_path, dry_run);
+    install_agent_skill("MiniMax Code", skills_dir, force, dry_run);
+}
+
 static void install_agent_client_registry(const char *home, const char *binary_path,
                                           bool inherit_claude_session, bool force, bool dry_run) {
     cbm_agent_registry_context_t registry;
@@ -9908,6 +9945,8 @@ static void install_agent_client_registry(const char *home, const char *binary_p
             char skills_dir[CLI_BUF_1K];
             snprintf(skills_dir, sizeof(skills_dir), "%s/.agentty/skills", home);
             install_agent_skill(profile->display_name, skills_dir, force, dry_run);
+        } else if (profile->id == CBM_AGENT_CLIENT_MINIMAX_CODE) {
+            install_minimax_code_durable_context(&registry, force, dry_run);
         }
     }
 }
@@ -12029,18 +12068,17 @@ static void uninstall_codex_skills(const char *home, const char *config_dir, boo
     printf("  Codex CLI skills: %d removed\n", removed);
 }
 
-static void uninstall_copilot_durable_context(const char *home, bool dry_run) {
+static void uninstall_copilot_durable_context(const char *home, const char *installed_binary,
+                                              bool dry_run) {
     char config_dir[CLI_BUF_1K];
     char hook_path[CLI_BUF_1K];
     char skills_dir[CLI_BUF_1K];
     char agent_path[CLI_BUF_1K];
-    char binary_path[CLI_BUF_1K];
     cbm_copilot_config_dir(home, config_dir, sizeof(config_dir));
     snprintf(hook_path, sizeof(hook_path), "%s/hooks/codebase-memory-cli.json", config_dir);
     snprintf(skills_dir, sizeof(skills_dir), "%s/skills", config_dir);
     snprintf(agent_path, sizeof(agent_path), "%s/agents/codebase-memory.agent.md", config_dir);
-    cbm_agent_installed_binary_path(home, binary_path, sizeof(binary_path));
-    if (!dry_run && cbm_remove_copilot_hooks(hook_path, binary_path) != CLI_OK) {
+    if (!dry_run && cbm_remove_copilot_hooks(hook_path, installed_binary) != CLI_OK) {
         record_agent_config_error(true, "Copilot", "lifecycle_hook_uninstall", hook_path);
     }
     uninstall_agent_skill("Copilot", skills_dir, dry_run);
@@ -12048,7 +12086,7 @@ static void uninstall_copilot_durable_context(const char *home, bool dry_run) {
         (cbm_tiered_profile_set_t){
             .label = "Copilot",
             .verify_path = agent_path,
-            .binary_path = binary_path,
+            .binary_path = installed_binary,
             .legacy_verify_content = legacy_copilot_verify_agent_content,
             .dialect = CBM_GRAPH_DIALECT_COPILOT,
         },
@@ -12207,6 +12245,18 @@ static bool remove_cline_context_hooks(const char *cline_root, const char *binar
     return ok;
 }
 
+static void uninstall_minimax_code_durable_context(const cbm_agent_registry_context_t *registry,
+                                                   bool dry_run) {
+    char instructions_path[CLI_BUF_1K];
+    char skills_dir[CLI_BUF_1K];
+    if (!minimax_code_paths(registry, instructions_path, skills_dir)) {
+        record_agent_config_error(true, "MiniMax Code", "context_resolve", "MINIMAX_DATA_DIR");
+        return;
+    }
+    uninstall_managed_agent_instructions("MiniMax Code", instructions_path, dry_run);
+    uninstall_agent_skill("MiniMax Code", skills_dir, dry_run);
+}
+
 static void uninstall_kimi_durable_context(const cbm_agent_registry_context_t *registry,
                                            bool dry_run) {
     const char *kimi_home = registry->options.kimi_code_home;
@@ -12337,11 +12387,10 @@ static void uninstall_omp_durable_context(const cbm_agent_registry_context_t *re
         dry_run);
 }
 
-static void uninstall_agent_client_registry(const char *home, bool dry_run) {
+static void uninstall_agent_client_registry(const char *home, const char *binary_path,
+                                            bool dry_run) {
     cbm_agent_registry_context_t registry;
     cbm_init_agent_registry_context(home, &registry);
-    char binary_path[CLI_BUF_1K];
-    cbm_agent_installed_binary_path(home, binary_path, sizeof(binary_path));
     for (size_t index = 0U; index < cbm_agent_client_count(); index++) {
         const cbm_agent_client_profile_t *profile = cbm_agent_client_at(index);
         if (!profile || !cbm_agent_client_cleanup_candidate(profile->id, &registry.options)) {
@@ -12389,15 +12438,15 @@ static void uninstall_agent_client_registry(const char *home, bool dry_run) {
             char skills_dir[CLI_BUF_1K];
             snprintf(skills_dir, sizeof(skills_dir), "%s/.agentty/skills", home);
             uninstall_agent_skill(profile->display_name, skills_dir, dry_run);
+        } else if (profile->id == CBM_AGENT_CLIENT_MINIMAX_CODE) {
+            uninstall_minimax_code_durable_context(&registry, dry_run);
         }
     }
 }
 
 /* Remove CLI agent configs (Codex, Gemini, OpenCode, Antigravity, Aider). */
 /* Uninstall Gemini CLI config + hooks. */
-static void uninstall_gemini_config(const char *home, bool dry_run) {
-    char installed_binary[CLI_BUF_1K];
-    cbm_agent_installed_binary_path(home, installed_binary, sizeof(installed_binary));
+static void uninstall_gemini_config(const char *home, const char *installed_binary, bool dry_run) {
     char cp[CLI_BUF_1K];
     char ip[CLI_BUF_1K];
     snprintf(cp, sizeof(cp), "%s/.gemini/settings.json", home);
@@ -12422,13 +12471,12 @@ static void uninstall_gemini_config(const char *home, bool dry_run) {
 }
 
 static void uninstall_cli_agents(const cbm_detected_agents_t *agents, const char *home,
-                                 bool dry_run) {
+                                 const char *installed_binary, bool dry_run) {
     if (agents->codex) {
         char config_dir[CLI_BUF_1K];
         char cp[CLI_BUF_1K];
         char ip[CLI_BUF_1K];
         char ap[CLI_BUF_1K];
-        char installed_binary[CLI_BUF_1K];
         cbm_codex_config_dir(home, config_dir, sizeof(config_dir));
         snprintf(cp, sizeof(cp), "%s/config.toml", config_dir);
         snprintf(ip, sizeof(ip), "%s/AGENTS.md", config_dir);
@@ -12439,7 +12487,6 @@ static void uninstall_cli_agents(const cbm_detected_agents_t *agents, const char
          * too, like the generic path. */
         cbm_warn_legacy_mcp_block(ip);
         bool pointer_removed = uninstall_codex_activation_pointer(ip, dry_run);
-        cbm_agent_installed_binary_path(home, installed_binary, sizeof(installed_binary));
         char hook_command[CLI_BUF_8K];
         char hook_command_windows[CLI_BUF_8K];
         bool hook_command_ok = cbm_build_augment_command(installed_binary, hook_command,
@@ -12493,7 +12540,7 @@ static void uninstall_cli_agents(const cbm_detected_agents_t *agents, const char
         }
     }
     if (agents->gemini) {
-        uninstall_gemini_config(home, dry_run);
+        uninstall_gemini_config(home, installed_binary, dry_run);
     }
     if (agents->opencode) {
         char cp[CLI_BUF_1K];
@@ -12554,9 +12601,7 @@ static void uninstall_cli_agents(const cbm_detected_agents_t *agents, const char
 
 /* Remove editor agent configs (Zed, KiloCode, VS Code, OpenClaw). */
 static void uninstall_editor_agents(const cbm_detected_agents_t *agents, const char *home,
-                                    bool dry_run) {
-    char installed_binary[CLI_BUF_1K];
-    cbm_agent_installed_binary_path(home, installed_binary, sizeof(installed_binary));
+                                    const char *installed_binary, bool dry_run) {
     if (agents->zed) {
         char config_dir[CLI_BUF_1K];
         char cp[CLI_BUF_1K];
@@ -12708,20 +12753,16 @@ static void uninstall_editor_agents(const cbm_detected_agents_t *agents, const c
 }
 
 static void uninstall_additional_agents(const cbm_detected_agents_t *agents, const char *home,
-                                        bool dry_run) {
-    char installed_binary[CLI_BUF_1K];
-    cbm_agent_installed_binary_path(home, installed_binary, sizeof(installed_binary));
+                                        const char *installed_binary, bool dry_run) {
     if (agents->hermes) {
         char hermes_home[CLI_BUF_1K];
         char cp[CLI_BUF_1K];
         char skills_dir[CLI_BUF_1K];
-        char binary_path[CLI_BUF_1K];
         cbm_hermes_home_dir(home, hermes_home, sizeof(hermes_home));
         snprintf(cp, sizeof(cp), "%s/config.yaml", hermes_home);
         snprintf(skills_dir, sizeof(skills_dir), "%s/skills", hermes_home);
-        cbm_agent_installed_binary_path(home, binary_path, sizeof(binary_path));
-        int hook_result =
-            dry_run ? CBM_YAML_IDENTITY_EDIT_OK : cbm_remove_hermes_context_hook(cp, binary_path);
+        int hook_result = dry_run ? CBM_YAML_IDENTITY_EDIT_OK
+                                  : cbm_remove_hermes_context_hook(cp, installed_binary);
         if (hook_result == CBM_YAML_IDENTITY_EDIT_FOREIGN) {
             printf("  hook: preserved modified pre_llm_call entry\n");
         } else if (hook_result != CBM_YAML_IDENTITY_EDIT_OK) {
@@ -12748,7 +12789,6 @@ static void uninstall_additional_agents(const cbm_detected_agents_t *agents, con
         char ap[CLI_BUF_1K];
         char session_hp[CLI_BUF_1K];
         char coverage_hp[CLI_BUF_1K];
-        char binary_path[CLI_BUF_1K];
         snprintf(cp, sizeof(cp), "%s/.augment/settings.json", home);
         snprintf(ip, sizeof(ip), "%s/.augment/rules/codebase-memory.md", home);
         snprintf(ap, sizeof(ap), "%s/.augment/agents/codebase-memory.md", home);
@@ -12759,14 +12799,13 @@ static void uninstall_additional_agents(const cbm_detected_agents_t *agents, con
         /* The owned-document match must rebuild the scripts with the exact
          * binary path the install embedded — the managed canonical plain form
          * on Windows, not a hand-assembled default. */
-        cbm_agent_installed_binary_path(home, binary_path, sizeof(binary_path));
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"Augment/Auggie", cp, ip}, dry_run,
                                   cbm_remove_editor_mcp_owned);
         uninstall_tiered_agent_profiles(
             (cbm_tiered_profile_set_t){
                 .label = "Augment/Auggie",
                 .verify_path = ap,
-                .binary_path = binary_path,
+                .binary_path = installed_binary,
                 .legacy_verify_content = legacy_augment_verify_agent_content,
                 .dialect = CBM_GRAPH_DIALECT_AUGMENT,
             },
@@ -12778,7 +12817,7 @@ static void uninstall_additional_agents(const cbm_detected_agents_t *agents, con
             if (cbm_remove_augment_coverage_hook(cp, coverage_hp) != CLI_OK) {
                 record_agent_config_error(true, "Augment/Auggie", "coverage_hook_uninstall", cp);
             }
-            remove_augment_owned_hook_scripts(binary_path, session_hp, coverage_hp, true);
+            remove_augment_owned_hook_scripts(installed_binary, session_hp, coverage_hp, true);
         }
         printf("  removed SessionStart + PostToolUse hooks + dedicated subagent\n");
     }
@@ -12851,7 +12890,7 @@ static void uninstall_additional_agents(const cbm_detected_agents_t *agents, con
                                   cbm_remove_copilot_mcp_owned);
     }
     if (agents->vscode || agents->copilot_cli) {
-        uninstall_copilot_durable_context(home, dry_run);
+        uninstall_copilot_durable_context(home, installed_binary, dry_run);
     }
     if (agents->factory_droid) {
         char cp[CLI_BUF_1K];
@@ -12890,6 +12929,12 @@ static void uninstall_additional_agents(const cbm_detected_agents_t *agents, con
         }
         uninstall_agent_mcp_instr((mcp_uninstall_args_t){"Crush", cp, ip}, dry_run,
                                   cbm_remove_crush_mcp_owned);
+        char legacy_ip[CLI_BUF_1K];
+        snprintf(legacy_ip, sizeof(legacy_ip), "%s/.config/crush/CRUSH.md", home);
+        if (!dry_run && cbm_file_exists(legacy_ip) &&
+            cbm_remove_instructions(legacy_ip) != CLI_OK) {
+            record_agent_config_error(true, "Crush", "legacy_context_uninstall", legacy_ip);
+        }
     }
     if (agents->goose) {
         char config_dir[CLI_BUF_1K];
@@ -13026,10 +13071,13 @@ static int cli_uninstall_activate(void *opaque) {
     if (activation->agents.claude_code) {
         uninstall_claude_code(activation->home, activation->bin_path, activation->dry_run);
     }
-    uninstall_cli_agents(&activation->agents, activation->home, activation->dry_run);
-    uninstall_editor_agents(&activation->agents, activation->home, activation->dry_run);
-    uninstall_additional_agents(&activation->agents, activation->home, activation->dry_run);
-    uninstall_agent_client_registry(activation->home, activation->dry_run);
+    uninstall_cli_agents(&activation->agents, activation->home, activation->bin_path,
+                         activation->dry_run);
+    uninstall_editor_agents(&activation->agents, activation->home, activation->bin_path,
+                            activation->dry_run);
+    uninstall_additional_agents(&activation->agents, activation->home, activation->bin_path,
+                                activation->dry_run);
+    uninstall_agent_client_registry(activation->home, activation->bin_path, activation->dry_run);
     cbm_config_edit_path_follow_clear();
 
     /* Agent-config failures are collected, never a gate: an entry the editors

@@ -728,7 +728,7 @@ static bool application_session_workspace_allowed(const cbm_daemon_application_s
                                    cbm_operation_session_allowed_root(session->operation_session),
                                    boundary_error, sizeof(boundary_error));
     if (!allowed) {
-        cbm_log_warn("daemon.workspace.skipped", "operation", operation, "detail",
+        cbm_log_info("daemon.workspace.skipped", "operation", operation, "detail",
                      root && root[0] ? boundary_error : "session root is unavailable");
     }
     return allowed;

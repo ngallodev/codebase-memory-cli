@@ -55,7 +55,7 @@ The graph is a discovery and structural-evidence layer, not a substitute for sou
 
 It includes:
 
-- tree-sitter parsing for 164 languages;
+- tree-sitter parsing for 165 languages;
 - hybrid LSP-style semantic enrichment for supported languages;
 - definitions, calls, imports, usages, routes, channels, and cross-service links;
 - architecture summaries, change-impact analysis, dead-code queries, ADRs, and Cypher queries;
@@ -117,14 +117,19 @@ The generic operation form remains available for scripts that need the complete
 operation catalog:
 
 ```sh
-codebase-memory-cli cli search_graph --project my-project --name-pattern '.*Handler.*'
+codebase-memory-cli cli search_graph --project my-project --name-pattern '.*Handler.*' --file-pattern 'src/*'
 ```
+
+`--name-pattern` and `--qn-pattern` use regular expressions. `--file-pattern` matches
+repository-relative paths with `*` and `?` wildcards that can cross directory
+boundaries. A value without a wildcard matches a path substring. Path matching
+is case-insensitive for ASCII characters.
 
 The named commands above are preferred for normal use.
 
 Manage the project architecture decision record with `codebase-memory-cli manage-adr`.
-Use `--mode outline` to list headings, `--mode get` to read the full document, and
-`--mode sections` to list section names. Run `codebase-memory-cli manage-adr --help`
+The default `--mode outline` pages headings and their source line ranges.
+Use `--mode get` to read the full document and `--mode sections` to list section names. Run `codebase-memory-cli manage-adr --help`
 for the complete flags; writes require `--mode update` or `--mode set_sections`.
 
 ## Agent workflow
@@ -162,6 +167,10 @@ To configure detected agent assets without replacing an externally managed binar
 codebase-memory-cli install --skip-binary
 ```
 
+For MiniMax Code, `install --clients=minimax-code --skip-binary` sets up
+`AGENTS.md` and the Codebase Memory skill in `$MINIMAX_DATA_DIR` (default
+`~/.minimax`).
+
 Use `install --plan` to inspect asset writes and `install-hooks --plan` to inspect hook writes before applying either surface. `--clients=<list>` is supported independently by both commands. `install --no-hooks` removes CLI-owned hooks and stores the opt-out (`config get install_hooks`); later `install`, `update`, and `install-hooks` honour it until `install --hooks` clears it.
 
 ## Installation
@@ -194,6 +203,11 @@ MCP client configuration. Afterward, run `codebase-memory-cli install
 --skip-binary` for CLI skills and instructions. Run
 `codebase-memory-cli install-hooks` separately only if you explicitly want
 CLI-owned agent hooks.
+
+Manual release candidates published on GitHub appear under
+[Releases](https://github.com/ngallodev/codebase-memory-cli/releases) as
+prereleases. Choose the archive for your platform from the tagged release.
+The default setup scripts track stable releases.
 
 To install without downloading anything, extract a Windows release zip and run
 the `install-windows.ps1` inside it; it also adds an entry to Settings > Apps for
@@ -242,13 +256,18 @@ Codebase Memory can infer the current repository/project in common cases, but au
 
 See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) for cache, runtime, extension mapping, and environment settings.
 
-Release scanning policy: Microsoft `!ml` tolerance is the only tolerated detection.
+The executable scan prefers a clean candidate. The Microsoft `!ml` tolerance
+permits one such result per candidate. The policy can exclude one isolated
+candidate when the same non-Microsoft engine finds every sibling clean on the
+same definitions.
+Release notes identify the shipped bytes and disclose any isolated candidate.
+See [the release policy](SECURITY.md#our-release-policy).
 
 ## Indexing and language support
 
 The upstream indexing engine is intentionally preserved through the CLI-first migration. The capabilities below originate substantially in DeusData/codebase-memory-mcp; this fork exposes them through the modified CLI-first product boundary:
 
-- tree-sitter-based extraction across the project’s supported grammar set;
+- tree-sitter-based extraction across 165 vendored grammars, including IEC 61131-3 Structured Text (`.st`, detected by content);
 - hybrid LSP semantic enrichment for selected languages;
 - persistent local indexes;
 - call/import/definition and selected cross-service relationships;
@@ -318,7 +337,9 @@ or:
 scripts/build.sh
 ```
 
-The build remains C11-based and uses the existing vendored parser/storage dependencies.
+The build remains C11-based and uses the existing vendored parser/storage dependencies. On
+Debian or Ubuntu, install `build-essential` and `zlib1g-dev`. On openSUSE, install `gcc`,
+`gcc-c++`, `make`, and `zlib-devel`.
 
 Contributor checks have additional tools: `scripts/test.sh` requires `zip`,
 `python3`, and `curl`; `scripts/lint.sh` requires `cppcheck`, `clang-format`,

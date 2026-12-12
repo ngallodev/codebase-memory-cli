@@ -34,7 +34,7 @@ If you find a vulnerability — anything from a logic bug to a remote code execu
 
 What we consider in scope:
 
-- Arbitrary code execution via MCP tool inputs or CLI arguments
+- Arbitrary code execution via CLI arguments or local HTTP API inputs
 - File reads or writes outside the indexed project root
 - Shell injection through any code path
 - Binary tampering or supply chain attacks
@@ -90,36 +90,36 @@ disclosure. Research conducted under this policy is considered authorised.
 
 This project implements multiple layers of security verification. Every release archive is signed and checksummed, and every extracted runtime object must pass its applicable checks before users can download it (draft → verify → publish flow).
 
-### Build-Time (CI — every commit)
+### Jenkins and release checks
 
-- **8-layer security audit suite** runs on every build:
-  - Layer 1: Static allow-list for dangerous calls (`system`/`popen`/`fork`) + hardcoded URLs
-  - Layer 2: Binary string audit (URLs, credentials, dangerous commands)
-  - Layer 3: Network egress monitoring via strace (Linux)
-  - Layer 4: Install output path + content validation
-  - Layer 5: Smoke test hardening (clean shutdown, residual processes, version integrity)
-  - Layer 6: Graph UI audit (external domains, CORS, server binding, eval/iframe)
-  - Layer 7: parser and CLI robustness tests
-  - Layer 8: Vendored dependency integrity (SHA-256 checksums, dangerous call scan)
-- **All dangerous function calls** require a reviewed entry in `scripts/security-allowlist.txt`
-- **Time-bomb pattern detection** — scans for `time()`/`sleep()` near dangerous calls (could indicate delayed activation)
-- **CodeQL SAST** — static application security testing on every push (taint analysis, CWE detection, data flow tracking). Any open alert blocks the release.
-- **Fuzz testing** — random/mutated inputs to the CLI parser and Cypher parser (60 seconds per build). Catches crashes, segfaults, and memory errors that structured tests miss.
-- **Native antivirus scanning** on every platform (any detection fails the build):
-  - **Windows**: Windows Defender with ML heuristics — the same engine end users run
-  - **Linux**: ClamAV with daily signature updates
-  - **macOS**: ClamAV with daily signature updates
+Jenkins owns automatic CI and runs the static security, UI, vendored dependency,
+and license checks. GitHub Actions workflows run by manual dispatch or as
+reusable workflows. The release workflow requires CodeQL and its open-alert gate
+before draft verification can succeed. [CI policy](.github/CI_POLICY.md)
+
+Release smoke tests check the selected artifacts, including binary strings,
+installation behavior, and network egress where supported. The Linux amd64
+smoke leg runs CLI robustness and fuzz checks. The smoke workflow also runs
+ClamAV on Linux and macOS and attempts a Windows Defender scan on Windows.
+A Defender detection blocks the release. If Defender cannot run on a runner,
+the workflow records a warning. [Smoke workflow](.github/workflows/_smoke.yml)
 
 ### Release-Time (draft → verify → publish)
 
-Releases are created as **drafts** (invisible to users) and only published after all verification passes:
+The manually dispatched release workflow creates an immutable tag at the
+dispatched commit and stages a draft. By default, the verified draft is held
+for external native Windows qualification. Promotion verifies the qualification
+manifest against the exact archive, checksum, tag, and source commit. A failed
+candidate keeps its release identity. A new build uses a new tag.
+[Release workflow](.github/workflows/release.yml) · [Promotion workflow](.github/workflows/promote-qualified-release.yml)
 
 1. **SLSA Build Level 3 provenance for release archives** — cryptographic attestation generated inside the trusted GitHub Actions build workflow immediately after each release archive is produced
 2. **Sigstore cosign signing** — keyless digital signatures verifiable by anyone
 3. **SBOM** — Software Bill of Materials (SPDX) listing all vendored dependencies
 4. **SHA-256 checksums** — published with every release
-5. **VirusTotal scanning** — three behaviourally identical executable candidates — unstripped, debug-stripped and stripped — are derived from one linker output for every release product and scanned before smoke/soak. Zero malicious and zero suspicious is preferred; the only tolerated result is exactly one Microsoft malicious label ending in `!ml`, which is disclosed. The selected executable is packaged without changing its SHA-256. After packaging, every distinct object extracted from the 14 shipped containers is scanned under the same policy — `install.sh`, `install.ps1`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, the MCPB `manifest.json` and the unpacked UI assets — so the covered surface is everything we publish, not only the executables. Release notes link the verdict for the exact bytes shipped; the per-candidate results and the selection table are published as release assets for independent audit.
+5. **VirusTotal scanning** — executable candidates are scanned before smoke and soak. Verification binds the executable in each of the eight CLI archives (four for Linux-only releases) to its existing candidate result by SHA-256. A separate scan covers the remaining distinct extracted objects, including `install.sh`, `install.ps1`, `install-windows.ps1`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and unpacked UI assets. The isolated-candidate rule applies only to the executable candidate stage. Release notes link to verdicts for shipped executables and disclose any excluded isolated candidate. The release includes candidate, selection, and extracted-object scan evidence.
 6. **OpenSSF Scorecard** — repository security health score
+7. **Opt-in publishing** — all-platform registry publication uses GitHub Actions secrets for npm and PyPI. The release workflow builds wrappers in a separate job without publishing credentials. When the qualification hold is enabled, the separate promotion workflow checks the external evidence before publishing. The GitHub release stays in draft until both registry uploads succeed. A verified Linux-only build can be published by explicit dispatch as a GitHub prerelease, with registry publication and the Windows qualification hold disabled. Release notes record earlier failures when an operator reruns the release and it succeeds.
 
 Scope of the SLSA claim: this is a build provenance claim for release
 artifacts. It proves the attested archive was produced by the repository's
@@ -129,10 +129,9 @@ not mean the source code is vulnerability-free or that maintainers cannot change
 source. Consumers should verify the signer workflow, not only repository
 ownership.
 
-If a scanned executable candidate has any result outside the one narrowly reviewed
-Microsoft `!ml` tolerance, the release stays as a draft and is not published.
-There is no manual bypass around that release gate; its sole machine-enforced
-tolerance and selection table are specified in [Our release policy](#our-release-policy).
+The [release scan policy](#our-release-policy) governs both the draft build and
+verification. A blocking executable verdict prevents draft creation. A blocking
+verdict on an extracted object prevents publication through the release workflow.
 
 ### Code-Level Defenses
 
@@ -248,57 +247,90 @@ Every release ships the material needed to check our artifacts independently.
 Use the commands in [Verification](#verification) above: SLSA Build Level 3
 provenance ties the archive to the workflow run that produced it, Sigstore cosign
 verifies the signature, and `checksums.txt` pins the bytes. The release notes
-carry a durable VirusTotal link for every executable candidate, including any
-tolerated detection — we publish those results whether or not they are clean.
+link the VirusTotal report for every shipped executable, including any tolerated
+detection, and name any isolated candidate that was not shipped; the verdicts of
+every candidate are published as release assets, whether or not they are clean.
 
 You can also rebuild from source and compare: `scripts/build.sh --with-ui`
 produces the shipped composition.
 
 ### Our release policy
 
-A release may ship with **at most one** detection, and only when the engine is
-Microsoft and the label ends in `!ml`. Two or more engines, any signature-based
-label, any other vendor, or any "suspicious" verdict blocks the release. That
-rule is enforced in `scripts/ci/check-virustotal.sh` and pinned by
-`tests/test_vt_gate_policy_contract.sh`.
+Policy identifier: `cbm-vt-candidate-selection-v2`.
 
-Before smoke and soak testing, each of the eight supported platform/link-mode
-products is built in two conventional forms from the same linked executable:
-stripped and unstripped. Both candidates are scanned, and selection is confined
-to that product tuple; for example, a portable static Linux build can never be
-substituted for the ordinary dynamically linked Linux build.
+Before smoke and soak testing, each target contributes conventional forms from
+the same linked executable. The all-platform matrix has eight targets and 24
+candidates. Linux-only releases have four targets and 12 candidates.
 
-The selection policy is deterministic:
+- **Linux**: unstripped, debug-stripped and stripped;
+- **macOS**: unstripped, debug-stripped, locals-stripped (`strip -x`: local
+  symbols removed, global symbols kept) and stripped;
+- **Windows**: debug-stripped and stripped. There is no unstripped Windows
+  form: a COFF symbol table in a PE image is deprecated by the PE format
+  specification, and that form drew the same single-engine verdict in two
+  release runs, on bytes that were never shipped.
 
-| Stripped candidate | Unstripped candidate | Selected candidate |
-|---|---|---|
-| Clean | Clean | Stripped |
-| Clean | One tolerated Microsoft `!ml` | Stripped |
-| One tolerated Microsoft `!ml` | Clean | Unstripped |
-| One tolerated Microsoft `!ml` | One tolerated Microsoft `!ml` | Stripped |
+The form set is fixed per platform in the release scripts, not chosen per
+release. All forms are hashed and submitted to VirusTotal once, before any
+result is known; nothing is rebuilt, re-stripped or re-submitted in response
+to a verdict. Selection is confined to that product:
+for example, a portable static Linux build can never be substituted for the
+ordinary dynamically linked Linux build.
 
-Any other verdict, an incomplete scan, a missing sibling, or a provenance/hash
-mismatch blocks the complete release. The selected bytes are then packaged
+Each candidate is classified as:
+
+- **clean**: no detection;
+- **microsoft-ml**: exactly one detection, by Microsoft, with a label ending in `!ml`;
+- **isolated**: exactly one detection, by one engine other than Microsoft, as
+  malicious, while every sibling form of the same product is clean and the same
+  engine, on the same engine version and definitions, returned a non-detection
+  for each of them;
+- **blocking**: anything else, including two or more engines, a signature-based
+  Microsoft label, any "suspicious" verdict, a single-engine detection whose
+  engine did not answer for every sibling or answered on other definitions, and
+  a detection beside a sibling that is not clean.
+
+One blocking candidate, or more than one isolated candidate, blocks the complete
+release, as do a missing or unfinished scan result, a missing sibling, and a
+provenance or hash mismatch. The workflow records the number of engines that
+returned results as evidence. An isolated candidate is never shipped. The first
+clean form the product has, in the order stripped, locals-stripped,
+debug-stripped, unstripped, is shipped; only if every form is microsoft-ml is
+the stripped form shipped, with that verdict disclosed.
+
+The forms contain identical code, and two of them identical symbols, so a
+detection that the same engine does not repeat on any sibling form describes
+that file image, not the program. We do not ship that image, and the release
+notes name it with its SHA-256, engine, label and definitions date. The scan of
+everything extracted from the shipped containers after packaging has no
+isolated class: there, every detection other than the single Microsoft `!ml`
+blocks.
+
+These rules are enforced in `scripts/ci/check-virustotal.sh` and
+`scripts/ci/select-release-candidates.py`, re-derived independently by
+`scripts/ci/verify-release-selection.py`, and pinned by
+`tests/test_vt_gate_policy_contract.sh` and
+`tests/test_vt_candidate_selection_contract.sh`. The selected bytes are then packaged
 without stripping, signing, relinking, or any other content mutation, and the
 resulting archives—not rejected candidates—are what smoke and soak testing execute.
 After packaging, every archive and executable is extracted and its SHA-256
 must still equal the selected candidate. This identity check makes a second
 VirusTotal submission of the same bytes unnecessary.
 
-This is not obfuscation: stripping is a standard release transformation, both
+This is not obfuscation: stripping is a standard release transformation, all
 forms and their SHA-256 provenance are recorded, and no binary is modified in
 response to an engine result. If the unstripped form is selected, it is larger
 and can expose compiler symbol names and build-time path metadata (but not source
 file contents by itself). Stripping also changes intentionally observable
 developer-facing surfaces such as symbolized backtraces, debugger visibility,
-and executable-symbol lookup; the two forms are therefore not claimed to be
+and executable-symbol lookup; the forms are therefore not claimed to be
 byte-for-byte or introspection-equivalent. They are conventional copy/strip
 outputs of one linker result, and the actually selected form—not its sibling—is
 subjected to the full smoke/soak gate. That trade-off is visible in the
 published selection evidence.
 
-Policy identifier: `cbm-vt-candidate-selection-v1`. It is reviewed at least
-every 90 days; last review: 2026-08-13, next review due: 2026-11-11.
+Policy identifier: `cbm-vt-candidate-selection-v2`. It is reviewed at least
+every 90 days; last review: 2026-12-07, next review due: 2027-03-07.
 
 ### If you find something real
 

@@ -258,6 +258,14 @@ cbm_resolution_t cbm_registry_resolve_lang(const cbm_registry_t *r, const char *
                                            const char *module_qn, const char **import_map_keys,
                                            const char **import_map_vals, int import_map_count,
                                            CBMLanguage lang);
+/* As cbm_registry_resolve_lang, for a base class, interface or trait name:
+ * Field and Method nodes, which can never be one, do not compete for it. A
+ * constructor is a Method named like its class and would otherwise shadow it
+ * (#2874). The caller still checks that the answer is type-like. */
+cbm_resolution_t cbm_registry_resolve_base(const cbm_registry_t *r, const char *base_name,
+                                           const char *module_qn, const char **import_map_keys,
+                                           const char **import_map_vals, int import_map_count,
+                                           CBMLanguage lang);
 /* As cbm_registry_resolve_lang, for a reference made by a definition (USAGE,
  * READS, WRITES): `caller_test` is that definition's test verdict
  * (cbm_pipeline_caller_is_test). Test or test-double code may use test code
@@ -930,8 +938,9 @@ void cbm_pipeline_external_import_index_free(cbm_external_import_index_t *index)
  * IMPORTS edge materialized, or a relative path), a name bound by two
  * different imports, a Python callee rebound as a parameter, and every call
  * the route-suffix and global-fetch fallbacks already own are left alone.
- * Python and JS/TS today; a language plugs in with its binding rule in
- * pass_calls.c. Both call resolvers call this, so they cannot diverge. */
+ * Python, JS/TS and Go's net/http (a URL or a path literal) today; a language
+ * plugs in with its binding rule in pass_calls.c. Both call resolvers call
+ * this, so they cannot diverge. */
 cbm_svc_kind_t cbm_pipeline_external_import_service(cbm_external_import_index_t *index,
                                                     const cbm_gbuf_t *gbuf, const char *project,
                                                     const char *rel, CBMLanguage lang,
@@ -1029,6 +1038,12 @@ bool cbm_pipeline_php_vendor_call(const cbm_php_vendor_names_t *value, const CBM
                                   const CBMCall *call);
 bool cbm_pipeline_php_vendor_usage(const cbm_php_vendor_names_t *value, const CBMFileResult *result,
                                    const CBMUsage *usage);
+/* PHP: the project type base `b` of `def` names by its fully qualified name
+ * (pass_pkgmap.c). True when decided (*out NULL: no project file declares
+ * it); false: keep the short-name lookup (not PHP, a global-namespace name,
+ * or no namespace map). */
+bool cbm_pipeline_php_base_type(const cbm_gbuf_t *gbuf, const CBMDefinition *def, int b,
+                                const cbm_gbuf_node_t **out);
 int cbm_pipeline_php_create_import_edges(cbm_pipeline_ctx_t *ctx, const CBMFileResult *result,
                                          const char *rel, const char *file_qn,
                                          const cbm_gbuf_node_t *file, CBMHashTable *namespace_map);
@@ -1907,8 +1922,27 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      IMPORTS edge (extract_imports.c parse_java_imports). An index built
  *      before holds the last package or type segment there, one edge per
  *      import, so it rebuilds once on upgrade.
+ *  23: Rust `generic_function` call nodes (turbofish calls such as
+ *      `parse::<T>()`) now unwrap their `function` child during callee
+ *      extraction (extract_calls.c), so their CALLS edges are present. An
+ *      index built before omitted those call sites, so it rebuilds once on
+ *      upgrade.
+ *  24: Dart: a mixin's members are Methods of the mixin (extract_defs.c,
+ *      extract_unified.c); local names and a member's parameters bind their
+ *      scope (extract_usages.c, extract_unified.c); and a bare call in a
+ *      member's body to the one Method of its name that the enclosing
+ *      class-like declaration declares is proven to that method, strategy
+ *      import_scope (site_bind.c). An index built before holds the name
+ *      chain's edges for those calls and usages of locals as references, so
+ *      it rebuilds once on upgrade.
+ *  25: Scala: a file's calls are bound by Scala's scope rules from per-file
+ *      scope facts (extract_scope.c, scope_closure.c, site_bind.c); a proven
+ *      answer draws the CALLS edge with strategy import_scope, and a Scala
+ *      file's surface row stores its scope facts (lsp_surface.c). An index
+ *      built before holds the name chain's edges for those calls and no
+ *      facts in its rows, so it rebuilds once on upgrade.
  * The unresolved-call coverage threshold remains independent. */
-enum { CBM_SEMANTIC_INDEX_VERSION = 22 };
+enum { CBM_SEMANTIC_INDEX_VERSION = 25 };
 
 typedef struct {
     cbm_gbuf_t *gbuf;

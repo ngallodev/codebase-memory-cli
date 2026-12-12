@@ -1,34 +1,15 @@
-<!--
-  Posted automatically on every newly opened pull request by
-  .github/workflows/pr-acknowledgement.yml
+Thanks for opening this — it has been seen.
 
-  EDIT THIS FILE to change what contributors are told. Blank it out to stop
-  posting acknowledgements entirely — no workflow change needed.
+These steps help maintainers review your change.
 
-  Keep it short, and keep it honest about what happens next. A promise of a
-  timeline you will not meet is worse than no acknowledgement at all.
-  Remove the review-status section below the moment it stops being true.
--->
-
-Thanks for opening this — it has been seen, and it is queued.
-
-This note is automated, but it is not a brush-off: it exists so you know where your PR stands instead of having to guess from silence.
-
-**Current review status: working through a backlog.** Pull requests are read oldest-first.
-
-What that means for this PR, concretely:
-
-- **It will not be closed for inactivity.** No stale bot touches pull requests here.
-- It may still sit a while before a human reads it. That is on us, not on you.
-- Older PRs are read first, so a recent one is not being skipped — it is behind a queue.
-
-Things that will genuinely speed it up whenever review does happen:
-
-- **Keep it rebased** on `main` — the tree is moving quickly right now, and a conflicting branch cannot be reviewed as the diff you intended.
-- **Get CI green**, or say which failures you believe are pre-existing.
-- **Keep the change to one claim.** Bundled features and refactors get split before they get merged, which costs you a round trip.
+- **Pass the Jenkins checks**, or say which failures you believe are pre-existing.
+- **Keep the change to one claim** and reference the issue it fixes (`Fixes #N`). Bundled features and refactors get split before they get merged, which costs you a round trip.
+- **Add a test that fails without your change.** If this fixes a bug, a reproduction we can run is worth more than a description of the symptom.
+- **Keep it rebased** on `main` — the tree moves quickly, and a conflicting branch cannot be reviewed as the diff you intended.
 - Every commit needs a sign-off (`git commit -s`) — CI enforces DCO.
 
-If this fixes a bug, a reproduction we can run is worth more than a description of the symptom.
+Discuss changes to CLI operations, pipeline passes, the build system, or dependencies in the issue before implementation. See [What Requires Explicit Maintainer Approval](https://github.com/ngallodev/codebase-memory-cli/blob/main/CONTRIBUTING.md#what-requires-explicit-maintainer-approval).
 
-Thanks for contributing, and sorry in advance for the wait.
+**It will not be closed for inactivity.** No stale bot touches pull requests here.
+
+Thanks for contributing!

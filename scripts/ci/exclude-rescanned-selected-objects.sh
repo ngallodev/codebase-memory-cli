@@ -27,11 +27,9 @@
 # container to the selected bytes before this step runs, and checksums.txt binds
 # the same digests publicly. A re-scan adds no assurance and one more roll.
 #
-# What still gets scanned is everything the candidate pass never saw: install.sh,
-# install.ps1, LICENSE, THIRD_PARTY_NOTICES.md, the MCPB manifest.json and the
-# unpacked UI assets. install.sh and install.ps1 are the highest-consequence
-# non-executable bytes we publish - users pipe them straight into a shell - and
-# that coverage is untouched.
+# The surface pass scans the remaining objects extracted from the CLI archives,
+# including install.sh, install.ps1, install-windows.ps1, LICENSE,
+# THIRD_PARTY_NOTICES.md, and unpacked UI assets.
 #
 # Fails closed: if nothing matches, the selection binding is broken; if nothing
 # is left, the surface scan would silently become a no-op.
@@ -46,7 +44,7 @@ MANIFEST="${3:-}"
 test -d "$OBJECTS_DIR" || { echo "error: no objects directory: $OBJECTS_DIR" >&2; exit 1; }
 test -s "$SELECTION" || { echo "error: no selection evidence: $SELECTION" >&2; exit 1; }
 
-head -n 1 "$SELECTION" | grep -qx '# cbm-release-selection-v1' || {
+head -n 1 "$SELECTION" | grep -qx '# cbm-release-selection-v2' || {
   echo "error: wrong evidence marker in $SELECTION" >&2; exit 1; }
 
 # selected_sha256 is the 4th column; skip the '#' metadata block and the header.
