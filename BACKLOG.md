@@ -79,13 +79,18 @@
   `cbm_runtime_settings_init()` failed. Fixed in PR #42
   (`fix/sandbox-readonly-cache-20261211`): `:workspace` workers now query
   ready indexes. Remaining: `:read-only` / `codex exec -s read-only` workers
-  stop at exact-build cohort admission. Admission takes maintenance SH,
+  running commands outside the local-read set stop at exact-build cohort admission
+  (local-read commands are admitted through the read-only join, see below). Writable admission takes maintenance SH,
   admission EX and lifetime EX, may publish the cohort identity, and the
   startup transition takes startup-v2 EX, so all need write-capable opens
   (`src/daemon/version_cohort.c:445-576`,
   `src/foundation/private_file_lock.c:301-340`, `src/daemon/ipc.c:4069-4128`).
-  A shared-lock fallback would break activation exclusion; a real fix needs a
-  read-only join protocol for a live exact-build cohort (design open).
+  When writable admission reports UNSAFE or IO, a local-read command falls back to
+  `cbm_version_cohort_acquire_read_only()` and takes a read-only lifetime lease
+  (`src/main.c:3478-3500`), so local-read commands are admitted through the read-only
+  join. The remaining gap: commands outside the local-read set still require writable
+  admission, and a CONFLICT still refuses the command. A shared-lock fallback for those
+  would break activation exclusion; extending the read-only join to them is open design.
   Workaround until then: run workers with the `:workspace` profile or add
   `~/.cache/codebase-memory-cli` as a writable root.
 
@@ -562,7 +567,7 @@ The UI bypasses `delete-project` (direct `unlink()` in
 
   Reproduced on 2026-11-30 in the headless OSINT Suite branch audit (`osint-local-audit-20261130-{consensus,maintenance,simplification}`). Parent `cbm` (`dev`) fully indexed the exact worktrees with persistence disabled, verified ready status and unchanged Git porcelain, and queried the graphs. Workers reported `cache-resolve` before querying, including exact-project status. Worktree receipts are in `/lump/worktrees/osint-branch-audit-20261130/`; worker diagnostics are in the corresponding Agent Run logs. Parent graph queries and worker source reads covered the review. The runtime cause remains open. In the 2026-12-05 OSINT Suite run `cli-hierarchy-first`, the headless Codex worker reported the same failure after the parent verified a ready full nonpersistent linked-worktree index at `b880cc7` (18,667 nodes, 56,383 edges, unchanged clean porcelain). The worker used source fallback. See the run log and `launch-staging/cli-hierarchy-first` preflight.
 
-  2026-12-11 diagnosis: `env -u HOME -u CBM_CACHE_DIR codebase-memory-cli status --json` reproduces the exact `cache-resolve` message. `cbm_get_home_dir()` read only `HOME`/`USERPROFILE`, so `cbm_resolve_cache_dir()` returned NULL in `main_build_identity()` (`src/main.c`). Fixed in PR #43 (`fix/home-dir-passwd-fallback-20261211`) by falling back to `getpwuid_r(geteuid())->pw_dir`. Re-verify in a managed-terminal worker after merge; a worker with a read-only cache view then also needs PR #42 (or the `:workspace` profile).
+  2026-12-11 diagnosis: `env -u HOME -u CBM_CACHE_DIR codebase-memory-cli status --json` reproduces the exact `cache-resolve` message. `cbm_get_home_dir()` read only `HOME`/`USERPROFILE`, so `cbm_resolve_cache_dir()` returned NULL in `main_build_identity()` (`src/main.c`). Fixed in PR #43 (`fix/home-dir-passwd-fallback-20261211`) by falling back to `getpwuid_r(geteuid())->pw_dir`. That is the historical fix. Current behavior differs on Linux: `cbm_posix_home_dir()` reads only the local `/etc/passwd` (`cbm_linux_passwd_field`, `src/foundation/platform.c:626-645`) and does not call `getpwuid_r` (other POSIX hosts still do). An NSS-only account (no local passwd entry) without `HOME`, `USERPROFILE` or `CBM_CACHE_DIR` can therefore still fail cache resolution. Re-verify in a managed-terminal worker with a local passwd entry, and treat an NSS-only account as an open case; a worker with a read-only cache view then also needs PR #42 (or the `:workspace` profile).
 
   Reproduced in the 2026-12-05 Bifrost Luna runs (`bifrost-10709-explore-20261205`, `bifrost-virtual-traffic-20261205`, `bifrost-10710-profiles-20261205`). CLI `dev` indexed `/lump/apps/bifrost` at `7cb678c4189c9818b733baa545cb3d5d8e9006ba` in full mode with persistence off and unchanged Git porcelain. Parent `status --json` reported the exact root ready (235,952 nodes, 928,540 edges); the workers observed `secure CLI coordination could not be created (cache-resolve)` before their queries and used direct source reads. No change to daemon, cache root or allow-roots. Evidence is in the Agent Run logs.
 

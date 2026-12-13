@@ -453,7 +453,9 @@ Extend the existing own-image fingerprint cache with an L2 persisted table:
   upgrades. Invalid/zero entries are ignored. A file larger than the exact expected size is
   ignored (never partially parsed).
 - **Read validation**:
-  1. open `openat(runtime_dir_fd, "image-fingerprints", O_RDONLY | O_CLOEXEC | O_NOFOLLOW)`;
+  1. open `openat(runtime_dir_fd, "image-fingerprints", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)`
+     (`O_NONBLOCK` so a FIFO planted at that name cannot block the open before `fstat` rejects it,
+     as in the regular-file helper at `src/daemon/service.c:416`);
   2. `fstat`: regular file, `st_uid == geteuid()`, `(st_mode & 077) == 0`, exact size;
   3. read fully (read-only, no locks needed - rename gives atomic replacement);
   4. parse strictly; match the full key; copy the 65-byte digest.
@@ -474,11 +476,17 @@ Extend the existing own-image fingerprint cache with an L2 persisted table:
     `before == after` (the existing rule).
 - **Filesystem guard**: before lookup/store, check the image fd's filesystem:
   - Linux: `fstatfs(fd)` - skip for `NFS_SUPER_MAGIC`, `CIFS/SMB`, `FUSE_SUPER_MAGIC`,
-    `OVERLAYFS` only if `st_ino` is unstable (overlay is usually fine; NFS/SMB/FUSE are the
-    unsafe ones);
+    `EXFAT_SUPER_MAGIC`, `OVERLAYFS` only if `st_ino` is unstable (overlay is usually fine; NFS/SMB/FUSE are the
+    unsafe ones). exFAT is skipped on Linux too: its timestamps advance in 10 ms steps, so the
+    nanosecond fields are usually nonzero and the non-zero check below does not exclude it, yet
+    a same-size rewrite within one step can leave mtime and ctime unchanged;
   - macOS: `fstatfs` + `f_fstypename` ("nfs", "smbfs", "autofs", "webdav", ...);
-  - Windows: `GetVolumeInformationW` for the volume of the image handle - skip network shares
-    and FAT/exFAT (no reliable ChangeTime).
+  - Windows: `GetVolumeInformationW` for the volume of the image handle gives the filesystem
+    name - skip FAT/exFAT (no reliable ChangeTime). That call does not identify network drives,
+    so also run a remote-volume check (`GetDriveTypeW` on the volume root returning
+    `DRIVE_REMOTE`, plus a UNC-path check on the final path) and skip network shares. If either
+    check fails or returns an unknown result, treat it as a cache miss (skip the persisted
+    layer).
   - Require nanosecond fields non-zero on POSIX; otherwise skip the persisted layer.
 - **Fallback**: any error (missing dir, read-only FS, EACCES, corrupt file, wrong owner,
   symlink) means "miss" and the full hash runs. A command must never fail because the cache
@@ -585,7 +593,11 @@ These are end-to-end through the real CLI, in a private `CBM_RUNTIME_DIR`/`CBM_C
    builds at two paths never share an entry.
 5. **Corruption**: truncate/garble the cache file -> command still succeeds and rehashes.
 6. **Hostile cache**: symlink, wrong owner, mode 0644 -> ignored, no crash.
-7. **Read-only runtime dir**: `chmod 500` -> commands still succeed (slower).
+7. **Unwritable runtime dir**: commands still succeed (slower) when cache writes fail. Do not
+   use `chmod 500`: endpoint setup restores an owned runtime directory to 0700
+   (`src/daemon/ipc.c:2227-2240`). Use a fixture that keeps directory access but fails the
+   write, such as a read-only bind mount (or a full size-limited tmpfs) over the runtime dir.
+   Also check that a FIFO at `image-fingerprints` falls back without hanging.
 8. **Default output unchanged**: `--version`, `--help` and every command's stdout without
    new flags must be byte-identical to the pre-change outputs.
 9. **Cohort isolation**: existing `daemon_version` / `version_cohort` scenarios still pass;

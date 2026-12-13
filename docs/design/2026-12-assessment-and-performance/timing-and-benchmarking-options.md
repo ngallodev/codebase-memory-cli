@@ -342,9 +342,13 @@ For `index`, the object carries the already-computed pipeline breakdown plus the
 - Index pipeline fields: `cbm_pipeline_get_metrics` (`src/pipeline/pipeline.c:1873`) is already
   called by `index_write_metrics` (`src/operations/index.c:90-91`); reuse the same call in
   `index_fill_run_response` (`index.c:876`) when the new `timings` arg is true.
-- Queue/lock: stamp `wait_started_ms` in `application_mutation_begin_internal`
-  (`src/daemon/application.c:1476-1552`) and carry the value into the index operation result
-  (or log/return it), replacing the hardcoded zeros at `index.c:125-126`.
+- Queue/lock: `application_mutation_begin_internal` (`src/daemon/application.c:1476-1552`)
+  today takes one `wait_started_ms` stamp that spans both the in-process conflict wait and the
+  file-lock wait, and logs the combined duration only after an in-process conflict. That cannot
+  supply both `queue_ms` and `lock_ms`. Measure them separately: stamp the in-process conflict
+  wait (queue) and the file-lock acquisition (lock) with their own start and end times, and
+  carry both values into the index operation result, replacing the hardcoded zeros at
+  `index.c:125-126`.
 
 **Cross-platform.** Fully covered by `cbm_now_ns()` (QPC / mach / CLOCK_MONOTONIC). No new
 platform code.
@@ -401,7 +405,9 @@ JSON (stdout, stable key order):
   "binary": {"version": "0.11.0", "sha256": "…", "kind": "dev"},
   "environment": {"os": "linux", "arch": "x86_64", "nproc": 16, "clock": "CLOCK_MONOTONIC"},
   "project": "…",
-  "workload": {"ops": ["search", "snippet"], "repeats": 20, "warmup": 3, "query_sha256": "…"},
+  "repository": {"commit": "…", "dirty": false},
+  "workload": {"ops": ["search", "snippet"], "repeats": 20, "warmup": 3, "query_sha256": "…",
+               "symbol": "…", "file": "…"},
   "memory": {"rss_before_bytes": 0, "rss_after_bytes": 0, "peak_rss_bytes": 0},
   "results": {
     "search":  {"n": 20, "min_ms": 12, "p50_ms": 14, "p90_ms": 19, "p99_ms": 22, "max_ms": 23, "mean_ms": 15.2, "stddev_ms": 2.1},
@@ -416,6 +422,12 @@ JSON (stdout, stable key order):
   }
 }
 ```
+
+Comparison validity: the verdict compares only runs with the same `repository.commit` and
+the same workload identity (`ops`, `repeats`, `query_sha256`, `symbol`, `file`), as
+`docs/PERFORMANCE_BASELINE.md` requires (same repository commit; same harness parameters; reject
+or rerun on mismatch). A baseline whose revision or workload differs is rejected with an explicit
+error instead of producing a `release-blocking` verdict.
 
 Percentiles: nearest-rank on the sorted samples, documented in the schema. Classes follow
 `docs/PERFORMANCE_BASELINE.md:191-198` (`noise` < 5 %, `investigate` 5-15 %, `blocking` > 15 %).
@@ -811,7 +823,12 @@ surfaces prove insufficient.
 
 **Phase 0 - Plumbing (S)**
 1. Wire `cbm_diag_record_query` at `cbm_operation_execute` (`execute.c:33`); define it as one
-   record per tool call, in microseconds.
+   record per tool call, in microseconds. Scope: daemon operations only. Local-read commands run
+   in the CLI process (`src/main.c:1057-1058`, `src/main.c:1100`) while the diagnostics writer
+   runs in the daemon (`src/daemon/host.c:1203`), so recording there updates the CLI process's
+   own counters, not the daemon snapshot. Local-read measurements are not part of the daemon
+   counters unless a later step defines a sink for them (for example a CLI-side diagnostics
+   write); until then, state this limit wherever the counters are reported.
 2. Fill `queue_ms`/`lock_ms` from `application_mutation_begin_internal`
    (`application.c:1476-1552`).
 3. Add `wall_times`/`memory` to the index response behind `timings: true` (safe default).

@@ -3,10 +3,13 @@
 > **Review correction (2026-12-13).** The unsafe-libc counts in this report
 > (412 `strcpy(`, 656 `sprintf(`, 60 `gets(`, 6 `scanf(`) are substring
 > matches: they include names such as `snprintf(`, `fgets(` and prefixed
-> helpers. Whole-word counts at the indexed commit `f2b5428a`
-> (`git grep -ow`) are `strcpy` 0, `sprintf` 2, `gets` 0, `scanf` 0. Zero
-> `CALLS` edges to these functions is therefore correct; there is no
-> resolution gap. The rest of the report was spot-checked and stands.
+> helpers. Counted as direct calls in first-party sources (`src/`, `internal/cbm/`
+> excluding vendored grammars and generated tables) at the indexed commit
+> `f2b5428a`, the numbers are `strcpy(` 6, `sprintf(` 0, `gets(` 0, `scanf(` 0;
+> the whole-word `sprintf` hits are comments and builtin-name tables. Zero
+> `CALLS` edges to these functions is expected, because libc callees have no
+> nodes, and the report body no longer presents the substring counts as calls.
+> The rest of the report was spot-checked and stands.
 
 Follow-up to the repo-insights report. Four questions, measured against the indexed graph of this project (main checkout, full-mode index, project `<project>`) and hand-checked against the exact indexed source commit. Absolute paths are replaced with `<repo>`; qualified names are abbreviated after the project prefix.
 
@@ -18,7 +21,7 @@ Follow-up to the repo-insights report. Four questions, measured against the inde
 
 **Q1 — inefficient code.** The per-call loop nesting is extracted (`CBMCall.loop_depth`, `internal/cbm/cbm.h:463`, set at `internal/cbm/extract_calls.c:5179`) but it is **not stored** on `CALLS` edges. Stored `CALLS` properties are `callee, confidence, strategy, candidates, line, args` (plus generated `url_path`/`via`). The exact change is small: append `loop_depth` and `branch_depth` in the two shared edge-property builders. Meanwhile, caller-level `loop_depth` is too coarse: of 15 string-library call sites checked, all 15 were genuinely inside loops but only 2 were clearly avoidable work; of 15 store/DB call sites, 1 was an actionable production repeat-query pattern and 14 were tests; of 15 file-I/O sites, 0 were actionable. `transitive_loop_depth` is a worst-case path metric: the top 20 values are compressed into 37–39 while own loop depth is 0–3, and `main` (37) simply inherits the depth of `handle_subcommand` (37) through a call that is not in a loop. A calibrated metric is feasible after the one-property change, and a cheap partial fix (`transitive_loop_depth − loop_depth`, plus reporting own loop depth) works today.
 
-**Q2 — potential bugs.** The graph supports *risk ranking* well today: complexity × churn × fan-in × missing direct test link produces a defensible top list (`cbm_resolve_func_name` 1,022, `BrowserChatDock` 877, `c_process_statement` 778, `rust_eval_expr_type` 768). It also detects recursion risk (`recursive` + high complexity: 15 functions, mostly LSP) and flags `unguarded_recursion` (15 rows, but at least one is guarded by a depth cap, so it is a candidate list, not a verdict). It **cannot** detect unchecked error returns, null dereference, use-after-free, double free, buffer overflow, off-by-one, races or integer overflow: the graph has no value-flow, aliasing or per-expression types. Unsafe libc calls are also invisible: the graph has **0** `CALLS` edges to `strcpy`/`sprintf`/`gets`, while the indexed source contains 412 `strcpy(`, 656 `sprintf(`, 60 `gets(` and 6 `scanf(` occurrences. That is a resolution gap, not a clean bill of health.
+**Q2 — potential bugs.** The graph supports *risk ranking* well today: complexity × churn × fan-in × missing direct test link produces a defensible top list (`cbm_resolve_func_name` 1,022, `BrowserChatDock` 877, `c_process_statement` 778, `rust_eval_expr_type` 768). It also detects recursion risk (`recursive` + high complexity: 15 functions, mostly LSP) and flags `unguarded_recursion` (15 rows, but at least one is guarded by a depth cap, so it is a candidate list, not a verdict). It **cannot** detect unchecked error returns, null dereference, use-after-free, double free, buffer overflow, off-by-one, races or integer overflow: the graph has no value-flow, aliasing or per-expression types. Libc callees have no nodes, so the graph has **0** `CALLS` edges to `strcpy`/`sprintf`/`gets`/`scanf`, and an unsafe-libc query cannot be answered from edges. The earlier 412/656/60/6 counts were substring matches (`snprintf(`, `fgets(` and similar), not calls, and are withdrawn. Counted as direct first-party calls at the indexed commit, the exposure is small: 6 `strcpy(` calls (copies of a literal or a length-checked source into a sized buffer), and no `sprintf(`, `gets(` or `scanf(` calls; the whole-word `sprintf` hits are comments and builtin-name tables. This is a limit of the graph, not evidence of a large unsafe-call population; use `source-search` for these names.
 
 **Q3 — memory leaks.** An alloc/free pairing heuristic over the graph flags almost everything and has near-zero precision as a leak detector: of 15 candidates hand-checked, 0 were confirmed leaks (14 were ownership-transfer or correctly freed, 1 initially suspicious error path is cleaned by its caller). The reason is structural: ownership transfer is invisible to the graph. `scripts/lint-memory-core.py` is a different tool entirely — an allocator ratchet (raw `malloc`/`free`/`strdup` counts per file against a baseline), not a leak checker. For actual leaks, ASan/LSan/valgrind or the clang static analyzer remain the right instruments; the graph is useful only for triage, ownership maps and ranking.
 
@@ -58,6 +61,8 @@ Follow-up to the repo-insights report. Four questions, measured against the inde
 ```
 tld(id) = max(loop_depth(id), max over CALLS edges e of (e.loop_depth + tld(callee(e))))
 ```
+
+Call-site depth must survive edge deduplication. The graph buffer keys CALLS edges by source, target and type and keeps one property set per key, preferring higher confidence and then the earlier line (`src/graph_buffer/graph_buffer.c:202-220`, `edge_props_should_replace`). If A calls B before a loop and again inside it, the kept edge may carry the shallower depth, and the recurrence would understate the worst case. Either aggregate the maximum `loop_depth` (and `branch_depth`) across the merged call sites in the edge-property merge, or have the closer record the per-key maximum before the edge is inserted. The recurrence relies on this maximum, not on the kept call site's depth.
 
 This propagates only through calls actually made inside loops, while preserving the callee's own worst case for calls made outside loops. It uses the same `cbm_alloc` arrays and needs no SQL schema change (edge properties are JSON), but it changes edge payloads, so the graph-content digest and any test-impact receipt baselines change and must be regenerated. Documenting the new properties belongs next to the existing edge list (`src/cli/cli.c:1927-1929`).
 
@@ -176,7 +181,7 @@ risk = complexity × ln(1 + fan_in) × ln(1 + churn) × (direct TESTS edge ? 0.2
 | `unguarded_recursion` flag | `MATCH (n) WHERE n.unguarded_recursion = true` | 15 rows (`r_collect_imports` 13, `doc_links_msbuild.st_union` 13, `path_alias.find_alias_files` 10, `pass_complexity.tld_dfs` 9, …) | **Candidate list only.** `tld_dfs` is guarded by `depth > CBM_TLD_MAX_DEPTH` (`pass_complexity.c:262-264`), so the flag is a false positive there. |
 | Allocation/free imbalance | see Q3 | 25 allocator callers; 0 confirmed leaks in 15 checks | **Low precision** (see §4). |
 | In-loop allocation / linear scan | `n.alloc_in_loop`, `n.linear_scan_in_loop` | 15 allocation-in-loop functions ranked | **Detectable fact**, needs cost context (Q1). |
-| Unsafe libc calls (`strcpy`, `sprintf`, `gets`, …) | `MATCH (a)-[:CALLS]->(b) WHERE b.name IN [...]` | **0 edges**, while the indexed source has 412 `strcpy(`, 656 `sprintf(`, 60 `gets(`, 6 `scanf(` occurrences | **Not detectable today** — a resolution gap, not an absence of risk. |
+| Unsafe libc calls (`strcpy`, `sprintf`, `gets`, …) | `MATCH (a)-[:CALLS]->(b) WHERE b.name IN [...]` | **0 edges**; libc callees have no nodes. Direct first-party calls at the indexed commit: 6 `strcpy(`, none of `sprintf(`/`gets(`/`scanf(` (the 412/656/60/6 counts were substring matches; the whole-word `sprintf` hits are comments and name tables) | **Not detectable from edges**, and the real population is small. Use `source-search`. |
 | Process execution (`system`, `popen`, `exec*`) | same shape | 1 edge (a test calling `execv`) | **Mostly not resolvable**; libc callees have no nodes. |
 | Ignored return values | would need assignment/return-use information | not stored | **Not possible as graph dataflow**; only a source-text heuristic is possible. |
 | TODO/FIXME/BUG markers | `source-search` | text available | Not graph; use `source-search`. |
@@ -299,24 +304,28 @@ CREATE TABLE evidence_findings (
   start_col INTEGER DEFAULT 0,
   symbol_qn TEXT DEFAULT '',
   resolution TEXT DEFAULT 'unmapped',  -- exact|range|name|ambiguous|unmapped|stale
-  fingerprint TEXT DEFAULT '', properties_json TEXT DEFAULT '{}',
-  UNIQUE(run_id, fingerprint)
+  fingerprint TEXT DEFAULT '', properties_json TEXT DEFAULT '{}'
 );
+CREATE UNIQUE INDEX evidence_findings_fp ON evidence_findings(run_id, fingerprint)
+  WHERE fingerprint != '';
 CREATE TABLE evidence_frames (          -- profile stacks / sanitizer stacks
-  run_id INTEGER NOT NULL, sample_id INTEGER NOT NULL, frame INTEGER NOT NULL,
+  run_id INTEGER NOT NULL REFERENCES evidence_runs(id) ON DELETE CASCADE,
+  sample_id INTEGER NOT NULL, frame INTEGER NOT NULL,
   symbol_qn TEXT DEFAULT '', file_path TEXT DEFAULT '', line INTEGER DEFAULT 0,
   self_ns INTEGER DEFAULT 0, total_ns INTEGER DEFAULT 0,
   resolution TEXT DEFAULT 'unmapped',
   PRIMARY KEY (run_id, sample_id, frame)
 );
 CREATE TABLE evidence_samples (         -- aggregated profile rows
-  run_id INTEGER NOT NULL, symbol_qn TEXT NOT NULL,
+  run_id INTEGER NOT NULL REFERENCES evidence_runs(id) ON DELETE CASCADE,
+  symbol_qn TEXT NOT NULL,
   samples INTEGER DEFAULT 0, self_ns INTEGER DEFAULT 0, total_ns INTEGER DEFAULT 0,
   bytes INTEGER DEFAULT 0,
   PRIMARY KEY (run_id, symbol_qn)
 );
 CREATE TABLE evidence_benchmarks (
-  run_id INTEGER NOT NULL, name TEXT NOT NULL, symbol_qn TEXT DEFAULT '',
+  run_id INTEGER NOT NULL REFERENCES evidence_runs(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, symbol_qn TEXT DEFAULT '',
   unit TEXT DEFAULT '', value REAL, iterations INTEGER DEFAULT 0, cv REAL DEFAULT 0,
   properties_json TEXT DEFAULT '{}',
   PRIMARY KEY (run_id, name)
@@ -328,13 +337,15 @@ CREATE INDEX evidence_runs_project ON evidence_runs(project, kind, created_at);
 CREATE INDEX evidence_samples_run ON evidence_samples(run_id, symbol_qn);
 ```
 
-A run row is the unit of retention and deletion, matching the existing whole-run eviction semantics.
+A run row is the unit of retention and deletion, matching the existing whole-run eviction semantics. All four child tables (findings, frames, samples, benchmarks) reference `evidence_runs(id)` with `ON DELETE CASCADE`, so deleting a run removes every child row; the store already runs with `PRAGMA foreign_keys = ON` (`src/store/store.c:771`). Findings uniqueness is a partial index over non-empty fingerprints, so a run keeps several findings that have no fingerprint; findings with a fingerprint stay unique within a run.
 
 #### 5.2.4 Mapping evidence to graph nodes
 
 The mapper is the load-bearing part. It must be conservative and auditable:
 
-1. **Freshness gate.** Compare the run's `source_sha` with `index_checkout.indexed_checkout_sha` (`src/store/store.c:520-527`). Equal → `fresh`. Empty → `unverified`. Different → `stale`: store the raw location, set `resolution='stale'`, and do not attach blast radius or test linkage, because a line in another commit can point at a different function. If the file hash matches `file_hashes.sha256` for the changed file, a per-file exception is defensible; otherwise refuse. This is exactly the failure I hit measuring: the index was at `f2b5428a` while the checkout was `09cfdc2d`.
+1. **Freshness gate.** Compare the run's `source_sha` with `index_checkout.indexed_checkout_sha` (`src/store/store.c:520-527`). Equal → `fresh`. Empty → `unverified`. Different → `stale`: store the raw location, set `resolution='stale'`, and do not attach blast radius or test linkage, because a line in another commit can point at a different function. If the file hash matches `file_hashes.sha256` for the changed file, a per-file exception is defensible; otherwise refuse.
+
+   Equal SHAs are not enough for `fresh`. The pipeline records the HEAD SHA in `index_checkout` even when the worktree is dirty (`src/pipeline/pipeline.c:4257-4258`), while extraction reads worktree files (`src/pipeline/pass_parallel.c:1006`), so evidence for a clean commit can match a graph built from edited files. Mark an equal-SHA match `fresh` only when the indexed contents are known to match the commit (clean worktree at index time, or evidence file hashes equal `file_hashes.sha256`); otherwise mark it `unverified`, which keeps the stale-evidence rule: no blast radius or test linkage is attached. This is exactly the failure I hit measuring: the index was at `f2b5428a` while the checkout was `09cfdc2d`.
 2. **File + line → symbol.** `SELECT ... FROM nodes WHERE project=? AND file_path=? AND start_line<=? AND end_line>=? ORDER BY (end_line-start_line) ASC LIMIT 2`. One row → `resolution='range'` (exact span). Tie or multiple → `ambiguous` with candidates recorded in properties. None → step 3.
 3. **Symbol name → node.** Exact `qualified_name` → `exact`. Otherwise unique `name` → `name`. Multiple → `ambiguous`.
 4. **Mangled/profile names.** Strip leading `_`, parameter lists, template arguments and clone suffixes; use `signature`, `param_count` and `param_types` to disambiguate overloads. A frame with a file/line is preferred over a bare name.

@@ -227,7 +227,7 @@ Human output: one table per requested ranking with columns `rank metric value sy
 
 **Who.** Developer, maintainer, reviewer.
 
-**Data needed.** Existing `CALLS`, `CALL_REFERENCE`, `USAGE`, `TESTS`, `HTTP_CALLS`, `HANDLES`, `is_entry_point`, `is_exported`, `is_test`, Route nodes, plus `index_unresolved_candidates` and `observed_calls`. The reachability computation is new, but it can use the existing fixpoint walk (`store_impact.h:1-15`) in the reverse direction from the entry set.
+**Data needed.** Existing `CALLS`, `CALL_REFERENCE`, `USAGE`, `TESTS`, `HTTP_CALLS`, `HANDLES`, `is_entry_point`, `is_exported`, `is_test`, Route nodes, plus `index_unresolved_candidates` and `observed_calls`. The reachability computation is new, but it can reuse the existing fixpoint walk (`store_impact.h:1-15`), but that walk runs callee-to-caller, so it must be run in the opposite, caller-to-callee direction starting at the entry set (for `main -> A -> B`, reach `A` and `B`). Running it unchanged from `main` would return only callers of `main` and report reachable functions as unreachable.
 
 **CLI.**
 ```text
@@ -236,7 +236,7 @@ codebase-memory-cli assess dead [--path src/] [--kinds function,method,class]
 ```
 Human: grouped by reason (`unreferenced`, `test-only`, `doc-only`, `unreachable-from-entry`, `dynamic-only`) with counts and samples. JSON: `{"groups":[{"reason":"unreachable-from-entry","count":123,"samples":[...]}],"totals":{...}}`.
 
-**Cost and scaling.** One reverse BFS/fixpoint from the entry set: O(V+E) time, O(V) memory. On this index the impact walk over 115k `CALLS` edges is seconds. For very large graphs, seed by directory or use the bounded `max_hops` policy.
+**Cost and scaling.** One caller-to-callee BFS/fixpoint from the entry set (the reverse of the existing impact walk's callee-to-caller direction): O(V+E) time, O(V) memory. On this index the impact walk over 115k `CALLS` edges is seconds. For very large graphs, seed by directory or use the bounded `max_hops` policy.
 
 **Accuracy limits and false positives.** Static analysis cannot see reflection, function pointers, plugin loading, external consumers of an exported API, or calls the resolver missed. The report must phrase results as candidates, show which evidence tier applies, cross-check `index_unresolved_candidates` and observed calls, and include coverage gaps. "No inbound edge" is not "safe to delete".
 
@@ -468,11 +468,11 @@ Human: `exported documented 41% (1,203/2,934)`, per-module table, `doc → code 
 
 **Who.** Maintainer, CI, performance engineer.
 
-**Data needed.** Existing: the index metrics JSON with `discovery_ms`, `index_ms`, `staging_ms`, `publish_ms`, `worker_peak_rss_bytes`, `worker_aggregate_rss_bytes`, files, definitions, edges, database bytes (`index.c:95-135`; `pipeline.h:36-41`), `status --json`, `coverage`, `schema`, and the per-run coverage log (`index.c:775-800`). `docs/PERFORMANCE_BASELINE.md` already specifies the reproducibility contract (binary hash, commit, machine, cache state).
+**Data needed.** Existing: the index metrics JSON with `discovery_ms`, `index_ms`, `staging_ms`, `publish_ms`, `worker_peak_rss_bytes`, `worker_aggregate_rss_bytes`, files, definitions, edges, database bytes (`index.c:95-135`; `pipeline.h:36-41`), `status --json`, `coverage`, `schema`, and the per-run coverage log (`index.c:775-800`). Timing and RSS are written only when an index run is given `metrics_out` (`index_write_metrics`, `src/operations/index.c:86-91`); a normal index does not persist them, and the daemon last-job record holds only state, timestamps and error (`src/daemon/application.c:180-189`). A project-only `assess index` therefore cannot recover phase timing or RSS from an existing index. It must either accept a saved metrics artifact (`--metrics FILE`, the `metrics_out` output) or the index path must first persist those values; when neither exists, report the timing and RSS fields as `unavailable`, and compute only the fields that come from the index itself (counts, histograms, coverage). `docs/PERFORMANCE_BASELINE.md` already specifies the reproducibility contract (binary hash, commit, machine, cache state).
 
 **CLI.**
 ```text
-codebase-memory-cli assess index [--project P] [--json] [--baseline FILE] [--compare]
+codebase-memory-cli assess index [--project P] [--json] [--metrics FILE] [--baseline FILE] [--compare]
 ```
 Human: a compact table `phase ms`, `memory MB`, `counts`, `languages`, `coverage`, `zero edge types` (for example `SIMILAR_TO 0 (fast mode)`), `delta vs baseline`. JSON: the metrics object plus `{"schema":{"labels":22,"edge_types":25},"zero_edge_types":[...],"coverage":{...},"baseline_delta":{...}}`.
 
