@@ -14001,12 +14001,12 @@ int cbm_cmd_update(int argc, char **argv) {
     for (int i = 0; i < argc; i++) {
         if (argv && argv[i] && (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)) {
             printf("Usage: codebase-memory-cli update [-y|-n] [--dry-run] [--force]\n\n"
-                   "Updates the codebase-memory-cli executable and CLI-owned agent assets.\n\n"
+                   "Prints the install-script command that updates codebase-memory-cli.\n"
+                   "The update runs from that script, not from this process.\n\n"
                    "Options:\n"
-                   "  --dry-run     Show what would change, change nothing\n"
-                   "  --force       Update even when the installed version looks current\n"
-                   "  -n, --no      Decline prompts\n"
-                   "  -y, --yes     Do not prompt\n"
+                   "  -y, -n, --yes, --no, --dry-run, --force\n"
+                   "                Accepted so existing scripts keep working; they do\n"
+                   "                not change what is printed\n"
                    "  -h, --help    Show this help and exit\n");
             return 0;
         }

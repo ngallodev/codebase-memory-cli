@@ -1328,7 +1328,7 @@ static int main_run_allow_root(int argc, char **argv) {
                    "Options:\n"
                    "  --approve-sensitive  Record this root even if it is flagged sensitive\n"
                    "  --approve-broad      Record this root even if it is refused as too broad\n"
-                   "  --approve-manifest   Approve the manifest shipped by the project at <path>\n"
+                   "  --approve-manifest   Approve the manifest shipped by <project>\n"
                    "  --list               List recorded roots\n"
                    "  -h, --help           Show this help and exit\n");
             return 0;
@@ -1459,7 +1459,12 @@ static int handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *
         for (int i = first_command + SKIP_ONE; i < argc; i++) {
             if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
                 printf("Usage: codebase-memory-cli daemon start [--open] [--port=N] | stop | "
-                       "status [--json]\n");
+                       "status [--json]\n\n"
+                       "Options:\n"
+                       "  --open        start: enable the UI and open it in a browser\n"
+                       "  --port=N      start: enable the UI on port N\n"
+                       "  --json        status: print machine-readable output\n"
+                       "  -h, --help    Show this help and exit\n");
                 return 0;
             }
         }

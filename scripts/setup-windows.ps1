@@ -267,5 +267,5 @@ if ($FromSource) {
     Write-Host ""
     Write-Host "  To uninstall:" -ForegroundColor White
     Write-Host "    Remove-Item -Recurse -Force '$InstallDir'"
-    Write-Host "    Remove-Item -Recurse -Force `"$env:LOCALAPPDATA\codebase-memory-mcp`"  # legacy-compatible graph database location"
+    Write-Host "    Remove-Item -Recurse -Force `"$env:USERPROFILE\.cache\codebase-memory-cli`"  # graph database, logs and config (default cache; CBM_CACHE_DIR overrides)"
 }
