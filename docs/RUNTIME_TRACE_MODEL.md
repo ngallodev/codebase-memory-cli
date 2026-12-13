@@ -51,11 +51,15 @@ accepts an optional run `label` (default `unlabeled`). Each trace item permits `
 (a call path of qualified names, caller first), `caller`, `callee`, and `count`. The
 handler opens the project store for writing and, in one transaction, stores only
 pairs and paths whose endpoints all resolve to indexed symbols, in `observed_calls`
-and `observed_paths` keyed by qualified name and run label. When the run cap is
-exceeded, whole oldest runs are evicted. It returns `status="stored"` with `label`,
+and `observed_paths` keyed by qualified name and run label. When the project holds
+more than 200,000 observed pairs, whole runs are evicted, oldest label first, so no
+run is left partially recorded. If the current run alone exceeds the cap, it can be
+evicted too. It returns `status="stored"` with `label`,
 `pairs_stored`, `paths_stored`, `pairs_unmatched`, `unmatched_sample` (up to 10
 unresolved names), and `pair_total`, plus `malformed` and `evicted_runs` when they
-apply.
+apply. `pairs_stored` and `paths_stored` count what this call wrote before
+eviction; when `evicted_runs` is non-zero, read `pair_total` for what the project
+still retains.
 
 The existing trace helper surface can extract `service.name`, HTTP method, HTTP path,
 HTTP status, span kind, duration, URL path, and p99. Verified span-kind values are:

@@ -138,7 +138,10 @@ missing file has `status` set to `missing_path` and `recommended_action` set to
 `status` is `coverage_unavailable`; other statuses include `partial`,
 `unusable`, `excluded`, `skipped`, `no_recorded_issue`, `outside_project`, and
 `invalid_path`. Coverage can return a successful exit status for a report
-containing missing files, so automation should check each path's status.
+containing missing files, so automation should check each path's `status`,
+`freshness`, and `recommended_action`. A changed file can report
+`status=no_recorded_issue` with `freshness=metadata_changed` and
+`recommended_action=read_source_and_reindex`; treat that as stale evidence.
 
 `trace --limit` caps the combined page size. With `--direction both`, callees
 come first. Pass the response's `next_cursor` as `--cursor` with the original
@@ -256,10 +259,11 @@ CLI-owned agent hooks.
 
 Manual release candidates published on GitHub appear under
 [Releases](https://github.com/ngallodev/codebase-memory-cli/releases) as
-prereleases. The first fork release candidate is `v0.11.0-rc.1`, a GitHub
-prerelease with Linux, Windows, and macOS archives. Choose the archive for your
-platform from the tagged release. The default setup scripts track stable
-releases.
+prereleases. The first fork release candidate is planned as `v0.11.0-rc.1`,
+with Linux, Windows, and macOS archives. Choose the archive for your platform
+from the tagged release. The default setup scripts download the latest stable
+release; the fork has not published one yet, so until it does they fail and you
+should install from source (above) or from a release-candidate archive.
 
 To install without downloading anything, extract a Windows release zip and run
 the `install-windows.ps1` inside it; it also adds an entry to Settings > Apps for

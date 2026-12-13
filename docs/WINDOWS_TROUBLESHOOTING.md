@@ -2,6 +2,8 @@
 
 This page collects known Windows-specific symptoms, with the version range each affects, confirmed workarounds, and links to the canonical tracking issues.
 
+Version ranges and issue numbers refer to upstream `codebase-memory-mcp` releases, which install `codebase-memory-mcp.exe`. On those releases, run `codebase-memory-mcp` wherever this page says `codebase-memory-cli`. This fork ships `codebase-memory-cli.exe` at version 0.11.0.
+
 ## Non-ASCII paths in CBM_CACHE_DIR or CBM_ALLOWED_ROOT
 
 **Symptom:** Configuration appears not to persist, the config database cannot be opened (`error: cannot open config database`), or repositories inside `CBM_ALLOWED_ROOT` are rejected during indexing.
@@ -48,7 +50,7 @@ This page collects known Windows-specific symptoms, with the version range each 
 
 **Affected versions:** v0.9.x and earlier detect OpenCode only through `opencode` on PATH. v0.10.0 also detects its configuration (the config file, `%USERPROFILE%\.config\opencode\`, or `OPENCODE_CONFIG_DIR`), and v0.12.0 also detects its data folder `%USERPROFILE%\.local\share\opencode\`, which the OpenCode CLI and the Desktop app both create, so detection no longer depends on PATH. In v0.12.1 and earlier, a PATH longer than 4 KB hides every CLI from detection, and npm, mise and scoop shim folders are not searched; both are fixed after v0.12.1 (#2381).
 
-**Workaround:** On v0.12.0 or newer, start OpenCode once (CLI or Desktop app) so that its data folder exists, then re-run `codebase-memory-cli install`. On v0.10.x or v0.11.0, make sure `%USERPROFILE%\.config\opencode\` exists (or point `OPENCODE_CONFIG` at an existing config file, or `OPENCODE_CONFIG_DIR` at an existing folder), then re-run `codebase-memory-cli install`. On v0.9.x, `opencode` must be on PATH; upgrading with `install.ps1` is the simpler fix.
+**Workaround:** On v0.12.0 or newer, start OpenCode once (CLI or Desktop app) so that its data folder exists, then re-run `codebase-memory-cli install`. On upstream v0.10.x or v0.11.0, make sure `%USERPROFILE%\.config\opencode\` exists (or point `OPENCODE_CONFIG` at an existing config file, or `OPENCODE_CONFIG_DIR` at an existing folder), then re-run `codebase-memory-mcp install` (`codebase-memory-cli install` on this fork). On v0.9.x, `opencode` must be on PATH; upgrading with `install.ps1` is the simpler fix.
 
 **Tracking:** #1167.
 

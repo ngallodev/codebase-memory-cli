@@ -196,7 +196,7 @@ These environment variables affect runtime behavior:
 
 | Variable | Default | Description |
 |---|---|---|
-| `CBM_ALLOWED_ROOT` | *(unset)* | Confine `index` to paths within this directory. When set, a `repo_path` that resolves (after symlink / `..` resolution) outside this root is refused, and the same check now applies to the graph UI's `POST /api/index` route rather than only to one request path. Unset imposes no *containment* restriction — but see the always-on limits below, which apply whether or not this is set. Useful when agentic callers operate in a repository and indexing scope must remain human-controlled. |
+| `CBM_ALLOWED_ROOT` | *(unset)* | Confine `index` to paths within this directory or within a root recorded with `codebase-memory-cli allow-root`. Recorded grants are allowed roots too, so a grant can permit a path outside `CBM_ALLOWED_ROOT`. When the variable is set or any grant exists, a `repo_path` that resolves (after symlink / `..` resolution) outside every allowed root is refused; the same check applies to the graph UI's `POST /api/index` route. With the variable unset and no grants recorded, there is no *containment* restriction — but see the always-on limits below, which apply either way. Useful when agentic callers operate in a repository and indexing scope must remain human-controlled. |
 | `CBM_CACHE_DIR` | `~/.cache/codebase-memory-cli` | Override the cache directory used for indexes, `_config.db`, and UI `config.json`. CBM resolves `~` from `HOME`, then `USERPROFILE`. On Windows it then tries the complete `HOMEDRIVE`+`HOMEPATH` pair, then the process token's profile directory. On POSIX, with both unset or empty, it uses the effective user's passwd home (from local `/etc/passwd` on Linux). |
 | `CBM_DIAGNOSTICS` | `false` | Enable periodic `snapshot.json` and retained `trajectory.ndjson` below a fresh owner-private directory in the system temp directory. The daemon records the randomized paths in the `diagnostics.start` discovery record (a single JSON line) in `${CBM_CACHE_DIR}/logs/cbm-daemon.log`; that one record is emitted even when `CBM_LOG_LEVEL` suppresses ordinary logging, so the paths always remain discoverable. |
 | `CBM_DOWNLOAD_URL` | GitHub releases | Override the update download URL. |
@@ -248,9 +248,11 @@ with the same build and cache path before entering the sandbox.
 
 A cache root that is already owner-only (`0700`) is accepted on a read-only
 mount without a write: the permission check only tightens a directory whose
-mode differs. A looser mode is still refused. For read-only locks, an
-owner-only lock directory may be `0500` when the mount removed the owner write
-bit; lock files themselves must still be exactly `0600`.
+mode differs. A looser mode, or `0500`, is still refused, so set the cache root
+to `0700` before the mount becomes read-only. The runtime lock directory must
+also be `0700` when the CLI starts and adopts it; only after adoption is `0500`
+tolerated, if the owner write bit is removed while the CLI runs. Lock files
+themselves must still be exactly `0600`.
 
 ### Windows: permission refusal
 
