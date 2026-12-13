@@ -100,6 +100,16 @@ failures return a non-zero exit status.
 | `snippet SYMBOL` | Retrieve exact source for a qualified symbol. |
 | `coverage [PATH]` | Check whether graph evidence covers a file/scope before relying on absence or completeness. |
 | `projects` | List indexed projects. |
+| `schema` | Describe graph labels and relationships. |
+| `query [QUERY]` | Run a Cypher graph query. |
+| `architecture` | Describe indexed architecture. |
+| `changes` | Show changed files and their impact. |
+| `source-search [PATTERN]` | Search source text with graph context. |
+| `outline [PATH]` | List indexed symbols in a source file. |
+| `delete-project [PROJECT]` | Delete an indexed project. |
+| `manage-adr` | Read and update the project ADR. |
+| `compare` | Compare two indexed project snapshots. |
+| `ingest-traces` | Accept runtime trace observations. |
 
 Use command-specific help for the complete schema-derived flags:
 
@@ -120,9 +130,18 @@ codebase-memory-cli coverage --paths src/main.c --paths src/cli/cli.c
 codebase-memory-cli coverage --scopes '["src/cli","src/operations"]'
 ```
 
-Each missing file has `status` set to `missing_path`. Coverage can return a
-successful exit status for a report containing missing files, so automation
-should check each path's status.
+Each path row carries `status`, `freshness`, and `recommended_action`. A
+missing file has `status` set to `missing_path` and `recommended_action` set to
+`verify_path`. `freshness` compares the file on disk with the indexed metadata
+(`metadata_match`, `metadata_changed`, `not_tracked`, `missing`,
+`outside_project`, or `unavailable`). When the recorded coverage cannot be trusted for a path,
+`status` is `coverage_unavailable`; other statuses include `partial`,
+`unusable`, `excluded`, `skipped`, `no_recorded_issue`, `outside_project`, and
+`invalid_path`. Coverage can return a successful exit status for a report
+containing missing files, so automation should check each path's `status`,
+`freshness`, and `recommended_action`. A changed file can report
+`status=no_recorded_issue` with `freshness=metadata_changed` and
+`recommended_action=read_source_and_reindex`; treat that as stale evidence.
 
 `trace --limit` caps the combined page size. With `--direction both`, callees
 come first. Pass the response's `next_cursor` as `--cursor` with the original
@@ -182,6 +201,11 @@ The skill preserves three evidence levels:
 
 `install` may place CLI-first skills and durable instructions for detected coding agents. It **never installs hooks** and does not create, migrate, or remove `codebase-memory-mcp` registrations or MCP-owned assets.
 
+For Codex, `install` writes CLI-only Scout, Verify, and Auditor profiles under
+`$CODEX_HOME/agents` (default `~/.codex/agents`). Profiles from older releases
+that embedded an MCP server table are migrated or removed when they still match
+known installer-owned content; edited or foreign profiles are preserved.
+
 Hooks are a separate, explicit opt-in surface. Install only `codebase-memory-cli`-owned lifecycle/context hooks with:
 
 ```sh
@@ -235,8 +259,11 @@ CLI-owned agent hooks.
 
 Manual release candidates published on GitHub appear under
 [Releases](https://github.com/ngallodev/codebase-memory-cli/releases) as
-prereleases. Choose the archive for your platform from the tagged release.
-The default setup scripts track stable releases.
+prereleases. The first fork release candidate is planned as `v0.11.0-rc.1`,
+with Linux, Windows, and macOS archives. Choose the archive for your platform
+from the tagged release. The default setup scripts download the latest stable
+release; the fork has not published one yet, so until it does they fail and you
+should install from source (above) or from a release-candidate archive.
 
 To install without downloading anything, extract a Windows release zip and run
 the `install-windows.ps1` inside it; it also adds an entry to Settings > Apps for
@@ -303,6 +330,10 @@ The upstream indexing engine is intentionally preserved through the CLI-first mi
 - change detection, architecture, Cypher, ADR, trace ingestion, and other operations exposed through the canonical CLI and its compatibility form.
 
 The first vertical slice does **not** rewrite the graph schema, parser pipeline, store format, or existing indexes.
+
+Index compatibility is versioned. The current semantic index version is 26;
+an index written by an older version is rebuilt by the next `index` run rather
+than reused.
 
 ### Shared graph artifact
 

@@ -196,8 +196,8 @@ These environment variables affect runtime behavior:
 
 | Variable | Default | Description |
 |---|---|---|
-| `CBM_ALLOWED_ROOT` | *(unset)* | Confine `index_repository` to paths within this directory. When set, a `repo_path` that resolves (after symlink / `..` resolution) outside this root is refused, and the same check now applies to the graph UI's `POST /api/index` route rather than only to one request path. Unset imposes no *containment* restriction — but see the always-on limits below, which apply whether or not this is set. Useful when agentic callers operate in a repository and indexing scope must remain human-controlled. |
-| `CBM_CACHE_DIR` | `~/.cache/codebase-memory-cli` | Override the cache directory used for indexes, `_config.db`, and UI `config.json`. CBM resolves `~` from `HOME`, then `USERPROFILE`. With both unset or empty on POSIX, it uses the effective user's passwd home (from local `/etc/passwd` on Linux). |
+| `CBM_ALLOWED_ROOT` | *(unset)* | Confine `index` to paths within this directory or within a root recorded with `codebase-memory-cli allow-root`. Recorded grants are allowed roots too, so a grant can permit a path outside `CBM_ALLOWED_ROOT`. When the variable is set or any grant exists, a `repo_path` that resolves (after symlink / `..` resolution) outside every allowed root is refused; the same check applies to the graph UI's `POST /api/index` route. With the variable unset and no grants recorded, there is no *containment* restriction — but see the always-on limits below, which apply either way. Useful when agentic callers operate in a repository and indexing scope must remain human-controlled. |
+| `CBM_CACHE_DIR` | `~/.cache/codebase-memory-cli` | Override the cache directory used for indexes, `_config.db`, and UI `config.json`. CBM resolves `~` from `HOME`, then `USERPROFILE`. On Windows it then tries the complete `HOMEDRIVE`+`HOMEPATH` pair, then the process token's profile directory. On POSIX, with both unset or empty, it uses the effective user's passwd home (from local `/etc/passwd` on Linux). |
 | `CBM_DIAGNOSTICS` | `false` | Enable periodic `snapshot.json` and retained `trajectory.ndjson` below a fresh owner-private directory in the system temp directory. The daemon records the randomized paths in the `diagnostics.start` discovery record (a single JSON line) in `${CBM_CACHE_DIR}/logs/cbm-daemon.log`; that one record is emitted even when `CBM_LOG_LEVEL` suppresses ordinary logging, so the paths always remain discoverable. |
 | `CBM_DOWNLOAD_URL` | GitHub releases | Override the update download URL. |
 | `CBM_LOG_LEVEL` | role-aware | Set the log level to `debug`, `info`, `warn`, `error`, or `none` (or `0`-`4`). Thin CLI/hook frontends default to `warn`; the detached daemon and supervised index workers default to `info`. Physical workers retain INFO liveness records because their private logs drive the supervisor's no-progress timeout. Frontend messages use that command's stderr; detached daemon events use `${CBM_CACHE_DIR}/logs/cbm-daemon.log`. |
@@ -245,6 +245,14 @@ lock and verify the build and cache identity. An existing lock with an empty
 record is usable only after an exclusive probe finds no active holder. The CLI
 prints a warning to stderr in that case. Prepare the index and its runtime locks
 with the same build and cache path before entering the sandbox.
+
+A cache root that is already owner-only (`0700`) is accepted on a read-only
+mount without a write: the permission check only tightens a directory whose
+mode differs. A looser mode, or `0500`, is still refused, so set the cache root
+to `0700` before the mount becomes read-only. The runtime lock directory must
+also be `0700` when the CLI starts and adopts it; only after adoption is `0500`
+tolerated, if the owner write bit is removed while the CLI runs. Lock files
+themselves must still be exactly `0600`.
 
 ### Windows: permission refusal
 
@@ -318,6 +326,12 @@ not name is permitted.
 ## 5. Agent and Editor Integration Files
 
 The CLI-first `install` path can write Codebase Memory skills and durable CLI instructions for detected agents. Hooks are a separate explicit opt-in via `codebase-memory-cli install-hooks`. Neither lifecycle surface creates, migrates, adopts, or removes MCP registrations or MCP-owned assets; existing MCP state is treated as foreign for side-by-side safety. Both `install` and `uninstall` warn when an instruction file still contains a legacy `codebase-memory-mcp` managed block from the upstream MCP tool, but they leave that block in place for you to remove by hand.
+
+For Codex, `install` writes CLI-only Scout, Verify, and Auditor agent profiles
+under `$CODEX_HOME/agents` (default `~/.codex/agents`). Older Codex profiles
+that embedded an MCP server table are migrated or removed on install, update,
+or uninstall only when the whole file matches known installer-owned content;
+edited and foreign profiles are left alone.
 
 Those target paths vary by tool and platform, so the easiest way to inspect the exact files for your machine is:
 

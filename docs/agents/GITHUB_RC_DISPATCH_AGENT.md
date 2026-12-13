@@ -69,9 +69,9 @@ For later releases, do **not** use `--baseline-zero`; pass the exact immutable p
 Before dispatching, explicitly confirm the requested tag and release name do not already exist. Immutable release names must never be guessed or reused.
 
 ```bash
-gh release view v0.11.0-rc.1 --repo DeusData/codebase-memory-mcp
+gh release view v0.11.0-rc.1 --repo ngallodev/codebase-memory-cli
 
-git ls-remote --tags https://github.com/DeusData/codebase-memory-mcp.git \
+git ls-remote --tags https://github.com/ngallodev/codebase-memory-cli.git \
   refs/tags/v0.11.0-rc.1
 ```
 
@@ -85,7 +85,7 @@ For the normal first candidate it is equivalent to:
 
 ```bash
 gh workflow run release.yml \
-  --repo DeusData/codebase-memory-mcp \
+  --repo ngallodev/codebase-memory-cli \
   --ref <exact-source-commit> \
   -f version=v0.11.0-rc.1 \
   -f soak_level=full \

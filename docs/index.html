@@ -16,9 +16,9 @@
     <meta property="og:description" content="Modified CLI-first fork of DeusData/codebase-memory-mcp. The upstream architecture and code-intelligence engine are DeusData work; this fork removes the supported MCP server/integration surface and adapts the project for CLI-first use.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://ngallodev.github.io/codebase-memory-cli/">
-    <meta property="og:image" content="https://deusdata.github.io/codebase-memory-mcp/graph-ui-screenshot.png">
-    <meta property="og:image:width" content="1538">
-    <meta property="og:image:height" content="932">
+    <meta property="og:image" content="https://ngallodev.github.io/codebase-memory-cli/graph-ui-screenshot.png">
+    <meta property="og:image:width" content="1728">
+    <meta property="og:image:height" content="850">
     <meta property="og:image:alt" content="3D knowledge-graph visualization of a codebase with thousands of nodes and edges">
     <meta property="og:site_name" content="Codebase Memory">
 
@@ -26,7 +26,7 @@
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="codebase-memory-cli — Modified CLI-first fork">
     <meta name="twitter:description" content="Modified CLI-first fork of DeusData/codebase-memory-mcp; upstream architecture and code-intelligence engine by DeusData.">
-    <meta name="twitter:image" content="https://deusdata.github.io/codebase-memory-mcp/graph-ui-screenshot.png">
+    <meta name="twitter:image" content="https://ngallodev.github.io/codebase-memory-cli/graph-ui-screenshot.png">
 
     <link rel="canonical" href="https://ngallodev.github.io/codebase-memory-cli/">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230d1117'/%3E%3Cg stroke='%2358a6ff' stroke-width='2'%3E%3Cline x1='9' y1='9' x2='23' y2='16'/%3E%3Cline x1='23' y1='16' x2='10' y2='24'/%3E%3Cline x1='9' y1='9' x2='10' y2='24'/%3E%3C/g%3E%3Cg fill='%2358a6ff'%3E%3Ccircle cx='9' cy='9' r='3.5'/%3E%3Ccircle cx='23' cy='16' r='3.5'/%3E%3Ccircle cx='10' cy='24' r='3.5'/%3E%3C/g%3E%3C/svg%3E">
@@ -41,7 +41,7 @@
       "applicationCategory": "DeveloperApplication",
       "applicationSubCategory": "Developer command-line code intelligence",
       "operatingSystem": "macOS, Linux, Windows",
-      "softwareVersion": "0.8.1",
+      "softwareVersion": "0.11.0",
       "description": "A modified CLI-first fork of DeusData/codebase-memory-mcp. DeusData authored the upstream code-intelligence engine and architecture; this fork changes the supported integration boundary by removing the MCP server surface and adapting the project for local CLI use.",
       "url": "https://ngallodev.github.io/codebase-memory-cli/",
       "codeRepository": "https://github.com/ngallodev/codebase-memory-cli",
@@ -97,23 +97,22 @@
       "@graph": [
         {
           "@type": "Organization",
-          "@id": "https://deusdata.github.io/codebase-memory-mcp/#org",
+          "@id": "https://github.com/DeusData",
           "name": "DeusData",
           "url": "https://github.com/DeusData",
           "sameAs": ["https://github.com/DeusData/codebase-memory-mcp"]
         },
         {
           "@type": "WebSite",
-          "@id": "https://deusdata.github.io/codebase-memory-mcp/#website",
-          "url": "https://deusdata.github.io/codebase-memory-mcp/",
-          "name": "Codebase Memory",
-          "publisher": { "@id": "https://deusdata.github.io/codebase-memory-mcp/#org" }
+          "@id": "https://ngallodev.github.io/codebase-memory-cli/#website",
+          "url": "https://ngallodev.github.io/codebase-memory-cli/",
+          "name": "Codebase Memory"
         },
         {
           "@type": "BreadcrumbList",
           "itemListElement": [
-            { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://deusdata.github.io/codebase-memory-mcp/" },
-            { "@type": "ListItem", "position": 2, "name": "GitHub", "item": "https://github.com/DeusData/codebase-memory-mcp" }
+            { "@type": "ListItem", "position": 1, "name": "Home", "item": "https://ngallodev.github.io/codebase-memory-cli/" },
+            { "@type": "ListItem", "position": 2, "name": "GitHub", "item": "https://github.com/ngallodev/codebase-memory-cli" }
           ]
         }
       ]
@@ -163,7 +162,7 @@
           "name": "Which AI coding agents work with codebase-memory-cli?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The CLI installs client-specific skills and instructions where supported. Detected clients include Claude Code, Codex CLI, Gemini CLI, Zed, OpenCode, Antigravity, Aider, KiloCode, VS Code, Cursor, Windsurf, Augment / Auggie, OpenClaw, Kiro, Junie, Hermes, OpenHands, Cline, Warp, Qwen Code, GitHub Copilot CLI, Factory Droid, Crush, Goose, Mistral Vibe, Grok Build, Qoder CLI, Kimi Code CLI, GitLab Duo CLI, Rovo Dev CLI, Amp, Devin CLI / Local, Tabnine, Amazon Q Developer IDE, CodeBuddy Code CLI, IBM Bob Shell, Pochi, Pi, Oh My Pi (omp), agentty, and MiniMax Code. Continue / cn, Visual Studio, TRAE, Roo Code, IBM Bob IDE, and Sourcegraph Cody are conditional or explicit integrations. Qodo, Warp MCP, JetBrains AI/ACP, GitHub Copilot coding agent, Jules, CodeRabbit, Replit, BLACKBOX AI, Plandex, and SWE-agent require manual, UI, cloud, or repository-managed setup."
+            "text": "The CLI installs client-specific skills and instructions where supported. Detected clients include Claude Code, Codex CLI, Gemini CLI, Zed, OpenCode, Antigravity, Aider, KiloCode, VS Code, Cursor, Windsurf, Augment / Auggie, OpenClaw, Kiro, Junie, Hermes, OpenHands, Cline, Warp, Qwen Code, GitHub Copilot CLI, Factory Droid, Crush, Goose, Mistral Vibe, Grok Build, Qoder CLI, Kimi Code CLI, GitLab Duo CLI, Rovo Dev CLI, Amp, Devin CLI / Local, Tabnine, Amazon Q Developer IDE, CodeBuddy Code CLI, IBM Bob Shell, Pochi, Pi, Oh My Pi (omp), agentty, and MiniMax Code. Continue / cn, Visual Studio, TRAE, Roo Code, IBM Bob IDE, and Sourcegraph Cody are conditional or explicit integrations. Clients without a supported CLI or editor integration are not configured by the installer."
           }
         },
         {
@@ -179,7 +178,7 @@
           "name": "Does codebase-memory-cli support semantic or natural-language code search?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Alongside structural and BM25 full-text search, it offers semantic vector search over the whole graph via the search_graph tool's semantic_query parameter. It is powered by nomic-embed-code embeddings compiled directly into the binary (768-dimensional), so it bridges vocabulary gaps — finding 'publish' when you search 'send' — with no API key, no Ollama, and no Docker. The indexer also generates SEMANTICALLY_RELATED edges between conceptually similar functions and SIMILAR_TO edges for near-duplicate and clone detection."
+            "text": "Yes. Alongside structural and BM25 full-text search, it offers semantic vector search over the whole graph via the search command's --semantic-query option. It is powered by nomic-embed-code embeddings compiled directly into the binary (768-dimensional), so it bridges vocabulary gaps — finding 'publish' when you search 'send' — with no API key, no Ollama, and no Docker. The indexer also generates SEMANTICALLY_RELATED edges between conceptually similar functions and SIMILAR_TO edges for near-duplicate and clone detection."
           }
         },
         {
@@ -446,7 +445,7 @@
             <a href="#semantic-search">Semantic search</a>
             <a href="#releases">Releases</a>
             <a href="#faq">FAQ</a>
-            <a class="nav-cta nav-star" href="https://github.com/DeusData/codebase-memory-mcp" title="Star Codebase Memory on GitHub" aria-label="Star this project on GitHub">★ Star on GitHub</a>
+            <a class="nav-cta nav-star" href="https://github.com/ngallodev/codebase-memory-cli" title="Star Codebase Memory on GitHub" aria-label="Star this project on GitHub">★ Star on GitHub</a>
         </span>
     </div>
 </nav>
@@ -467,13 +466,13 @@
             <div class="stat"><div class="number">3 min</div><div class="label">Linux kernel index</div></div>
         </div>
         <div class="cta-buttons">
-            <a href="https://github.com/DeusData/codebase-memory-mcp" class="cta-primary">View on GitHub</a>
-            <a href="https://github.com/DeusData/codebase-memory-mcp/releases/latest" class="cta-secondary">Download latest release</a>
+            <a href="https://github.com/ngallodev/codebase-memory-cli" class="cta-primary">View on GitHub</a>
+            <a href="https://github.com/ngallodev/codebase-memory-cli/releases/latest" class="cta-secondary">Download latest release</a>
         </div>
     </header>
 
     <div class="screenshot">
-        <img src="graph-ui-screenshot.png" width="1538" height="932" loading="lazy" decoding="async"
+        <img src="graph-ui-screenshot.png" width="1728" height="850" loading="lazy" decoding="async"
              alt="3D knowledge-graph visualization of the Codebase Memory graph showing thousands of nodes and edges">
         <p class="caption">Built-in 3D graph visualization (UI variant) — explore your knowledge graph at <code>localhost:9749</code>.</p>
     </div>
@@ -523,7 +522,7 @@
             (less noise means better answers and no "lost in the middle" problem).
         </p>
         <p><cite>Source: project benchmark, 5 structural queries — see the
-            <a href="https://github.com/DeusData/codebase-memory-mcp/blob/main/docs/BENCHMARK.md">full benchmark report</a>.</cite></p>
+            <a href="https://github.com/ngallodev/codebase-memory-cli/blob/main/docs/BENCHMARK.md">full benchmark report</a>.</cite></p>
     </section>
 
     <section id="install">
@@ -533,8 +532,8 @@
             an executable with verified assets for macOS, Linux, and Windows — no Docker, language runtime, or API key.
         </p>
         <div class="install-block">
-            <span class="comment"># 1. One-line install (macOS / Linux). Add --ui for the 3D graph UI.</span><br>
-            <span class="cmd">curl -fsSL https://raw.githubusercontent.com/DeusData/codebase-memory-mcp/main/scripts/setup.sh | bash</span><br><br>
+            <span class="comment"># 1. One-line install (macOS / Linux).</span><br>
+            <span class="cmd">curl -fsSL https://raw.githubusercontent.com/ngallodev/codebase-memory-cli/main/scripts/setup.sh | bash</span><br><br>
             <span class="comment"># 2. Index the current repository.</span><br>
             <span class="cmd">codebase-memory-cli index .</span><br><br>
             <span class="comment"># 3. Query it directly, or use --json from an agent/script.</span><br>
@@ -542,10 +541,19 @@
         </div>
         <p class="muted">
             The installer places the native CLI. Run <code>codebase-memory-cli install --skip-binary</code> if you
-            also want CLI-first skills, durable instructions, and compatible lifecycle/context hooks for detected
-            coding agents. Clean installs do not create MCP registrations. Windows users can run the PowerShell
+            also want CLI-first skills and durable instructions for detected coding agents. Hooks are a separate
+            opt-in with <code>codebase-memory-cli install-hooks</code>. Clean installs do not create MCP
+            registrations. Windows users can run the PowerShell
             setup script. Distribution wrappers are also available through npm, PyPI, Homebrew, Scoop, Winget,
             Chocolatey, AUR, and Go.
+        </p>
+        <p class="muted">
+            The one-line installers download the latest stable release. The fork has not published one
+            yet, so until it does, build from source (<code>git clone
+            https://github.com/ngallodev/codebase-memory-cli.git</code>, then <code>scripts/build.sh</code>; needs a
+            C compiler, make and zlib headers) or download a release-candidate archive. Release candidates
+            are published as GitHub prereleases; the first fork candidate is planned as
+            <code>v0.11.0-rc.1</code>, with Linux, Windows, and macOS archives.
         </p>
         <p class="muted">
             For coding agents, the recommended evidence loop is <code>projects/status</code> → <code>search</code>
@@ -621,7 +629,7 @@
         </table>
         <div class="install-block" style="margin-top:16px;">
             <span class="comment"># Find code by meaning, not by name — embeddings run locally, no API key.</span><br>
-            <span class="cmd">search_graph(semantic_query=["retry", "backoff", "exponential"])</span>
+            <span class="cmd">codebase-memory-cli search --semantic-query '["retry", "backoff", "exponential"]'</span>
         </div>
         <p class="muted">
             Semantic and similarity edges are computed in <code>full</code> and <code>moderate</code> index
@@ -654,7 +662,7 @@
         </p>
         <p><cite>Source: <a href="https://arxiv.org/abs/2603.27277">“Codebase-Memory: Tree-Sitter-Based Knowledge
             Graphs for LLM Code Exploration via MCP”</a>, arXiv:2603.27277 — and the
-            <a href="https://github.com/DeusData/codebase-memory-mcp/blob/main/docs/BENCHMARK.md">project benchmark report</a>.</cite></p>
+            <a href="https://github.com/ngallodev/codebase-memory-cli/blob/main/docs/BENCHMARK.md">project benchmark report</a>.</cite></p>
     </section>
 
     <section id="performance">
@@ -721,7 +729,7 @@
             </div>
             <div class="feature">
                 <h3>CLI-first operations</h3>
-                <p><code>search_graph</code>, <code>trace_path</code>, <code>detect_changes</code>, <code>query_graph</code> (Cypher), <code>get_architecture</code>, <code>get_code_snippet</code>, <code>check_index_coverage</code>, <code>manage_adr</code>, and 7 more.</p>
+                <p><code>search</code>, <code>trace</code>, <code>changes</code>, <code>query</code> (Cypher), <code>architecture</code>, <code>snippet</code>, <code>coverage</code>, <code>manage-adr</code>, and more.</p>
             </div>
             <div class="feature">
                 <h3>Cypher graph queries</h3>
@@ -745,11 +753,11 @@
             </div>
             <div class="feature">
                 <h3>Change-impact analysis</h3>
-                <p><code>detect_changes</code> maps an uncommitted git diff to affected symbols and their blast radius, with risk classification — see what a change touches before you ship it.</p>
+                <p><code>changes</code> maps an uncommitted git diff to affected symbols and their blast radius, with risk classification — see what a change touches before you ship it.</p>
             </div>
             <div class="feature">
                 <h3>Architecture Decision Records</h3>
-                <p><code>manage_adr</code> persists architectural decisions alongside the graph, so design rationale survives across sessions and teammates.</p>
+                <p><code>manage-adr</code> persists architectural decisions alongside the graph, so design rationale survives across sessions and teammates.</p>
             </div>
         </div>
     </section>
@@ -763,7 +771,7 @@
             <p class="skeleton">Loading recent releases from GitHub…</p>
         </div>
         <p style="margin-top: 16px;">
-            <a href="https://github.com/DeusData/codebase-memory-mcp/releases">View all releases on GitHub →</a>
+            <a href="https://github.com/ngallodev/codebase-memory-cli/releases">View all releases on GitHub →</a>
         </p>
     </section>
 
@@ -778,8 +786,8 @@
            documented single-Microsoft <code>!ml</code> tolerance.</p>
 
         <h3>Does it support semantic or natural-language code search?</h3>
-        <p>Yes. Alongside structural and full-text search, <code>search_graph</code>'s <code>semantic_query</code>
-           parameter runs vector search over the whole graph, powered by nomic-embed-code embeddings compiled
+        <p>Yes. Alongside structural and full-text search, <code>search --semantic-query</code>
+           runs vector search over the whole graph, powered by nomic-embed-code embeddings compiled
            into the binary — so it finds <code>publish</code> when you search <code>send</code>. No API key, no
            Ollama, no Docker; the embeddings run on-device. The indexer also builds <code>SEMANTICALLY_RELATED</code>
            edges between similar functions and <code>SIMILAR_TO</code> edges for near-clone detection.</p>
@@ -800,7 +808,7 @@
 
         <h3>Is it free and open source?</h3>
         <p>Yes. It is MIT licensed. The full source, signed release binaries, and checksums are on
-           <a href="https://github.com/DeusData/codebase-memory-mcp">GitHub</a>.</p>
+           <a href="https://github.com/ngallodev/codebase-memory-cli">GitHub</a>.</p>
     </section>
 </main>
 
@@ -808,9 +816,9 @@
     <div class="container">
         <p>
             Open source, MIT licensed.
-            <a href="https://github.com/DeusData/codebase-memory-mcp">GitHub</a> &middot;
-            <a href="https://github.com/DeusData/codebase-memory-mcp/releases/latest">Releases</a> &middot;
-            <a href="https://github.com/DeusData/codebase-memory-mcp/blob/main/docs/BENCHMARK.md">Benchmarks</a> &middot;
+            <a href="https://github.com/ngallodev/codebase-memory-cli">GitHub</a> &middot;
+            <a href="https://github.com/ngallodev/codebase-memory-cli/releases/latest">Releases</a> &middot;
+            <a href="https://github.com/ngallodev/codebase-memory-cli/blob/main/docs/BENCHMARK.md">Benchmarks</a> &middot;
             <a href="https://arxiv.org/abs/2603.27277">Paper</a>
         </p>
     </div>
@@ -818,7 +826,7 @@
 
 <script>
     (function () {
-        var REPO = 'DeusData/codebase-memory-mcp';
+        var REPO = 'ngallodev/codebase-memory-cli';
         var listEl = document.getElementById('releases-list');
         if (!listEl) return;
 
