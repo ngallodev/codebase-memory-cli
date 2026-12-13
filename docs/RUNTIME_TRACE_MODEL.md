@@ -14,7 +14,7 @@ search, architecture, and default trace behavior remain unchanged.
 This document-only change does not alter the runtime wire version, runtime schema
 version, runtime semantic version, runtime artifact version, static semantic index
 version, or artifact schema version. In particular, the static semantic index version
-remains 3.
+remains 26.
 
 ## Scope
 
@@ -46,7 +46,7 @@ This design does not:
 
 ## Current surface
 
-The current `ingest_traces` surface requires `project` and `traces[]`. Each trace item
+The current `ingest-traces` surface requires `project` and `traces[]`. Each trace item
 permits `caller`, `callee`, and `count`, but those item fields are not currently
 individually required. Its handler counts the supplied records and returns
 `status="accepted"`, `traces_received`, and an unimplemented note; this is not an

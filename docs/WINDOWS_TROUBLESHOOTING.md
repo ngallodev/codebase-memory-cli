@@ -14,7 +14,7 @@ This page collects known Windows-specific symptoms, with the version range each 
 
 ## Upgrade completes but binary version does not change
 
-**Symptom:** `codebase-memory-mcp update` reports success and downloads files, but `codebase-memory-mcp --version` still reports the previous version (with `.exe.old` remaining alongside).
+**Symptom:** `codebase-memory-cli update` reports success and downloads files, but `codebase-memory-cli --version` still reports the previous version (with `.exe.old` remaining alongside).
 
 **Affected versions:** Affects v0.9.x and earlier (in-process self-update on Windows). From v0.10.0, `update` prints the `install.ps1` command instead of replacing itself.
 
@@ -24,7 +24,7 @@ This page collects known Windows-specific symptoms, with the version range each 
 
 ## Index worker hangs, crashes, or leaves an empty worker log
 
-**Symptom:** `index_repository` reports worker hangs or crashes. (An *empty* worker log is a separate, fixed bug: v0.10.4 and earlier.)
+**Symptom:** `codebase-memory-cli index` reports worker hangs or crashes. (An *empty* worker log is a separate, fixed bug: v0.10.4 and earlier.)
 
 **Affected versions:** Empty worker logs affect v0.10.4 and earlier (fixed in v0.10.5). Misleading "crashed on a file" reports for returned errors fixed in v0.10.0. From v0.11.0, the Windows worker is memory-capped. From v0.12.0, a worker that exits without returning a result is no longer counted as a success, and its log is kept. The underlying hang (#1130) and startup exit (#1145) remain open for investigation.
 
@@ -34,23 +34,31 @@ This page collects known Windows-specific symptoms, with the version range each 
 
 ## Antigravity 2.0 configuration not picked up
 
-**Symptom:** Installation completes but Antigravity 2.0 does not see the MCP server or hooks, or the environment is detected as Gemini-CLI; duplicate large binaries may also be left on disk.
+**Symptom:** Installation completes but Antigravity 2.0 does not see the CLI instructions, or the environment is detected as Gemini-CLI; duplicate large binaries may also be left on disk.
 
 **Affected versions:** All releases through v0.12.1 when neither detection signal below is present (v0.9.x checks only for `~/.gemini/antigravity-cli`; from v0.10.0, `antigravity` on PATH also counts). The duplicate binary left behind by `install.ps1` affects v0.9.x and earlier (fixed in v0.10.0).
 
-**Workaround:** Antigravity is configured only when `~/.gemini/antigravity-cli` exists or `antigravity` is on PATH; the target is `~/.gemini/config/mcp_config.json`, and no hooks are installed for it. If neither signal is present, the machine is treated as Gemini-CLI. From v0.10.0, `install.ps1` keeps a single binary; running `codebase-memory-mcp install` manually without `--dir` can still create a second copy in `~/.local/bin`.
+**Workaround:** Antigravity is configured only when `~/.gemini/antigravity-cli` exists or `antigravity` is on PATH; the instructions target is `~/.gemini/GEMINI.md`, and no hooks are installed for it. If neither signal is present, the machine is treated as Gemini-CLI. From v0.10.0, `install.ps1` keeps a single binary; running `codebase-memory-cli install` manually without `--dir` can still create a second copy in `~/.local/bin`.
 
 **Tracking:** #1161.
 
 ## OpenCode installed but not detected
 
-**Symptom:** `codebase-memory-mcp install` detects other clients but skips OpenCode on Windows.
+**Symptom:** `codebase-memory-cli install` detects other clients but skips OpenCode on Windows.
 
 **Affected versions:** v0.9.x and earlier detect OpenCode only through `opencode` on PATH. v0.10.0 also detects its configuration (the config file, `%USERPROFILE%\.config\opencode\`, or `OPENCODE_CONFIG_DIR`), and v0.12.0 also detects its data folder `%USERPROFILE%\.local\share\opencode\`, which the OpenCode CLI and the Desktop app both create, so detection no longer depends on PATH. In v0.12.1 and earlier, a PATH longer than 4 KB hides every CLI from detection, and npm, mise and scoop shim folders are not searched; both are fixed after v0.12.1 (#2381).
 
-**Workaround:** On v0.12.0 or newer, start OpenCode once (CLI or Desktop app) so that its data folder exists, then re-run `codebase-memory-mcp install`. On v0.10.x or v0.11.0, make sure `%USERPROFILE%\.config\opencode\` exists (or point `OPENCODE_CONFIG` at an existing config file, or `OPENCODE_CONFIG_DIR` at an existing folder), then re-run `codebase-memory-mcp install`. On v0.9.x, `opencode` must be on PATH; upgrading with `install.ps1` is the simpler fix.
+**Workaround:** On v0.12.0 or newer, start OpenCode once (CLI or Desktop app) so that its data folder exists, then re-run `codebase-memory-cli install`. On v0.10.x or v0.11.0, make sure `%USERPROFILE%\.config\opencode\` exists (or point `OPENCODE_CONFIG` at an existing config file, or `OPENCODE_CONFIG_DIR` at an existing folder), then re-run `codebase-memory-cli install`. On v0.9.x, `opencode` must be on PATH; upgrading with `install.ps1` is the simpler fix.
 
 **Tracking:** #1167.
+
+## source-search fails on Windows paths containing `%`, `!`, or `^`
+
+**Symptom:** `source-search` returns `project root_path contains characters search_code cannot pass to the scan command`, `path or file_pattern contains invalid characters`, or `search failed: scratch path contains invalid characters`.
+
+**Cause:** On Windows the scan command is a PowerShell command inside a `cmd.exe` payload. `%`, `!`, and `^` keep command-language meaning there even inside quotes, so the project root, `--file-pattern`, and the temporary directory are rejected rather than interpolated. PowerShell's Unicode single-quote characters (U+2018 through U+201B) are rejected for the same reason.
+
+**Workaround:** Use a project path, `TEMP`/`TMP`, and `--file-pattern` without `%`, `!`, `^`, quotes, or other shell metacharacters. Use `--path-filter` for regex alternatives.
 
 ---
 

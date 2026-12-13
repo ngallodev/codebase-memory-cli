@@ -108,8 +108,7 @@ context is detached. The verbose `freshness` object compares the checkout SHA
 recorded when the index was written with the live HEAD and a bounded worktree
 status; `verdict` is `current`, `stale`, or `unknown` (report-only, it never
 indexes). Treat anything other than `current` as not proven. The immediately
-preceding successful fresh `index_repository` call remains the freshness
-requirement.
+preceding successful fresh `index` call remains the freshness requirement.
 
 Finally, run one or more representative queries whose expected symbols you
 have verified directly at the recorded SHA:
@@ -139,7 +138,7 @@ Run two isolated conditions:
 
 | Condition | Allowed exploration tools |
 |-----------|---------------------------|
-| Graph | CBM graph tools such as `search_graph`, `trace_path`, `query_graph`, `get_code_snippet`, `get_architecture`, and `search_code` |
+| Graph | CBM commands such as `codebase-memory-cli search`, `trace`, `query`, `snippet`, `architecture`, and `source-search` |
 | File-by-file baseline | File listing, text search, and targeted file reads only |
 
 Grade the final answers against the source at the frozen SHA, not against how
@@ -157,7 +156,7 @@ reduction is only useful when the answer still meets the chosen quality bar.
 
 Record indexing time separately from query latency, and classify the index run
 as full-source, artifact-assisted, or incremental. When no local project
-database exists, `index_repository` can import a compatible
+database exists, `index` can import a compatible
 `.codebase-memory/graph.db.zst` and then take the incremental-manifest route.
 Before timing, record whether that artifact exists in `GRAPH_REPO`, retain the
 index log, and require the later successful `artifact.import` record containing
@@ -186,10 +185,10 @@ system temporary directory. Do not assume or construct an old predictable
 `/tmp` filename. Discover the exact `snapshot` and `trajectory` paths from the
 `diagnostics.start` JSON record in
 `${CBM_CACHE_DIR}/logs/cbm-daemon.log` (the default cache directory is
-`~/.cache/codebase-memory-mcp`). The record is emitted even when the configured
-log level suppresses ordinary logging. The README's
-[diagnostics section](../README.md#troubleshooting--diagnostics) explains the
-files and retention behavior.
+`~/.cache/codebase-memory-cli`). The record is emitted even when the configured
+log level suppresses ordinary logging. The `CBM_DIAGNOSTICS` entry in
+[Configuration](CONFIGURATION.md#4-environment-variables) explains the files and
+retention behavior.
 
 The live `snapshot.json` includes CBM-side `query_count`, `query_errors`,
 `query_total_us`, `query_avg_us`, and `query_max_us`, along with process resource

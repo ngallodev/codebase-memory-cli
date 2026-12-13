@@ -7,7 +7,7 @@ subdirectories are not read.
 
 It applies at **file discovery time** — the directory walk that selects files
 for parsing. Every indexing path uses the same discovery: the initial
-`index_repository`, manual re-indexing, and background auto-sync. A path
+`index`, manual re-indexing, and background auto-sync. A path
 matched by `.cbmignore` never enters the graph. Changes to `.cbmignore` take
 effect on the next (re-)index.
 
@@ -16,7 +16,7 @@ indexer sees. Commit it to share indexing excludes with your team, or list it
 in `.gitignore` to keep personal excludes untracked.
 
 To verify it works: directory subtrees skipped during discovery are reported
-in the `index_repository` response under `excluded`
+in the `index` response under `excluded`
 (`{"dirs": [up to 25 paths], "count": <total>, "truncated": <bool>}`).
 
 ## Syntax

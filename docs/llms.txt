@@ -22,8 +22,9 @@ Use graph results as structural evidence, not as a substitute for source verific
 
 ## Links
 
-- Homepage: https://deusdata.github.io/codebase-memory-mcp/
-- Source code (historical repository slug): https://github.com/DeusData/codebase-memory-mcp
-- Latest release: https://github.com/DeusData/codebase-memory-mcp/releases/latest
-- Benchmark report: https://github.com/DeusData/codebase-memory-mcp/blob/main/docs/BENCHMARK.md
+- Homepage: https://ngallodev.github.io/codebase-memory-cli/
+- Source code: https://github.com/ngallodev/codebase-memory-cli
+- Historical upstream repository: https://github.com/DeusData/codebase-memory-mcp
+- Latest release: https://github.com/ngallodev/codebase-memory-cli/releases/latest
+- Benchmark report: https://github.com/ngallodev/codebase-memory-cli/blob/main/docs/BENCHMARK.md
 - Research paper: https://arxiv.org/abs/2603.27277
