@@ -348,8 +348,8 @@ TEST(conventions_unsupported_consumed_descriptors_fail_preflight) {
     ASSERT_EQ(tc_init_status, 0);
     const char *records[] = {
         "{\"language\":\"c\",\"role\":\"case\",\"define_macro\":\"CHECK\",\"name_args\":[0,1]}",
-        "{\"language\":\"future-language\",\"role\":\"case\",\"define_macro\":\"CHECK\",\"name_"
-        "args\":[0]}",
+        ("{\"language\":\"future-language\",\"role\":\"case\",\"define_macro\":\"CHECK\","
+         "\"name_args\":[0]}"),
         ""};
     const char *presets[] = {"", "", "\"pytest\":false"};
     const CBMTestExtractStatus statuses[] = {CBM_TEST_EXTRACT_UNSUPPORTED_NAME,
