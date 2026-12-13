@@ -61,6 +61,7 @@ SURFACES=(
 # so an unexplained exemption cannot hide here.
 EXEMPT=(
     'docs/EVALUATION_PLAN.md'                  # historical plan, pinned to its authoring date
+    'docs/design/2026-12-assessment-and-performance/indexed-codebase-assessment.md' # languages present in one sample index of this repo (10), not grammar support
     'docs/BENCHMARK.md'                        # benchmark corpus subsets (63/17 scored)
     'scripts/clone-bench-repos.sh'             # bench repo tiers (44 + 22)
     'tests/repro/repro_invariant_breadth.c'    # breadth of one invariant (27/27)
