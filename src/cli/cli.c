@@ -13995,6 +13995,22 @@ bool cbm_cli_installer_beside_binary(const char *dir) {
 }
 
 int cbm_cmd_update(int argc, char **argv) {
+    /* Checked before parse_auto_answer so `update --help` always prints usage
+     * instead of failing as an unknown option (siblings install/uninstall do
+     * the same). */
+    for (int i = 0; i < argc; i++) {
+        if (argv && argv[i] && (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)) {
+            printf("Usage: codebase-memory-cli update [-y|-n] [--dry-run] [--force]\n\n"
+                   "Updates the codebase-memory-cli executable and CLI-owned agent assets.\n\n"
+                   "Options:\n"
+                   "  --dry-run     Show what would change, change nothing\n"
+                   "  --force       Update even when the installed version looks current\n"
+                   "  -n, --no      Decline prompts\n"
+                   "  -y, --yes     Do not prompt\n"
+                   "  -h, --help    Show this help and exit\n");
+            return 0;
+        }
+    }
     parse_auto_answer(argc, argv);
 
     bool dry_run = false;
