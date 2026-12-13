@@ -590,9 +590,14 @@ bool cbm_linux_passwd_field(uid_t uid, cbm_passwd_field_t field, char *out, size
         return false;
     }
     bool fits = false;
-    char *line = NULL;
-    size_t line_capacity = 0;
-    while (getline(&line, &line_capacity, passwd) >= 0) {
+    char line[CBM_SZ_4K];
+    while (fgets(line, sizeof(line), passwd)) {
+        if (!strchr(line, '\n') && !feof(passwd)) {
+            /* Longer than any real passwd entry: skip the rest of it. */
+            int c;
+            while ((c = fgetc(passwd)) != EOF && c != '\n') {}
+            continue;
+        }
         char *rest = line;
         char *name = strsep(&rest, ":");
         (void)strsep(&rest, ":"); /* password */
@@ -612,7 +617,6 @@ bool cbm_linux_passwd_field(uid_t uid, cbm_passwd_field_t field, char *out, size
             break;
         }
     }
-    free(line); /* allocated by getline */
     (void)fclose(passwd);
     return fits;
 }

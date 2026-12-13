@@ -30,6 +30,7 @@
 #include "daemon/project_lock.h"
 #include "daemon/version_cohort.h"
 #include "foundation/json_args.h"
+#include "foundation/json_writer.h"
 #include "foundation/mem_core.h"
 #include "operations/tool_catalog.h"
 #include "operations/test_impact_engine.h"
@@ -1208,7 +1209,8 @@ static int run_named_cli(const cbm_cli_command_alias_t *alias, int argc, char **
             yyjson_mut_val *paths = doc ? yyjson_mut_arr(doc) : NULL;
             if (paths && yyjson_mut_arr_add_str(doc, paths, argv[0])) {
                 yyjson_mut_doc_set_root(doc, paths);
-                literal_path = yyjson_mut_write(doc, 0, NULL);
+                literal_path =
+                    yyjson_mut_write_opts(doc, 0, cbm_json_writer_allocator(), NULL, NULL);
             }
             yyjson_mut_doc_free(doc);
             if (!literal_path) {
@@ -1228,7 +1230,7 @@ static int run_named_cli(const cbm_cli_command_alias_t *alias, int argc, char **
         }
     }
     int result = run_cli((int)out, mapped, project_locks, maintenance_context, true);
-    free(literal_path);
+    cbm_free(CBM_MEM_CLASS_OTHER, literal_path);
     cbm_free(CBM_MEM_CLASS_OTHER, mapped);
     return result;
 }

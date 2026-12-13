@@ -2855,6 +2855,9 @@ cbm_operation_result_t cbm_source_search_operation_execute(const char *args,
             (!file_pattern || cbm_search_code_file_pattern_can_prefilter(file_pattern));
 #endif
         cbm_operation_command_cause_t scan_cause;
+#ifdef _WIN32
+        const char *scan_setup_message = NULL;
+#endif
         if (scan_in_process || scan_argv) {
             FILE *scan_out = NULL;
             if (scan_cancellation_latched || cbm_operation_runtime_cancelled(runtime)) {
@@ -2885,21 +2888,22 @@ cbm_operation_result_t cbm_source_search_operation_execute(const char *args,
 #ifdef _WIN32
             if (!scan_command && (!validate_search_path_arg(tmpfile) ||
                                   (scoped && !validate_search_path_arg(filelist)))) {
-                free(sr);
-                return search_code_scan_error(
-                    &scratch, output_path, has_path_filter, &path_regex, store, root_path, pattern,
-                    project, file_pattern, CBM_OPERATION_COMMAND_FAILURE,
-                    "search failed: scratch path contains invalid characters");
+                scan_setup_message = "search failed: scratch path contains invalid characters";
             }
+            if (scan_setup_message) {
+                scan_cause = CBM_OPERATION_COMMAND_FAILURE;
+            } else
 #endif
-            if (!scan_command) {
-                cbm_search_code_build_grep_cmd(cmd, sizeof(cmd), use_regex, scoped, file_pattern,
-                                               tmpfile, filelist, root_path);
-                scan_command = cmd;
+            {
+                if (!scan_command) {
+                    cbm_search_code_build_grep_cmd(cmd, sizeof(cmd), use_regex, scoped,
+                                                   file_pattern, tmpfile, filelist, root_path);
+                    scan_command = cmd;
+                }
+                scan_cause = cbm_operation_run_shell_command_bounded(
+                    runtime, scan_command, output_path, scan_output_limit, scan_deadline_ms, true,
+                    scan_deadline_latched, false, &scan_result);
             }
-            scan_cause = cbm_operation_run_shell_command_bounded(
-                runtime, scan_command, output_path, scan_output_limit, scan_deadline_ms, true,
-                scan_deadline_latched, false, &scan_result);
         }
         const char *scan_message = NULL; /* COMMAND_DEADLINE renders its own text */
         char limit_message[CBM_SZ_128];
@@ -2923,6 +2927,11 @@ cbm_operation_result_t cbm_source_search_operation_execute(const char *args,
                 scan_message = "search failed: contained output could not be read";
             }
         }
+#ifdef _WIN32
+        if (scan_setup_message) {
+            scan_message = scan_setup_message;
+        }
+#endif
         if (scan_cause != CBM_OPERATION_COMMAND_SUCCESS) {
             free(sr);
             return search_code_scan_error(&scratch, output_path, has_path_filter, &path_regex,

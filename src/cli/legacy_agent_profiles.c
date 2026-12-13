@@ -691,6 +691,11 @@ static bool render_profile_text(profile_buffer_t *buffer, cbm_graph_profile_dial
     }
 }
 
+/* Rendered prompts come from profile_buffer_finish, which allocates with libc. */
+static void profile_prompt_release(char *prompt) {
+    free(prompt);
+}
+
 char *cbm_render_graph_profile(cbm_graph_profile_dialect_t dialect, cbm_graph_tier_t tier,
                                cbm_graph_access_t access, const char *binary_path) {
     if (!dialect_valid(dialect) || !tier_valid(tier) || !access_valid(access) ||
@@ -703,13 +708,13 @@ char *cbm_render_graph_profile(cbm_graph_profile_dialect_t dialect, cbm_graph_ti
     }
     if (dialect == CBM_GRAPH_DIALECT_KIRO) {
         char *result = render_kiro_profile(tier, access, binary_path, prompt);
-        free(prompt);
+        profile_prompt_release(prompt);
         return result;
     }
     profile_buffer_t buffer;
     profile_buffer_init(&buffer);
     bool ok = render_profile_text(&buffer, dialect, tier, access, binary_path, prompt);
-    free(prompt);
+    profile_prompt_release(prompt);
     if (!ok) {
         profile_buffer_discard(&buffer);
         return NULL;
@@ -733,7 +738,7 @@ static char *render_released_profile(cbm_graph_profile_dialect_t dialect, cbm_gr
     bool ok = dialect == CBM_GRAPH_DIALECT_OPENCODE
                   ? append_opencode_profile(&buffer, tier, access, prompt, true)
                   : append_codex_profile(&buffer, tier, access, NULL, prompt, true);
-    free(prompt);
+    profile_prompt_release(prompt);
     if (!ok) {
         profile_buffer_discard(&buffer);
         return NULL;
@@ -757,6 +762,6 @@ char *cbm_render_codex_cli_profile(cbm_graph_tier_t tier) {
     profile_buffer_t buffer;
     profile_buffer_init(&buffer);
     append_codex_role(&buffer, tier, CBM_GRAPH_ACCESS_DIRECT, prompt);
-    free(prompt);
+    profile_prompt_release(prompt);
     return profile_buffer_finish(&buffer);
 }
