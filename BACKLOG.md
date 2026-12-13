@@ -62,6 +62,33 @@
 
 ## Open
 
+- [ ] Investigate read-only Codex worker query failure: on 2026-11-06,
+  `/home/nate/.local/bin/codebase-memory-cli` (`dev`) exited 1 with
+  `codebase-memory-mcp: could not load saved runtime settings` for `status
+  --project consensus-phase1-network --json` and `search scan_username
+  --project lump-apps-Consensus-OSINT --json` inside a `codex exec -s read-only`
+  worker. The same indexes were ready and queries succeeded in the supervising
+  session. Expected: query an existing index without needing inaccessible or
+  writable runtime settings; cause is not established. Worker graph-first
+  investigation was blocked; parent retained separately verified graph evidence.
+
+  2026-12-11 diagnosis: reproduced with installed `dev` under
+  `codex sandbox -P :workspace` and `-P :read-only`. Cause:
+  `private_directory_tree_open()` (`src/daemon/ipc.c`) always called
+  `fchmod(cache, 0700)`, which a read-only bind mount refuses, so
+  `cbm_runtime_settings_init()` failed. Fixed in PR #42
+  (`fix/sandbox-readonly-cache-20261211`): `:workspace` workers now query
+  ready indexes. Remaining: `:read-only` / `codex exec -s read-only` workers
+  stop at exact-build cohort admission. Admission takes maintenance SH,
+  admission EX and lifetime EX, may publish the cohort identity, and the
+  startup transition takes startup-v2 EX, so all need write-capable opens
+  (`src/daemon/version_cohort.c:445-576`,
+  `src/foundation/private_file_lock.c:301-340`, `src/daemon/ipc.c:4069-4128`).
+  A shared-lock fallback would break activation exclusion; a real fix needs a
+  read-only join protocol for a live exact-build cohort (design open).
+  Workaround until then: run workers with the `:workspace` profile or add
+  `~/.cache/codebase-memory-cli` as a writable root.
+
 - [ ] Complete semantic reconciliation of all frozen upstream merges and
   constituent commits. Sol R2 inventories all 923 merges / 2,429 non-merges;
   311 merges / 367 non-merges differ by ancestry. It reconciles the older 87
@@ -269,9 +296,275 @@ cache-root cohort handoff; complexity determinism; Razor; embedded sibling hosts
 no subtraction from678 ancestry or separate35 ops/runtime pending reviews.
 Native Windows qualification and fresh Jenkins51 result remain separate.
 
+## Performance, timing and benchmarking roadmap — 2026-12-13
+
+Source: opencode research report `docs/design/2026-12-assessment-and-performance/timing-and-benchmarking-options.md` (2026-12-12,
+read-only study at `origin/main` 09cfdc2d7), checked against the source and
+measured by the main session. Do these in order. Item 0 is a bug fix and comes
+first because it dominates every read command's latency; items 1-2 are the
+product spine; item 3 can run in parallel with 1-2; items 4-6 follow.
+A second study (`docs/design/2026-12-assessment-and-performance/indexed-codebase-assessment.md`, assessing indexed codebases) adds the
+section "Assessing indexed codebases" below.
+
+- [ ] 0. Stop re-hashing the executable on every CLI invocation. Measured on
+  2026-12-12 with a 322 MB dev build (320 MB `.text`, mostly grammars):
+  `status` 3.7 s, `snippet` 3.4 s, `trace` 2.4 s, `search` 4.1-5.0 s, against
+  `--version` 0.007 s. strace shows 5,191 x 64 KB `pread64` of `/proc/<pid>/exe`
+  and a 3.87 s gap before the daemon round trip, which itself takes ~0.25 s.
+  Cause: `runtime_build_fingerprint_resolve_posix()` in
+  `src/daemon/runtime.c` (Linux branch ~1202-1235) SHA-256 hashes the whole
+  image, and the fingerprint cache (`runtime_fingerprint_cache_*`,
+  `runtime.c:845-1021`) is process-local static memory, so every new process
+  pays again. The capture is triggered from
+  `cbm_index_supervisor_capture_build_fingerprint()` at `src/main.c:1587`,
+  before `run_cli`. Options: (a) persist the digest across processes in the
+  owner-only runtime directory, keyed by st_dev, st_ino, st_size,
+  st_mtime_ns and st_ctime_ns of the opened image, re-validated with fstat on
+  the same fd; (b) derive identity from the ELF/Mach-O/PE build ID plus size
+  and mtime, with a full hash only on mismatch; (c) hash once at build time
+  and embed. Security review required: the fingerprint decides exact-build
+  cohort admission (`src/daemon/version_cohort.c`), so a cache must not let
+  a different binary at the same path join a cohort. Acceptance: read
+  commands on a warm daemon complete in under 0.5 s on this repo; cohort
+  isolation tests (`daemon_version`, `version_cohort`, `daemon_bootstrap`)
+  still pass; Jenkins full gate green.
+
+  2026-12-13 design: `docs/design/2026-12-assessment-and-performance/build-fingerprint-cache-design.md` (opencode, verified by
+  the main session). Facts: the digest is SHA-256 over the whole image;
+  `cbm_sha256` (`src/foundation/sha256.c`) already picks SHA-NI or ARMv8 SHA2
+  at runtime, but this host (Xeon E5-2680 v4) has no SHA-NI, so the portable
+  transform runs at ~162 MB/s (2.0 s for 322.8 MB; OpenSSL 1.17 s; cached
+  read 0.08 s). It is CPU, not I/O. A faster SHA-256 saves at most ~0.8 s
+  here. Recommended design (option a): a persisted owner-only table
+  `<runtime_dir>/image-fingerprints` (fixed-size, versioned, 8 entries) keyed
+  by device, inode, size, nlink, mtime_ns and ctime_ns, read with
+  `O_NOFOLLOW` under the verified runtime dir fd, written via tmp file +
+  `renameat` with `cbm_alloc` buffers; used only after the L1 miss for the
+  current process, with the existing before/after fstat and Linux verify-fd
+  bracket still applied; committed only when the image did not change during
+  the hash; never for unlinked images (nlink 0); skipped on NFS/SMB/FUSE
+  (Linux `fstatfs`), network/autofs (macOS `f_fstypename`) and network or
+  FAT/exFAT volumes (Windows); every failure falls back to the full hash;
+  `CBM_FINGERPRINT_CACHE=0` disables it. Rejected: build-id identity (weakens
+  to linker identity), embedded hash (label only), sampled pages (weakens
+  severely). Deferred: daemon vouching (needs a protocol change). Threat
+  model unchanged: same-account tampering is already out of scope
+  (`src/main.c:1616-1617`). Expected: `status` drops to ~0.4-0.6 s.
+
+- [ ] 1. Finish the existing timing plumbing (report option F, effort S).
+  Facts verified 2026-12-13: `cbm_diag_record_query()`
+  (`src/foundation/diagnostics.c:85-93`) has no caller anywhere in `src/`,
+  `internal/` or `tests/`, so `CBM_DIAGNOSTICS` snapshots always report
+  `query_count=0`; `waits.queue_ms` and `waits.lock_ms` are hard-coded 0 in
+  `src/operations/index.c:125-126`. Work: call `cbm_diag_record_query` once
+  per operation at `cbm_operation_execute` (`src/operations/execute.c:33`),
+  in microseconds from `cbm_now_ns()`; fill `queue_ms`/`lock_ms` from the
+  daemon mutation wait (`src/daemon/application.c:1476-1552`); expose the
+  pipeline `wall_times`/`memory` already gathered by
+  `cbm_pipeline_get_metrics` (`src/pipeline/pipeline.c:1873`) in `index
+  --json`, only when timings are requested, so default JSON stays
+  byte-identical. Optional: `cbm_mem_class_report_json` in `doctor --deep`.
+  Acceptance: a diagnostics snapshot shows non-zero query counters; default
+  output of every command unchanged (integration assertion).
+
+- [ ] 2. Add a global `--timings` flag (option A, effort M). Parse it in
+  `cbm_cli_output_flags_parse` (`src/cli/progress_sink.c:53-98`) next to
+  `--quiet`/`--progress`. Change from the report: start the clock at the top
+  of `main()` (`src/main.c:3300`), not in `run_cli`, and report a separate
+  `startup_ms` (cohort join, build fingerprint, runtime settings) so item 0's
+  class of cost is visible. Phases: `startup_ms`, `daemon_connect_ms`,
+  `daemon_roundtrip_ms` (client side, `main_local_cli_daemon_execute`,
+  `src/main.c:2307`), `operation_ms` (server side, returned in the reply),
+  `render_ms`, `total_ms`. Human form is one stderr line, for example
+  `timings: total=412ms startup=12ms daemon=201ms operation=180ms render=2ms`;
+  `--json` gets an additive `timings` object. Numbers and static labels only,
+  no paths or query text. Acceptance: `search`, `snippet`, `trace`,
+  `coverage`, `query`, `architecture`, `status` and `index` all report the
+  phases; output without the flag is byte-identical; integration test checks
+  key presence, never values.
+
+- [ ] 3. Harden the external benchmark harness and add a Jenkins perf stage
+  (option E, effort S/M, parallel with 1-2). Shared `scripts/bench/`
+  summarize/compare helpers emitting one JSON summary per corpus run with
+  5 %/15 % regression classes; switch `scripts/benchmark-search-graph.sh` from
+  `date +%s%3N` to a monotonic clock; emit `summary.json` from
+  `benchmark-agent-workflows.sh` and its `.ps1` twin; add `--redact-paths`
+  for shareable artifacts; remove stale "MCP session" wording in
+  `scripts/benchmark-index.sh`. Jenkins nightly stage compares against an
+  archived baseline. GitHub Actions stay workflow_dispatch/workflow_call.
+
+- [ ] 4. Persisted timing history with `stats` and a `doctor` section
+  (option D, effort M/L, after 2). Best-effort NDJSON in the cache, mode
+  0600, rotated, never failing a command (read-only cache included);
+  numbers and static labels only. `stats` shows p50/p95 per command and phase
+  and flags regressions (EMA 0.7/0.3, n >= 5, > 1.5x), reusing the pattern in
+  `scripts/testsched/timing.py`. `--no-timings`/`CBM_TIMINGS=0` and
+  `stats --purge`. Document thresholds in `docs/PERFORMANCE_BASELINE.md`.
+
+- [ ] 5. `bench` subcommand (option B, effort L, after 4). Repeatable
+  read-only workload against an indexed project, percentiles from item 4's
+  stats code, `--save`/`--baseline` with containment checks, optional
+  `--via-daemon`. Integration test validates the JSON schema on a fixture.
+
+- [ ] 6. Optional span tracing with Chrome trace-event export (option C).
+  Deferred: `pass.timing` logs and `--profile` already cover most developer
+  needs. Revisit only if items 2 and 4 cannot explain a regression.
+
+## Assessing indexed codebases — roadmap — 2026-12-13
+
+Sources: opencode reports `docs/design/2026-12-assessment-and-performance/indexed-codebase-assessment.md` (inventory and
+proposals) and `docs/design/2026-12-assessment-and-performance/assessment-bugs-leaks-efficiency.md` (bugs, leaks, inefficiency,
+profiling, with hand-checked precision), both read-only at `origin/main`
+09cfdc2d7 and spot-checked by the main session. Correction: the deep report's
+claim that the source holds 412 `strcpy(`/656 `sprintf(`/60 `gets(` calls
+missing from the graph is a substring-count error: whole-word counts at the indexed commit
+`f2b5428a` are `strcpy` 0, `sprintf` 2, `gets` 0, `scanf` 0, so there is no
+resolution gap there.
+
+What the index already supports (verified): per-function cyclomatic and
+cognitive complexity, loop count/depth, `alloc_in_loop`,
+`linear_scan_in_loop`, `recursive`, `importance`, MinHash `fp` and AST
+profile `sp`; edges CALLS, USAGE, TESTS, SIMILAR_TO and FILE_CHANGES_WITH
+(full mode), CONFIGURES, HTTP_CALLS, RAISES; `observed_calls`/`observed_paths`
+from `ingest-traces`. `src/ui/atlas_metrics.c` (1,029 lines) already computes
+a health snapshot (dead-code candidates, tested symbols, duplication,
+complexity histograms, bounded git churn, churn x complexity, JSONL history)
+but only the HTTP UI (`handle_atlas_metrics`, `src/ui/http_server.c:2491`)
+uses it.
+
+Limits (measured): the graph has no value flow, aliasing or per-expression
+types, so it cannot find unchecked returns, null dereferences, use-after-free,
+overflows or races. An alloc/free pairing heuristic had 0/15 confirmed leaks
+(ownership transfer is invisible). Caller-level loop patterns had high shape
+precision but low actionable precision: string calls 2/15, store/DB calls
+1/15 (13 of 15 were tests), file I/O 0/15. `transitive_loop_depth` saturates
+(top 20 all 37-39) because it assumes every call is in a loop. Executing
+indexed repositories inside the product is rejected (arbitrary code
+execution, no sandbox).
+
+Open design questions to settle before item A1: `assess <aspect>` umbrella
+or flat commands; sub-scores only or also a composite score; where history
+may live (opt-in `--history-file` proposed); `--json` schema_version and
+compatibility rule; evidence tables in the graph DB (outside hashed tables,
+like `observed_*`) or a sidecar DB.
+
+- [ ] A1. Shared read-only metrics module plus `assess health` (effort M).
+  Move the SQL in `src/ui/atlas_metrics.c` into one module under
+  `src/operations/` (or `src/analysis/`) used by both the UI and the CLI so
+  they cannot drift. Report sub-scores with weights, explicit `unavailable`
+  states (for example duplication on a fast index) and a mandatory `caveats`
+  array (index mode, coverage-gap counts, dead-code semantics, churn
+  availability). History only with `--history-file`. Integration test on a
+  fixture repo: schema, a few known counts, deterministic order.
+- [ ] A2. `assess hotspots --by complexity|cognitive|fan-in|fan-out|loops|risk`
+  (S/M). Exclude synthetic `__file__` nodes and test code by default, show
+  the call-certainty mix. Loop view reports own `loop_depth` and inherited
+  `transitive_loop_depth - loop_depth` separately (works today), and ranks
+  `alloc_in_loop`/`linear_scan_in_loop`, the most trustworthy loop facts.
+- [ ] A3. Risk ranking: complexity x churn x fan-in x no direct TESTS link
+  (S, works today). Label it "where bugs are likely", never "bugs". Include
+  the recursion report (`recursive` + high complexity; unguarded recursion
+  is a candidate list, at least one hit is guarded by a depth cap).
+- [ ] A4. `assess impact` change review on top of `changes`/`test-impact`
+  (S/M, works today).
+- [ ] B1. Store per-call `loop_depth` and `branch_depth` on CALLS edges and
+  recalibrate `pass_complexity` (S/M, small pipeline change). Append the
+  fields from the existing `CBMCall` in `cbm_pipeline_close_call_props`
+  (`src/pipeline/pass_parallel.c:2030-2052`) and `calls_emit_edge`
+  (`src/pipeline/pass_calls.c:775-787`); carry one int per edge in
+  `tld_graph_t` (`pass_complexity.c:195-207`); recurrence
+  `tld(f) = max(loop_depth(f), max over CALLS e of e.loop_depth + tld(callee))`.
+  Edge payloads change, so graph-content digests and test-impact receipt
+  baselines must be regenerated; bump `CBM_SEMANTIC_INDEX_VERSION` if
+  required; document the properties near `src/cli/cli.c:1927-1929`.
+  Then rerun the inefficiency prototypes with `is_test` filtering and
+  per-call loop membership and report the new precision.
+- [ ] B2. Architecture: cycles, layers and optional forbidden-edge rules;
+  coupling, instability and distance metrics (M, works today plus a rules
+  config). Test-effectiveness map from TESTS edges (M).
+- [ ] B3. Duplication families from stored MinHash `fp` without reindexing;
+  reachability-aware dead code; documentation coverage; index-quality report
+  (each S/M, works today).
+- [ ] C1. Evidence ingestion core plus SARIF 2.1 and `assess findings`
+  (M/L). Generalize `ingest-traces` (`src/operations/trace_ingest.c`) to a
+  normalized evidence record bound to the indexed source SHA, mapped to
+  nodes by file:line and symbol name (mismatches reported, not guessed),
+  with blast radius (callers), test links and churn attached. SARIF first:
+  cppcheck, clang-tidy, semgrep, CodeQL and gcc `-fanalyzer` all emit it.
+  Retention by run count and explicit purge; no absolute paths in shared
+  output.
+- [ ] C2. Sanitizer and valgrind ingestion (LSan/ASan stacks mapped to
+  nodes), then runtime-vs-static reconciliation from observed traces (M).
+- [ ] C3. Profile and benchmark ingestion (perf script/folded stacks, pprof,
+  py-spy, OTLP spans; Google Benchmark, pytest-benchmark, go test -bench)
+  and `assess hot`: actually hot x complex x untested (M/L).
+- [ ] C4. Property-level snapshot/API drift (`compare` extension; today
+  `compare` across store generations fails with `query_failed`) and the
+  cross-repo portfolio view (M/L).
+
+## CLI parity — every computed result reachable from the CLI — 2026-12-13
+
+Principle (maintainer, 2026-12-13): CLI first. The graph UI is optional and
+may not be installed. Every health status, metric, assessment, diagnostic,
+timing and benchmark result must be available from the CLI with human output
+and `--json`; the UI is a consumer of the same operations. This applies to
+every item in the two roadmap sections above. Design:
+`docs/design/2026-12-assessment-and-performance/cli-parity.md` (opencode,
+read-only at b6a7ea102, spot-checked by the main session).
+
+Verified gaps: about two dozen computations live only in `src/ui/`
+(atlas_*.c, layout3d.c, layout_regions.c, activity.c); of 39 route entries 9
+are CLI-covered, 14 partial, 12 none. The diagnostics snapshot, system info
+and memory-class report have no structured surface; `--profile` is text only.
+The UI bypasses `delete-project` (direct `unlink()` in
+`handle_delete_project`, `src/ui/http_server.c`) and `manage-adr` (direct
+`cbm_store_adr_*`).
+
+- [ ] P0. Guardrail before any new assessment code (S, parallel with item 0).
+  `scripts/lint-ui-computations.py` plus `scripts/ui-computation-baseline.txt`
+  ratchet: new SQLite/store/graph-walk access or `cbm_atlas_*`/`cbm_layout_*`
+  definitions in `src/ui/*.c` fail; transport and asset files exempt.
+  Registry-to-CLI reachability integration test (every operation has a
+  command and a `--json` path; every `/api/*` route maps to an operation or
+  a documented exception). Contributing rule: new metrics, diagnostics,
+  timings and benchmarks land as operation + CLI + JSON schema first.
+  Route the UI's project delete and ADR handlers through their operations.
+- [ ] P1. Runtime visibility (S/M, after item 1). `doctor --processes
+  --memory --system --diagnostics [FILE] --project NAME`; `status
+  --index-jobs --repo-info`; top-level `logs` (activity, agent events, UI
+  log; level, query, paging, follow); `config --all --schema` covering every
+  runtime setting. Shared `process_report` and `diagnostics_read` modules
+  used by both the CLI and the UI.
+- [ ] P2. Assessment core (M; this is A1). Move the `atlas_metrics.c`
+  engine to `src/operations/assess_health.c`, register `assess-health`, add
+  `assess health` and `explain SYMBOL --aspects
+  node,callers,callees,tests,clones,cochange,history,owners,region`; the UI
+  metrics handler becomes an adapter. Acceptance: CLI JSON equals
+  `/api/metrics` after envelope stripping; `schema_version` present.
+- [ ] P3. Structural reports (M; covers A2-A4, B1-B3). `architecture`
+  aspects `tree,layout,regions,bridges,repository-map,coupling,flows`;
+  `trace --from A --to B` and `--flows`; `changes --files` and
+  `--analysis`; `search --by-region`; remaining `assess` aspects including
+  `onboarding --format md|html`.
+- [ ] P4. Timing history and bench (M/L; items 2, 4, 5) and P5 evidence
+  ingestion (M/L; C1-C4) follow the same rule: no measurement counts until a
+  CLI command emits it with a versioned JSON shape.
+- Open decisions (add to those above): `explain` name and whether it absorbs
+  `snippet`; `logs` top-level or under `daemon`; declarative route table or
+  if-chain plus test; how much of `atlas_*.c` moves at once; who writes the
+  metrics history sidecar; `schema_version` only on new surfaces (proposed);
+  process/memory/diagnostics in `doctor` flags or a separate `diagnostics`
+  command; where `activity.c` moves.
+
 ## External Luna worker CLI cache resolution — 2026-10-05
 
 - [ ] Investigate `codebase-memory-cli: secure CLI coordination could not be created (cache-resolve)` in prepared external managed terminal workers. Observed on `cbm status --project ttm-jenkins-repair-20261005 --json` / exact-project status/projects probes in Tax Machine runs `ttm-jenkins-repair-20261005` and `ttm-jenkins-verify-20261005`; installed parent CLI reports `dev`. Both exact worktrees under `local run evidence` were fully indexed with persistence false, ready at 2026-10-05T14:27:42/43Z, source `efa9b0a1971ec6d9a33457401ddeb337c1eeea3b`, and unchanged empty Git porcelain. Parent status/projects succeed; worker calls fail before graph query despite launch args approval never / danger-full-access. Expected workers to access those ready graphs. Runtime/environment cause remains unproven. Workers preserve unchanged porcelain and use exact source/config fallback; issue remains open. Durable evidence: `local run evidence` and both runs' `evidence/launch-preflight/`. Do not reset the shared daemon or widen allow-roots as a workaround. Reproduced 2026-11-01 in AW-owned headless Luna runs `cbm-sync-{security,ci,13a}-20261101` on clean isolated CLI worktrees at `ff8b8906`; all full persistence-disabled parent preflights were ready, with 63,168 nodes, 142 parse-partial files and no porcelain changes. Parent projects/status succeed; workers fail projects/status before query, despite danger-full-access in recorded launch. Exact runtime cause remains unproven. Receipts: each run owns `evidence/launch-preflight/`; worker failures are in `output.log` and `executor-events.jsonl`. Source fallback used; no shared daemon reset, cache-root switch or widened authorization.
+
+  Reproduced on 2026-11-30 in the headless OSINT Suite branch audit (`osint-local-audit-20261130-{consensus,maintenance,simplification}`). Parent `cbm` (`dev`) fully indexed the exact worktrees with persistence disabled, verified ready status and unchanged Git porcelain, and queried the graphs. Workers reported `cache-resolve` before querying, including exact-project status. Worktree receipts are in `/lump/worktrees/osint-branch-audit-20261130/`; worker diagnostics are in the corresponding Agent Run logs. Parent graph queries and worker source reads covered the review. The runtime cause remains open. In the 2026-12-05 OSINT Suite run `cli-hierarchy-first`, the headless Codex worker reported the same failure after the parent verified a ready full nonpersistent linked-worktree index at `b880cc7` (18,667 nodes, 56,383 edges, unchanged clean porcelain). The worker used source fallback. See the run log and `launch-staging/cli-hierarchy-first` preflight.
+
+  2026-12-11 diagnosis: `env -u HOME -u CBM_CACHE_DIR codebase-memory-cli status --json` reproduces the exact `cache-resolve` message. `cbm_get_home_dir()` read only `HOME`/`USERPROFILE`, so `cbm_resolve_cache_dir()` returned NULL in `main_build_identity()` (`src/main.c`). Fixed in PR #43 (`fix/home-dir-passwd-fallback-20261211`) by falling back to `getpwuid_r(geteuid())->pw_dir`. Re-verify in a managed-terminal worker after merge; a worker with a read-only cache view then also needs PR #42 (or the `:workspace` profile).
+
+  Reproduced in the 2026-12-05 Bifrost Luna runs (`bifrost-10709-explore-20261205`, `bifrost-virtual-traffic-20261205`, `bifrost-10710-profiles-20261205`). CLI `dev` indexed `/lump/apps/bifrost` at `7cb678c4189c9818b733baa545cb3d5d8e9006ba` in full mode with persistence off and unchanged Git porcelain. Parent `status --json` reported the exact root ready (235,952 nodes, 928,540 edges); the workers observed `secure CLI coordination could not be created (cache-resolve)` before their queries and used direct source reads. No change to daemon, cache root or allow-roots. Evidence is in the Agent Run logs.
 
 - [ ] Isolate diff-scoped clang-tidy diagnostics outside selected hunks. In
   `cbm-sync-13a-20261101`, `make -f Makefile.cbm lint-tidy-diff` with clang-tidy-22
