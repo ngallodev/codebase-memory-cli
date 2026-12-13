@@ -60,12 +60,6 @@ jobs:
   # ── Security (starts immediately, blocks only verify) ───────────
   security:
     uses: ./.github/workflows/_security.yml
-    # codeql-gate polls for a separate codeql.yml run on this commit. This fork
-    # never starts one (workflows run only on dispatch or call), and the
-    # codeql job below already scans this exact commit, so the gate could only
-    # time out. security-static always runs; license-gate is selected here.
-    with:
-      lanes: '["license-gate"]'
     permissions:
       contents: read
       security-events: read
