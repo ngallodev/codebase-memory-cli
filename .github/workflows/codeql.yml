@@ -1,9 +1,11 @@
 name: CodeQL SAST
 
-# Security scanning is available only on explicit operator request.
-# Jenkins owns automatic builds, tests and security checks.
+# Security scanning is available only on explicit operator request, or as
+# the CodeQL gate called by release.yml. Jenkins owns automatic builds, tests
+# and security checks.
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
