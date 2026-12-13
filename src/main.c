@@ -1316,6 +1316,24 @@ static void print_help(void) {
  * human decision for one exact root refused as too broad (for example `/work` or `/app`); it
  * is listed and revocable like every other explicit grant. */
 static int main_run_allow_root(int argc, char **argv) {
+    for (int i = 0; i < argc; i++) {
+        if (argv[i] && (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0)) {
+            printf("Usage: codebase-memory-cli allow-root [--approve-sensitive | "
+                   "--approve-broad] <path>\n"
+                   "       codebase-memory-cli allow-root --approve-manifest <project>\n"
+                   "       codebase-memory-cli allow-root --list\n\n"
+                   "Records an indexing root for this account (or lists/approves existing\n"
+                   "grants). Enrollment is a human action and is never performed by an\n"
+                   "indexed repository or a tool caller.\n\n"
+                   "Options:\n"
+                   "  --approve-sensitive  Record this root even if it is flagged sensitive\n"
+                   "  --approve-broad      Record this root even if it is refused as too broad\n"
+                   "  --approve-manifest   Approve the manifest shipped by <project>\n"
+                   "  --list               List recorded roots\n"
+                   "  -h, --help           Show this help and exit\n");
+            return 0;
+        }
+    }
     const char *path = NULL;
     bool approve_sensitive = false;
     bool approve_broad = false;
@@ -1426,6 +1444,29 @@ static int handle_subcommand(int argc, char **argv, cbm_project_lock_manager_t *
     for (int i = SKIP_ONE; i < argc; i++) {
         if (strcmp(argv[i], "--profile") == 0) {
             cbm_profile_enable();
+        }
+    }
+    /* `daemon` commands are dispatched before this function in the
+     * daemon-control role, but `daemon --help` is classified stateless and
+     * lands here. Answer it with the daemon usage instead of the top-level
+     * help the generic --help scan below would print. Only the first command
+     * token counts, so `cli daemon --help` keeps its own meaning. */
+    int first_command = SKIP_ONE;
+    while (first_command < argc && strcmp(argv[first_command], "--profile") == 0) {
+        first_command++;
+    }
+    if (first_command < argc && strcmp(argv[first_command], "daemon") == 0) {
+        for (int i = first_command + SKIP_ONE; i < argc; i++) {
+            if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+                printf("Usage: codebase-memory-cli daemon start [--open] [--port=N] | stop | "
+                       "status [--json]\n\n"
+                       "Options:\n"
+                       "  --open        start: enable the UI and open it in a browser\n"
+                       "  --port=N      start: enable the UI on port N\n"
+                       "  --json        status: print machine-readable output\n"
+                       "  -h, --help    Show this help and exit\n");
+                return 0;
+            }
         }
     }
     for (int i = SKIP_ONE; i < argc; i++) {

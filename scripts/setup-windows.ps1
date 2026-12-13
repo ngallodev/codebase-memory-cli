@@ -267,5 +267,17 @@ if ($FromSource) {
     Write-Host ""
     Write-Host "  To uninstall:" -ForegroundColor White
     Write-Host "    Remove-Item -Recurse -Force '$InstallDir'"
-    Write-Host "    Remove-Item -Recurse -Force `"$env:LOCALAPPDATA\codebase-memory-mcp`"  # legacy-compatible graph database location"
+    # Same precedence as cbm_resolve_cache_dir()/cbm_get_home_dir():
+    # CBM_CACHE_DIR, else <home>\.cache\codebase-memory-cli with <home> from
+    # HOME, then USERPROFILE, then HOMEDRIVE+HOMEPATH.
+    $cacheDir = $env:CBM_CACHE_DIR
+    if (-not $cacheDir) {
+        $cbmHome = $env:HOME
+        if (-not $cbmHome) { $cbmHome = $env:USERPROFILE }
+        if (-not $cbmHome -and $env:HOMEDRIVE -and $env:HOMEPATH) { $cbmHome = $env:HOMEDRIVE + $env:HOMEPATH }
+        if ($cbmHome) { $cacheDir = Join-Path $cbmHome '.cache\codebase-memory-cli' }
+    }
+    if ($cacheDir) {
+        Write-Host "    Remove-Item -Recurse -Force `"$cacheDir`"  # graph database, logs and config"
+    }
 }
