@@ -104,11 +104,12 @@ features follow the same rule.
   implemented under `src/ui/` (`atlas_api.c`, `atlas_flows.c`,
   `atlas_handout.c`, `atlas_impact.c`, `atlas_metrics.c`,
   `atlas_repository.c`, `atlas_why.c`, `layout3d.c`, `layout_regions.c`,
-  `activity.c`): the metrics dashboard and trend history, file ownership,
+  `activity.c`), including the metrics dashboard and trend history, file ownership,
   per-symbol history, A-to-B reachability, flows, blast radius, impact
   analysis, repository map, bridges, region search counts, layout, the
-  newcomer handout, the process CPU/RSS list and activity logs. Of 39 route
-  entries, 9 are fully covered by the CLI, 14 partially and 12 not at all.
+  newcomer handout, the process CPU/RSS list and activity logs. Of 39 route entries, 9 are fully covered by the CLI, 14 partially and 12 not
+  at all; the other 4 (two asset routes, the directory picker and an internal
+  readiness handshake) need no CLI surface.
 - Three runtime results have no structured surface anywhere: the
   `CBM_DIAGNOSTICS` snapshot (file only), system info, and the memory-class
   report (`cbm_mem_class_report_json` has no caller outside `mem_core.c`).
