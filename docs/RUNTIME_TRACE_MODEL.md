@@ -46,11 +46,16 @@ This design does not:
 
 ## Current surface
 
-The current `ingest-traces` surface requires `project` and `traces[]`. Each trace item
-permits `caller`, `callee`, and `count`, but those item fields are not currently
-individually required. Its handler counts the supplied records and returns
-`status="accepted"`, `traces_received`, and an unimplemented note; this is not an
-accepted durable mutation, and the handler does not open or mutate a store.
+The current `ingest-traces` surface requires `project` and a non-empty `traces[]`, and
+accepts an optional run `label` (default `unlabeled`). Each trace item permits `path`
+(a call path of qualified names, caller first), `caller`, `callee`, and `count`. The
+handler opens the project store for writing and, in one transaction, stores only
+pairs and paths whose endpoints all resolve to indexed symbols, in `observed_calls`
+and `observed_paths` keyed by qualified name and run label. When the run cap is
+exceeded, whole oldest runs are evicted. It returns `status="stored"` with `label`,
+`pairs_stored`, `paths_stored`, `pairs_unmatched`, `unmatched_sample` (up to 10
+unresolved names), and `pair_total`, plus `malformed` and `evicted_runs` when they
+apply.
 
 The existing trace helper surface can extract `service.name`, HTTP method, HTTP path,
 HTTP status, span kind, duration, URL path, and p99. Verified span-kind values are:

@@ -133,8 +133,8 @@ codebase-memory-cli coverage --scopes '["src/cli","src/operations"]'
 Each path row carries `status`, `freshness`, and `recommended_action`. A
 missing file has `status` set to `missing_path` and `recommended_action` set to
 `verify_path`. `freshness` compares the file on disk with the indexed metadata
-(`metadata_match`, `metadata_changed`, `not_tracked`, `missing`, or
-`unavailable`). When the recorded coverage cannot be trusted for a path,
+(`metadata_match`, `metadata_changed`, `not_tracked`, `missing`,
+`outside_project`, or `unavailable`). When the recorded coverage cannot be trusted for a path,
 `status` is `coverage_unavailable`; other statuses include `partial`,
 `unusable`, `excluded`, `skipped`, `no_recorded_issue`, `outside_project`, and
 `invalid_path`. Coverage can return a successful exit status for a report

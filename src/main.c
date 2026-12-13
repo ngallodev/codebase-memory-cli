@@ -1286,8 +1286,7 @@ static void print_help(void) {
            "[--delete-indexes]\n");
     printf("  codebase-memory-cli update [-y|-n]\n");
     printf("  codebase-memory-cli config <list|get|set|reset>\n");
-    printf("  codebase-memory-cli daemon <start|stop|status> [--json] [--open] "
-           "[--port=N]\n");
+    printf("  codebase-memory-cli daemon start [--open] [--port=N] | stop | status [--json]\n");
     printf("  codebase-memory-cli doctor [--deep] [--json]\n");
     printf("  codebase-memory-cli test-impact <publish|select> ...   CI test selection "
            "(in process)\n");
@@ -3062,8 +3061,8 @@ static int main_run_daemon_ctl(int argc, char **argv, const cbm_daemon_ipc_endpo
         }
     }
     if (!arguments_valid || !subcommand) {
-        (void)fprintf(stderr, "usage: codebase-memory-cli daemon <start|stop|status> "
-                              "[--json] [--open] [--port=N]\n");
+        (void)fprintf(stderr, "usage: codebase-memory-cli daemon start [--open] [--port=N] | "
+                              "stop | status [--json]\n");
         return EXIT_FAILURE;
     }
 
