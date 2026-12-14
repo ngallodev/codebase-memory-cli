@@ -584,18 +584,18 @@ bool cbm_env_long(const char *name, long *out) {
 /* A static glibc binary can load the host's NSS modules through getpwuid_r.
  * Read only local accounts to avoid loading mismatched modules or waiting on
  * a directory service during CLI startup or IPC diagnostics (#1717). */
-bool cbm_linux_passwd_field(uid_t uid, cbm_passwd_field_t field, char *out, size_t capacity) {
-    FILE *passwd = cbm_fopen("/etc/passwd", "r");
-    if (!passwd) {
+bool cbm_linux_account_field(uid_t uid, cbm_account_field_t field, char *out, size_t capacity) {
+    FILE *accounts = cbm_fopen("/etc/passwd", "r");
+    if (!accounts) {
         return false;
     }
     bool fits = false;
     char line[CBM_SZ_4K];
-    while (fgets(line, sizeof(line), passwd)) {
-        if (!strchr(line, '\n') && !feof(passwd)) {
+    while (fgets(line, sizeof(line), accounts)) {
+        if (!strchr(line, '\n') && !feof(accounts)) {
             /* Longer than any real passwd entry: skip the rest of it. */
             int c;
-            while ((c = fgetc(passwd)) != EOF && c != '\n') {}
+            while ((c = fgetc(accounts)) != EOF && c != '\n') {}
             continue;
         }
         char *rest = line;
@@ -612,12 +612,12 @@ bool cbm_linux_passwd_field(uid_t uid, cbm_passwd_field_t field, char *out, size
         errno = 0;
         unsigned long line_uid = strtoul(uid_text, &uid_end, CBM_DECIMAL_BASE);
         if (errno == 0 && *uid_end == '\0' && line_uid == (unsigned long)uid) {
-            int written = snprintf(out, capacity, "%s", field == CBM_PASSWD_HOME ? home : name);
+            int written = snprintf(out, capacity, "%s", field == CBM_ACCOUNT_HOME ? home : name);
             fits = written > 0 && (size_t)written < capacity;
             break;
         }
     }
-    (void)fclose(passwd);
+    (void)fclose(accounts);
     return fits;
 }
 #endif
@@ -631,7 +631,7 @@ bool cbm_posix_home_dir(char *out, size_t capacity) {
         return true;
     }
 #ifdef __linux__
-    return cbm_linux_passwd_field(geteuid(), CBM_PASSWD_HOME, out, capacity) && out[0] == '/';
+    return cbm_linux_account_field(geteuid(), CBM_ACCOUNT_HOME, out, capacity) && out[0] == '/';
 #else
     struct passwd entry;
     struct passwd *found = NULL;

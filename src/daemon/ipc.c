@@ -1975,7 +1975,7 @@ enum { POSIX_OWNER_NAME_CAP = 33 };
 static void posix_owner_name(uid_t uid, char out[POSIX_OWNER_NAME_CAP]) {
     out[0] = '\0';
 #if defined(__linux__)
-    (void)cbm_linux_passwd_field(uid, CBM_PASSWD_NAME, out, POSIX_OWNER_NAME_CAP);
+    (void)cbm_linux_account_field(uid, CBM_ACCOUNT_NAME, out, POSIX_OWNER_NAME_CAP);
 #else
     struct passwd entry;
     struct passwd *found = NULL;
