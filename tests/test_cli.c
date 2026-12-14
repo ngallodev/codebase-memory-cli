@@ -4946,7 +4946,7 @@ TEST(cli_uninstall_cleans_user_owned_symlinked_config) {
 #ifndef _WIN32
 /* Use real activation without accessing the Windows user PATH registry. */
 TEST(cli_uninstall_dir_removes_agent_entries_written_for_that_dir) {
-    char tmpdir[] = "/tmp/cli-custom-uninstall-XXXXXX";
+    char tmpdir[CBM_SZ_256] = "/tmp/cli-custom-uninstall-XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
 
     char bin_dir[512], binary[640], dir_arg[640], cache[512];
@@ -5006,7 +5006,7 @@ TEST(cli_uninstall_dir_removes_agent_entries_written_for_that_dir) {
 
 /* The Gemini coverage hook embeds the installed executable identity. */
 TEST(cli_uninstall_dir_removes_owned_gemini_coverage_hook) {
-    char tmpdir[] = "/tmp/cli-uninstall-dir-XXXXXX";
+    char tmpdir[CBM_SZ_256] = "/tmp/cli-uninstall-dir-XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
     char *old_home = NULL;
     char *old_cache = NULL;
@@ -7456,7 +7456,7 @@ TEST(cli_detect_hermes_desktop_home_issue1180) {
     client_detect_env_restore(&saved);
 #ifdef _WIN32
     bool ok = agents.hermes && json && strstr(json, "/AppData/Local/hermes/config.yaml") &&
-              strstr(json, "/AppData/Local/hermes/skills/codebase-memory/SKILL.md") &&
+              strstr(json, "/AppData/Local/hermes/skills/codebase-memory-cli/SKILL.md") &&
               !strstr(json, "/.hermes/config.yaml");
 #else
     bool ok = !agents.hermes && json && !strstr(json, "/AppData/Local/hermes/");
@@ -7622,7 +7622,7 @@ TEST(cli_agentty_mcp_config_env_override) {
 }
 
 TEST(cli_minimax_code_install_follows_data_dir) {
-    char tmpdir[] = "/tmp/cli-minimax-code-XXXXXX";
+    char tmpdir[CBM_SZ_256] = "/tmp/cli-minimax-code-XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
     char *saved_home = save_test_env("HOME");
     char *saved_path = save_test_env("PATH");
@@ -10563,7 +10563,7 @@ TEST(cli_codex_skill_failed_destination_preserves_owned_legacy) {
 }
 
 TEST(cli_codex_profiles_migrate_and_remove_owned_legacy_files) {
-    char tmpdir[] = "/tmp/cli-codex-profile-XXXXXX";
+    char tmpdir[CBM_SZ_256] = "/tmp/cli-codex-profile-XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
 
     char codex_dir[512];

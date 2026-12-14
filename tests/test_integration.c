@@ -678,7 +678,7 @@ TEST(integ_mcp_search_code_match_limit_and_budget) {
 }
 
 TEST(integ_js_path_module_default_client) {
-    char tmp[] = "/tmp/cbm_js_module_XXXXXX";
+    char tmp[CBM_SZ_256] = "/tmp/cbm_js_module_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     const char *paths[] = {".eslintrc.js", ".storybook/main.ts", "(group)/page.tsx"};
     const CBMLanguage langs[] = {CBM_LANG_JAVASCRIPT, CBM_LANG_TYPESCRIPT, CBM_LANG_TSX};

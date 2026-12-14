@@ -2309,31 +2309,9 @@ int main(int argc, char **argv) {
     if (blocking_git_rc >= 0) {
         return blocking_git_rc;
     }
-    /* Installation tests use this executable as a structurally real candidate.
-     * Mirror the production binary's minimal verification contract. */
-    if (argc == 2 && strcmp(argv[1], "--version") == 0) {
-        (void)puts("codebase-memory-cli test-runner");
-        return 0;
-    }
-    if (argc == 2 && strcmp(argv[1], "--build-config") == 0) {
-#ifdef _WIN32
-        if (_setmode(cbm_fileno(stdout), _O_BINARY) == -1) {
-            fprintf(stderr, "failed to set build-config stdout to binary mode\n");
-            return 2;
-        }
-#endif
-#if defined(CBM_SANITIZED_BUILD) && CBM_SANITIZED_BUILD
-        const int sanitized = 1;
-#else
-        const int sanitized = 0;
-#endif
-#if defined(CBM_ENABLE_TEST_SEAMS) && CBM_ENABLE_TEST_SEAMS
-        const int test_seams = 1;
-#else
-        const int test_seams = 0;
-#endif
-        (void)printf("sanitized=%d test_seams=%d\n", sanitized, test_seams);
-        return 0;
+    role_rc = tf_role_dispatch(TF_PHASE_INSTALL, argc, argv);
+    if (role_rc >= 0) {
+        return role_rc;
     }
     /* A test's verdict is a pure function of code, test, platform and seed --
      * never of how full this machine's disk is. The spill store refuses to open
@@ -2354,44 +2332,11 @@ int main(int argc, char **argv) {
         (void)cbm_setenv("CBM_TEST_BUILD_FINGERPRINT",
                          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 1);
     }
-    /* #1830 userns smoke probe -- see the test that spawns it.
-     *
-     * The ancestor overflow uid is derived ONCE per process (pthread_once in
-     * src/daemon/ipc.c) from /proc/self/uid_map. That file is not immutable:
-     * unshare(CLONE_NEWUSER) is exactly what changes it, and pthread_once state
-     * survives fork(). A forked child therefore keeps the HOST answer and never
-     * re-derives inside its new namespace, so a fork-only smoke test refuses and
-     * cannot pass once anything earlier in the suite has primed the cache --
-     * seven call sites do. Re-exec into this probe so the decision is made by a
-     * process that STARTED inside the namespace, which is the production shape
-     * the test means to cover. */
-#if defined(__linux__) && defined(CBM_ENABLE_TEST_SEAMS)
-    if (argc == 3 && strcmp(argv[1], "--userns-secure-probe") == 0) {
-        /* _exit, not return: this process exists to answer ONE boolean. A
-         * return runs the atexit chain, and the runner is built with
-         * -fsanitize=address, so a future leak anywhere in the prologue would
-         * exit 23 and read as a security verdict on a test that has none. */
-        _exit(cbm_daemon_ipc_private_directory_secure(argv[2]) ? 0 : 1);
-    }
-#endif
-    int cohort_crash_rc = tf_maybe_run_version_cohort_crash_holder(argc, argv);
-    if (cohort_crash_rc >= 0) {
-        return cohort_crash_rc;
-    }
-    int daemon_ipc_probe_rc = tf_maybe_run_daemon_ipc_lock_probe(argc, argv);
-    if (daemon_ipc_probe_rc >= 0) {
-        return daemon_ipc_probe_rc;
-    }
-    int deleted_self_rc = tf_maybe_run_deleted_self_probe(argc, argv);
-    if (deleted_self_rc >= 0) {
-        return deleted_self_rc;
-    }
-
-    /* #798 follow-up: if spawned as the socket-isolation probe, report whether an
-     * inheritable socket handle crossed into this child and exit before any suite. */
-    int probe_rc = tf_maybe_run_socket_probe(argc, argv);
-    if (probe_rc >= 0) {
-        return probe_rc;
+    /* Roles that run after those pins: the #1830 userns probe, the daemon and
+     * runtime clients and holders, the #798 socket-isolation probe (tf_roles). */
+    role_rc = tf_role_dispatch(TF_PHASE_SEAMED, argc, argv);
+    if (role_rc >= 0) {
+        return role_rc;
     }
 
     /* Capture once so the parent tests and any re-exec'd worker bind to this
