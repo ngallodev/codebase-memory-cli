@@ -2966,6 +2966,41 @@ TEST(port_source_search_unscoped_argv_cancel_deadline_and_output_limit) {
     port_argv_fixture_end(&fx);
     PASS();
 }
+
+/* The shell scan runner (Windows' PowerShell scan; command_override here)
+ * stops a running child through cbm_subprocess_request_cancel when the
+ * deadline or the output limit is hit. Those must be reported as a timeout
+ * and as the safety limit, not as a cancellation. */
+TEST(port_source_search_shell_runner_reports_deadline_and_output_limit) {
+    port_argv_fixture_t fx;
+    ASSERT_TRUE(port_argv_fixture_begin(&fx, "shell-bounds"));
+    ASSERT_TRUE(port_argv_write(&fx, "a.go", "func ShellBound() {}\n"));
+    static const char args[] = "{\"pattern\":\"ShellBound\",\"project\":\"shell-bounds\"}";
+
+    cbm_operation_runtime_t deadline = {0};
+    deadline.command_override = "sleep 30";
+    deadline.command_timeout_override_set = true;
+    deadline.command_timeout_override_ms = 300;
+    char *resp = port_operation_execute("search_code", args, &deadline);
+    bool deadline_reported = resp && strstr(resp, "request_timeout") && !strstr(resp, "cancelled");
+    if (!deadline_reported)
+        (void)fprintf(stderr, "deadline response: %s\n", resp ? resp : "(null)");
+    free(resp);
+
+    cbm_operation_runtime_t limit = {0};
+    limit.command_override = "while :; do echo ShellBound-overflow-line; done";
+    limit.command_output_limit_override = 64;
+    resp = port_operation_execute("search_code", args, &limit);
+    bool limit_reported = resp && strstr(resp, "safety limit") && !strstr(resp, "cancelled");
+    if (!limit_reported)
+        (void)fprintf(stderr, "output-limit response: %s\n", resp ? resp : "(null)");
+    free(resp);
+
+    port_argv_fixture_end(&fx);
+    ASSERT_TRUE(deadline_reported);
+    ASSERT_TRUE(limit_reported);
+    PASS();
+}
 #endif /* !_WIN32 */
 
 #ifdef _WIN32
@@ -3879,6 +3914,7 @@ SUITE(integration) {
     RUN_TEST(port_source_search_unscoped_argv_honours_file_pattern_issue2634);
     RUN_TEST(port_source_search_posix_dollar_root_and_tab_words);
     RUN_TEST(port_source_search_unscoped_argv_cancel_deadline_and_output_limit);
+    RUN_TEST(port_source_search_shell_runner_reports_deadline_and_output_limit);
 #else
     RUN_TEST(port_source_search_windows_literal_root_and_shell_path_validation);
 #endif

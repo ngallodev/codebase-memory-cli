@@ -224,7 +224,11 @@ cbm_operation_command_cause_t cbm_operation_run_shell_command_bounded(
         !result_out->tree_quiesced) {
         return CBM_OPERATION_COMMAND_SUPERVISION_FAILURE;
     }
-    if (cancellation_latched || result_out->cancellation_requested) {
+    /* The deadline and output-limit paths above stop the child through
+     * cbm_subprocess_request_cancel, which also sets
+     * result_out->cancellation_requested. Report the latched reason first so
+     * a timeout or an oversized result is not reported as a cancellation. */
+    if (cancellation_latched) {
         return CBM_OPERATION_COMMAND_CANCELLED;
     }
     if (deadline_latched) {
@@ -232,6 +236,9 @@ cbm_operation_command_cause_t cbm_operation_run_shell_command_bounded(
     }
     if (output_limit_latched) {
         return CBM_OPERATION_COMMAND_OUTPUT_LIMIT;
+    }
+    if (result_out->cancellation_requested) {
+        return CBM_OPERATION_COMMAND_CANCELLED;
     }
     if (exit_one_is_no_match && result_out->outcome == CBM_PROC_EXIT_NONZERO &&
         result_out->exit_code == 1) {
