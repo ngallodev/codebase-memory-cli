@@ -4946,7 +4946,7 @@ TEST(cli_uninstall_cleans_user_owned_symlinked_config) {
 #ifndef _WIN32
 /* Use real activation without accessing the Windows user PATH registry. */
 TEST(cli_uninstall_dir_removes_agent_entries_written_for_that_dir) {
-    char tmpdir[] = "/tmp/cli-custom-uninstall-XXXXXX";
+    char tmpdir[CBM_SZ_256] = "/tmp/cli-custom-uninstall-XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
 
     char bin_dir[512], binary[640], dir_arg[640], cache[512];
@@ -5006,7 +5006,7 @@ TEST(cli_uninstall_dir_removes_agent_entries_written_for_that_dir) {
 
 /* The Gemini coverage hook embeds the installed executable identity. */
 TEST(cli_uninstall_dir_removes_owned_gemini_coverage_hook) {
-    char tmpdir[] = "/tmp/cli-uninstall-dir-XXXXXX";
+    char tmpdir[CBM_SZ_256] = "/tmp/cli-uninstall-dir-XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
     char *old_home = NULL;
     char *old_cache = NULL;
@@ -7455,8 +7455,9 @@ TEST(cli_detect_hermes_desktop_home_issue1180) {
     char *json = cbm_build_install_plan_json(home, "/usr/local/bin/codebase-memory-mcp");
     client_detect_env_restore(&saved);
 #ifdef _WIN32
-    bool ok = agents.hermes && json && strstr(json, "/AppData/Local/hermes/config.yaml") &&
-              strstr(json, "/AppData/Local/hermes/skills/codebase-memory/SKILL.md") &&
+    /* The default install plan carries the skill only; config.yaml is a hook entry. */
+    bool ok = agents.hermes && json &&
+              strstr(json, "/AppData/Local/hermes/skills/codebase-memory-cli/SKILL.md") &&
               !strstr(json, "/.hermes/config.yaml");
 #else
     bool ok = !agents.hermes && json && !strstr(json, "/AppData/Local/hermes/");
@@ -7622,7 +7623,7 @@ TEST(cli_agentty_mcp_config_env_override) {
 }
 
 TEST(cli_minimax_code_install_follows_data_dir) {
-    char tmpdir[] = "/tmp/cli-minimax-code-XXXXXX";
+    char tmpdir[CBM_SZ_256] = "/tmp/cli-minimax-code-XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
     char *saved_home = save_test_env("HOME");
     char *saved_path = save_test_env("PATH");
@@ -10563,7 +10564,7 @@ TEST(cli_codex_skill_failed_destination_preserves_owned_legacy) {
 }
 
 TEST(cli_codex_profiles_migrate_and_remove_owned_legacy_files) {
-    char tmpdir[] = "/tmp/cli-codex-profile-XXXXXX";
+    char tmpdir[CBM_SZ_256] = "/tmp/cli-codex-profile-XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmpdir));
 
     char codex_dir[512];
@@ -11045,10 +11046,24 @@ TEST(cli_relative_kiro_and_hermes_homes_never_target_root) {
     char expected_kiro[512];
     char expected_hermes[512];
     snprintf(expected_kiro, sizeof(expected_kiro), "%s/.kiro/steering/codebase-memory.md", tmpdir);
+#ifdef _WIN32
+    snprintf(expected_hermes, sizeof(expected_hermes), "%s/AppData/Local/hermes/config.yaml",
+             tmpdir);
+#else
     snprintf(expected_hermes, sizeof(expected_hermes), "%s/.hermes/config.yaml", tmpdir);
-    bool safe =
-        json && hook_json && strstr(json, expected_kiro) && strstr(hook_json, expected_hermes) &&
-        !strstr(json, "\"/steering/codebase-memory.md\"") && !strstr(hook_json, "\"/config.yaml\"");
+#endif
+    /* Parse the plans: on Windows tmpdir contains backslashes that the JSON
+     * writer escapes, so a raw strstr cannot match the decoded paths. */
+    yyjson_doc *doc = json ? yyjson_read(json, strlen(json), 0) : NULL;
+    yyjson_doc *hook_doc = hook_json ? yyjson_read(hook_json, strlen(hook_json), 0) : NULL;
+    yyjson_val *root = doc ? yyjson_doc_get_root(doc) : NULL;
+    yyjson_val *hook_root = hook_doc ? yyjson_doc_get_root(hook_doc) : NULL;
+    bool safe = test_json_string_array_contains(root, "instruction_files_planned", expected_kiro) &&
+                test_plan_hook_contains(hook_root, "Hermes", expected_hermes) &&
+                !strstr(json, "\"/steering/codebase-memory.md\"") &&
+                !strstr(hook_json, "\"/config.yaml\"");
+    yyjson_doc_free(doc);
+    yyjson_doc_free(hook_doc);
 
     free(json);
     free(hook_json);
@@ -15491,7 +15506,7 @@ TEST(cli_windows_claude_lifecycle_migrates_only_exact_owned_legacy_state) {
     snprintf(hooks_dir, sizeof(hooks_dir), "%s/hooks", config_dir);
     snprintf(settings_path, sizeof(settings_path), "%s/settings.json", config_dir);
     snprintf(appdata, sizeof(appdata), "%s/AppData/Roaming", tmpdir);
-    snprintf(binary_path, sizeof(binary_path), "%s/.local/bin/codebase-memory-mcp.exe", tmpdir);
+    snprintf(binary_path, sizeof(binary_path), "%s/.local/bin/codebase-memory-cli.exe", tmpdir);
     /* cbm_mkdtemp hands back a native '\\' temp root; the product normalizes
      * the install directory before any registration (cbm_cmd_install), so the
      * exact-owned exec command is the '/'-spelled path uninstall derives. */

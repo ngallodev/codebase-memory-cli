@@ -22,3 +22,8 @@ tests/fixtures/profile_text/*.proftext -text
 # Golden profile-map outputs: tests/test_profile_map_v2.py compares the
 # producer's LF bytes against them, so they keep their exact bytes too.
 tests/fixtures/profile_map_v2/*.tsv -text
+
+# tests/test_cli.c (cli_supported_agent_surfaces_match_installers) searches
+# this README for multi-line text with LF breaks, so a Windows autocrlf
+# checkout must not turn it into CRLF.
+pkg/npm/README.md text eol=lf

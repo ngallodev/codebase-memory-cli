@@ -678,7 +678,7 @@ TEST(integ_mcp_search_code_match_limit_and_budget) {
 }
 
 TEST(integ_js_path_module_default_client) {
-    char tmp[] = "/tmp/cbm_js_module_XXXXXX";
+    char tmp[CBM_SZ_256] = "/tmp/cbm_js_module_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     const char *paths[] = {".eslintrc.js", ".storybook/main.ts", "(group)/page.tsx"};
     const CBMLanguage langs[] = {CBM_LANG_JAVASCRIPT, CBM_LANG_TYPESCRIPT, CBM_LANG_TSX};
@@ -2109,7 +2109,10 @@ TEST(integ_step5_named_path_owners_and_underscore_discovery) {
 }
 
 static bool step5_git(const char *repo, const char *const *args) {
-    const char *argv[32] = {"git",
+    const char *git = cbm_find_cli("git", cbm_get_home_dir());
+    if (!git || !git[0])
+        git = "git";
+    const char *argv[32] = {git,
                             "-C",
                             repo,
                             "-c",
@@ -2124,7 +2127,7 @@ static bool step5_git(const char *repo, const char *const *args) {
     while (*args && n < 31)
         argv[n++] = *args++;
     cbm_proc_opts_t options = {
-        .bin = "git", .argv = argv, .quiet_timeout_ms = 10000, .strip_git_repo_env = true};
+        .bin = git, .argv = argv, .quiet_timeout_ms = 10000, .strip_git_repo_env = true};
     cbm_proc_result_t result = {0};
     return cbm_subprocess_run(&options, &result) == 0 && result.outcome == CBM_PROC_CLEAN;
 }
@@ -2175,13 +2178,16 @@ TEST(integ_step5_detect_default_branch_and_explicit_base) {
             response && (scenario == 3 ? strstr(response, "origin/HEAD") && strstr(response, "main")
                                        : strstr(response, "feature.c") != NULL);
         free(response);
-        ASSERT_EQ(th_rmtree(repo), 0);
+        int rm_rc = th_rmtree(repo);
+        /* Restore the shared fixture root before asserting so a failure cannot
+         * leave later tests pointing at the deleted repo. */
+        store = cbm_store_open_path(g_dbpath);
+        ASSERT_NOT_NULL(store);
+        ASSERT_EQ(cbm_store_upsert_project(store, g_project, g_tmpdir), CBM_STORE_OK);
+        cbm_store_close(store);
+        ASSERT_EQ(rm_rc, 0);
         ASSERT_TRUE(ok && answered);
     }
-    cbm_store_t *store = cbm_store_open_path(g_dbpath);
-    ASSERT_NOT_NULL(store);
-    ASSERT_EQ(cbm_store_upsert_project(store, g_project, g_tmpdir), CBM_STORE_OK);
-    cbm_store_close(store);
     PASS();
 }
 
@@ -2988,14 +2994,24 @@ TEST(port_source_search_windows_literal_root_and_shell_path_validation) {
     static const char query[] =
         "{\"project\":\"win-search\",\"pattern\":\"WindowsLiteralRootMarker\","
         "\"format\":\"json\"}";
-    char *response = port_operation_execute("search_code", query, NULL);
+    /* The unscoped Windows scan runs Get-ChildItem | Select-String in Windows
+     * PowerShell. On windows-11-arm runners any cmdlet use costs about 22 s
+     * (dry run 49276252767), close to the 30 s default scan budget. This test
+     * checks literal-root handling, not latency, so give the scan room. */
+    cbm_operation_runtime_t slow_scan = {0};
+    slow_scan.command_timeout_override_set = true;
+    slow_scan.command_timeout_override_ms = 120000;
+    char *response = port_operation_execute("search_code", query, &slow_scan);
     bool unfiltered_ok = response && strstr(response, "\"total_grep_matches\":2");
+    if (!unfiltered_ok)
+        (void)fprintf(stderr, "unfiltered search_code response: %s\n",
+                      response ? response : "(null)");
     free(response);
     response = port_operation_execute(
         "search_code",
         "{\"project\":\"win-search\",\"pattern\":\"WindowsLiteralRootMarker\","
         "\"format\":\"json\",\"file_pattern\":\"*.c\",\"raw_limit\":10}",
-        NULL);
+        &slow_scan);
     bool filtered_ok = response && strstr(response, "\"total_grep_matches\":1") &&
                        strstr(response, "match[1].c") && !strstr(response, "other.txt");
     free(response);
@@ -3008,7 +3024,8 @@ TEST(port_source_search_windows_literal_root_and_shell_path_validation) {
         ASSERT_TRUE(port_create_project(fx.cache, "win-search", path));
         response = port_operation_execute("search_code", query, NULL);
         roots_rejected = response &&
-                         strstr(response, "path or file_pattern contains invalid characters") &&
+                         strstr(response, "project root_path contains characters search_code "
+                                          "cannot pass to the scan command") &&
                          roots_rejected;
         free(response);
     }

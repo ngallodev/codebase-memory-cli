@@ -35503,7 +35503,7 @@ TEST(incremental_fast_preserves_mode_skipped_tools_dir) {
 }
 
 TEST(pipeline_recovery_single_thread_helpers) {
-    char tmp[] = "/tmp/cbm_recovery_helpers_XXXXXX";
+    char tmp[CBM_SZ_256] = "/tmp/cbm_recovery_helpers_XXXXXX";
     ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
     for (int i = 0; i < 8; i++) {
         char path[512], source[512];

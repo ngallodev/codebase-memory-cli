@@ -12,6 +12,7 @@
 #include "test_helpers.h"
 #include "../src/foundation/subprocess.h"
 #include "../src/foundation/compat.h"
+#include "../src/foundation/constants.h"
 #include "../src/foundation/platform.h"
 #include "../src/foundation/compat_fs.h"
 #include "../src/foundation/git_env.h"
@@ -374,8 +375,8 @@ TEST(subprocess_run_resolves_literal_binary_name_from_path) {
 /* Both the native spawn and ENOEXEC shell fallback must select the caller's
  * tool, even when the child receives a different PATH with the same tool name. */
 TEST(subprocess_environment_path_preserves_caller_lookup) {
-    char parent_dir[] = "/tmp/cbm-env-parent-XXXXXX";
-    char child_dir[] = "/tmp/cbm-env-child-XXXXXX";
+    char parent_dir[CBM_SZ_256] = "/tmp/cbm-env-parent-XXXXXX";
+    char child_dir[CBM_SZ_256] = "/tmp/cbm-env-child-XXXXXX";
     ASSERT_NOT_NULL(mkdtemp(parent_dir));
     if (!mkdtemp(child_dir)) {
         (void)rmdir(parent_dir);
@@ -1310,13 +1311,22 @@ TEST(subprocess_windows_job_object_cancellation_quiesces_descendant_tree) {
     opts.bin = powershell_path;
     opts.argv = argv;
     opts.cancel_grace_ms = 100;
+    /* Capture PowerShell output so a never-ready run can say why. */
+    char log_path[MAX_PATH + 8];
+    ASSERT_TRUE(snprintf(log_path, sizeof(log_path), "%s.log", pid_path) > 0);
+    opts.log_file = log_path;
+    opts.delete_log_on_exit = false;
     cbm_subprocess_t *process = NULL;
     ASSERT_EQ(cbm_subprocess_spawn(&opts, &process), 0);
     ASSERT_NOT_NULL(process);
 
     DWORD root_pid = 0;
     DWORD grandchild_pid = 0;
-    uint64_t ready_deadline = cbm_now_ms() + 3000U;
+    /* On windows-11-arm runners every Windows PowerShell script that uses a
+     * cmdlet (here Start-Process) takes about 22 s before it runs, while a
+     * bare start takes 0.2 s (dry run 49276252767). This test checks Job
+     * Object cancellation, not launch latency, so wait long enough for it. */
+    uint64_t ready_deadline = cbm_now_ms() + 60000U;
     bool ready = false;
     while (cbm_now_ms() < ready_deadline) {
         FILE *pid_file = fopen(pid_path, "r");
@@ -1399,6 +1409,20 @@ TEST(subprocess_windows_job_object_cancellation_quiesces_descendant_tree) {
     if (cleanup_terminal) {
         cbm_subprocess_destroy(process);
     }
+    if (!ready) {
+        bool pid_exists = GetFileAttributesA(pid_path) != INVALID_FILE_ATTRIBUTES;
+        (void)fprintf(stderr, "descendant-tree probe never ready: pid_file_exists=%d terminal=%d\n",
+                      pid_exists ? 1 : 0, terminal ? 1 : 0);
+        FILE *log = fopen(log_path, "r");
+        if (log) {
+            char line[512];
+            while (fgets(line, sizeof(line), log)) {
+                (void)fputs(line, stderr);
+            }
+            (void)fclose(log);
+        }
+    }
+    (void)DeleteFileA(log_path);
     (void)DeleteFileA(pid_path);
 
     ASSERT_TRUE(ready);
@@ -1493,7 +1517,7 @@ TEST(subprocess_poll_log_delivery_is_bounded_and_terminal_is_lossless) {
 #ifdef _WIN32
     SKIP_PLATFORM("POSIX shell log budget probe; native Windows coverage pending");
 #else
-    char log_path[] = "/tmp/cbm-subprocess-log-budget-XXXXXX";
+    char log_path[CBM_SZ_256] = "/tmp/cbm-subprocess-log-budget-XXXXXX";
     int log_fd = cbm_mkstemp(log_path);
     ASSERT_TRUE(log_fd >= 0);
     (void)close(log_fd);
@@ -1565,7 +1589,7 @@ TEST(subprocess_final_log_drain_error_is_terminal_and_preserves_classification) 
 #ifdef _WIN32
     SKIP_PLATFORM("POSIX log-rename final-drain probe; UTF-8 Windows open uses cbm_fopen");
 #else
-    char log_path[] = "/tmp/cbm-subprocess-log-drain-XXXXXX";
+    char log_path[CBM_SZ_256] = "/tmp/cbm-subprocess-log-drain-XXXXXX";
     int log_fd = cbm_mkstemp(log_path);
     ASSERT_TRUE(log_fd >= 0);
     (void)close(log_fd);
@@ -1641,7 +1665,7 @@ TEST(subprocess_posix_child_closes_unrelated_descriptors) {
 #ifdef _WIN32
     SKIP_PLATFORM("POSIX descriptor-inheritance probe; Windows uses a handle allow-list");
 #else
-    char sentinel_path[] = "/tmp/cbm-subprocess-sentinel-XXXXXX";
+    char sentinel_path[CBM_SZ_256] = "/tmp/cbm-subprocess-sentinel-XXXXXX";
     int sentinel = cbm_mkstemp(sentinel_path);
     ASSERT_TRUE(sentinel > STDERR_FILENO);
     int flags = fcntl(sentinel, F_GETFD);
@@ -1695,7 +1719,7 @@ static cbm_fd_close_strategy_t subprocess_expected_close_strategy(void) {
  * kernel may cap the table below _SC_OPEN_MAX (macOS: kern.maxfilesperproc),
  * so the start point halves until F_DUPFD accepts it. */
 static int subprocess_park_high_fds(int *keep_low) {
-    char path[] = "/tmp/cbm-subprocess-highfd-XXXXXX";
+    char path[CBM_SZ_256] = "/tmp/cbm-subprocess-highfd-XXXXXX";
     int low = cbm_mkstemp(path);
     if (low < 0) {
         return -1;
