@@ -109,11 +109,12 @@ TEST(ws_allow_broad_root_lifts_too_shallow_for_an_exact_match_only) {
     /* Configured roots and broader or differently marked store entries are not
      * human approval of this exact broad root. */
     ASSERT_FALSE(cbm_workspace_root_allowed("/usr", HOME, cache, "/", err, sizeof(err)));
+    char store[1024];
+    FILE *f = NULL;
 #ifndef _WIN32
     /* "/" and "!/usr" cannot canonicalize on Windows. */
-    char store[1024];
     ASSERT_TRUE(cbm_workspace_grant_path(cache, store, sizeof(store)));
-    FILE *f = cbm_fopen(store, "a");
+    f = cbm_fopen(store, "a");
     ASSERT_NOT_NULL(f);
     (void)fprintf(f, "/\n!/usr\n");
     ASSERT_EQ(fclose(f), 0);
