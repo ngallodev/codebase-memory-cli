@@ -13,11 +13,11 @@
 bool cbm_posix_home_dir(char *out, size_t capacity);
 
 #ifdef __linux__
-typedef enum { CBM_PASSWD_NAME, CBM_PASSWD_HOME } cbm_passwd_field_t;
+typedef enum { CBM_ACCOUNT_NAME, CBM_ACCOUNT_HOME } cbm_account_field_t;
 
 /* Read a local account field. Returns true only if a nonempty value fits.
  * Callers displaying a diagnostic may use a truncated value on failure. */
-bool cbm_linux_passwd_field(uid_t uid, cbm_passwd_field_t field, char *out, size_t capacity);
+bool cbm_linux_account_field(uid_t uid, cbm_account_field_t field, char *out, size_t capacity);
 #endif
 #endif
 
