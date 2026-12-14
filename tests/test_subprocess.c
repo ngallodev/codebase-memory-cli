@@ -1277,161 +1277,6 @@ TEST(subprocess_quiet_timeout_kills_ignoring_tree) {
 #endif
 }
 
-#ifdef _WIN32
-/* Diagnostics for a never-ready descendant-tree probe (seen only on
- * windows-11-arm): run a trivial child through the supervisor and through
- * bare CreateProcessW with different creation flags, and report which ones
- * exit. Printed only when the probe fails. */
-static void diag_supervised(const char *label, const char *bin, const char *const *argv,
-                            const char *stdin_file) {
-    cbm_proc_opts_t opts = {0};
-    opts.bin = bin;
-    opts.argv = argv;
-    opts.stdin_file = stdin_file;
-    opts.cancel_grace_ms = 100;
-    cbm_subprocess_t *process = NULL;
-    uint64_t started = cbm_now_ms();
-    if (cbm_subprocess_spawn(&opts, &process) != 0 || !process) {
-        (void)fprintf(stderr, "  diag %-34s spawn failed (err=%lu)\n", label, GetLastError());
-        return;
-    }
-    cbm_proc_result_t result = {0};
-    bool exited = false;
-    while (cbm_now_ms() - started < 10000U) {
-        if (cbm_subprocess_poll(process, &result) == CBM_PROC_POLL_TERMINAL) {
-            exited = true;
-            break;
-        }
-        Sleep(20);
-    }
-    uint64_t elapsed = cbm_now_ms() - started;
-    if (!exited) {
-        (void)cbm_subprocess_request_cancel(process);
-        for (int i = 0; i < 300; i++) {
-            if (cbm_subprocess_poll(process, &result) == CBM_PROC_POLL_TERMINAL) {
-                break;
-            }
-            Sleep(10);
-        }
-    }
-    (void)fprintf(stderr, "  diag %-34s %s after %llu ms outcome=%s exit=0x%08x\n", label,
-                  exited ? "exited" : "HUNG", (unsigned long long)elapsed,
-                  cbm_proc_outcome_str(result.outcome), (unsigned)result.exit_code);
-    cbm_subprocess_destroy(process);
-}
-
-static void diag_raw(const char *label, const char *cmdline, DWORD flags, bool nul_stdio,
-                     bool in_job) {
-    wchar_t *wcmd = cbm_utf8_to_wide(cmdline);
-    if (!wcmd) {
-        return;
-    }
-    SECURITY_ATTRIBUTES security = {sizeof(security), NULL, TRUE};
-    HANDLE nul = nul_stdio ? CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE,
-                                         FILE_SHARE_READ | FILE_SHARE_WRITE, &security,
-                                         OPEN_EXISTING, 0, NULL)
-                           : INVALID_HANDLE_VALUE;
-    STARTUPINFOW startup;
-    ZeroMemory(&startup, sizeof(startup));
-    startup.cb = sizeof(startup);
-    if (nul != INVALID_HANDLE_VALUE) {
-        startup.dwFlags = STARTF_USESTDHANDLES;
-        startup.hStdInput = nul;
-        startup.hStdOutput = nul;
-        startup.hStdError = nul;
-    }
-    HANDLE job = NULL;
-    if (in_job) {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
-        ZeroMemory(&limits, sizeof(limits));
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        job = CreateJobObjectW(NULL, NULL);
-        if (job) {
-            (void)SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits,
-                                          sizeof(limits));
-        }
-        flags |= CREATE_SUSPENDED;
-    }
-    PROCESS_INFORMATION child;
-    ZeroMemory(&child, sizeof(child));
-    uint64_t started = cbm_now_ms();
-    BOOL created = CreateProcessW(NULL, wcmd, NULL, NULL, nul != INVALID_HANDLE_VALUE, flags, NULL,
-                                  NULL, &startup, &child);
-    DWORD create_error = created ? 0 : GetLastError();
-    free(wcmd);
-    if (nul != INVALID_HANDLE_VALUE) {
-        CloseHandle(nul);
-    }
-    if (!created) {
-        (void)fprintf(stderr, "  diag %-34s CreateProcessW failed (err=%lu)\n", label,
-                      create_error);
-        if (job) {
-            CloseHandle(job);
-        }
-        return;
-    }
-    if (in_job) {
-        if (!job || !AssignProcessToJobObject(job, child.hProcess)) {
-            (void)fprintf(stderr, "  diag %-34s job assignment failed (err=%lu)\n", label,
-                          GetLastError());
-        }
-        (void)ResumeThread(child.hThread);
-    }
-    DWORD wait = WaitForSingleObject(child.hProcess, 10000);
-    uint64_t elapsed = cbm_now_ms() - started;
-    DWORD code = 0;
-    (void)GetExitCodeProcess(child.hProcess, &code);
-    if (wait != WAIT_OBJECT_0) {
-        (void)TerminateProcess(child.hProcess, 1);
-        (void)WaitForSingleObject(child.hProcess, 2000);
-    }
-    (void)fprintf(stderr, "  diag %-34s %s after %llu ms exit=0x%08lx\n", label,
-                  wait == WAIT_OBJECT_0 ? "exited" : "HUNG", (unsigned long long)elapsed,
-                  (unsigned long)code);
-    CloseHandle(child.hThread);
-    CloseHandle(child.hProcess);
-    if (job) {
-        CloseHandle(job);
-    }
-}
-
-static void diag_powershell_spawn(const char *powershell_path, const char *temp_dir) {
-    char system_directory[MAX_PATH];
-    UINT length = GetSystemDirectoryA(system_directory, (UINT)sizeof(system_directory));
-    if (length == 0 || length >= sizeof(system_directory)) {
-        return;
-    }
-    char cmd_path[MAX_PATH];
-    (void)snprintf(cmd_path, sizeof(cmd_path), "%s\\cmd.exe", system_directory);
-    const char *cmd_argv[] = {cmd_path, "/c", "exit 7", NULL};
-    const char *ps_argv[] = {powershell_path, "-NoProfile", "-Command", "exit 7", NULL};
-    const char *ps_ni_argv[] = {powershell_path, "-NoProfile", "-NonInteractive",
-                                "-Command",      "exit 7",     NULL};
-    char empty_stdin[MAX_PATH];
-    bool have_stdin = GetTempFileNameA(temp_dir, "cbm", 0, empty_stdin) != 0;
-
-    (void)fprintf(stderr, "spawn diagnostics (each child runs `exit 7`):\n");
-    diag_supervised("supervised cmd.exe", cmd_path, cmd_argv, NULL);
-    diag_supervised("supervised powershell", powershell_path, ps_argv, NULL);
-    diag_supervised("supervised powershell -NonInteractive", powershell_path, ps_ni_argv, NULL);
-    if (have_stdin) {
-        diag_supervised("supervised powershell file stdin", powershell_path, ps_argv, empty_stdin);
-    }
-    char cmdline[MAX_PATH + 64];
-    (void)snprintf(cmdline, sizeof(cmdline), "\"%s\" -NoProfile -Command \"exit 7\"",
-                   powershell_path);
-    diag_raw("raw powershell inherit console", cmdline, 0, false, false);
-    diag_raw("raw powershell NO_WINDOW", cmdline, CREATE_NO_WINDOW, false, false);
-    diag_raw("raw powershell NO_WINDOW + NUL stdio", cmdline, CREATE_NO_WINDOW, true, false);
-    diag_raw("raw powershell console + NUL stdio", cmdline, 0, true, false);
-    diag_raw("raw powershell NO_WINDOW + NUL + job", cmdline, CREATE_NO_WINDOW, true, true);
-    diag_raw("raw powershell console + job", cmdline, 0, false, true);
-    if (have_stdin) {
-        (void)DeleteFileA(empty_stdin);
-    }
-}
-#endif
-
 TEST(subprocess_windows_job_object_cancellation_quiesces_descendant_tree) {
 #ifndef _WIN32
     SKIP_PLATFORM("native Windows Job Object descendant-tree probe");
@@ -1477,10 +1322,12 @@ TEST(subprocess_windows_job_object_cancellation_quiesces_descendant_tree) {
 
     DWORD root_pid = 0;
     DWORD grandchild_pid = 0;
-    uint64_t ready_deadline = cbm_now_ms() + 15000U;
+    /* On windows-11-arm runners every Windows PowerShell script that uses a
+     * cmdlet (here Start-Process) takes about 22 s before it runs, while a
+     * bare start takes 0.2 s (dry run 49276252767). This test checks Job
+     * Object cancellation, not launch latency, so wait long enough for it. */
+    uint64_t ready_deadline = cbm_now_ms() + 60000U;
     bool ready = false;
-    bool exited_early = false;
-    cbm_proc_result_t early_result = {0};
     while (cbm_now_ms() < ready_deadline) {
         FILE *pid_file = fopen(pid_path, "r");
         if (pid_file) {
@@ -1497,8 +1344,6 @@ TEST(subprocess_windows_job_object_cancellation_quiesces_descendant_tree) {
         }
         cbm_proc_result_t ignored;
         if (cbm_subprocess_poll(process, &ignored) != CBM_PROC_POLL_RUNNING) {
-            exited_early = true;
-            early_result = ignored;
             break;
         }
         Sleep(10);
@@ -1566,12 +1411,8 @@ TEST(subprocess_windows_job_object_cancellation_quiesces_descendant_tree) {
     }
     if (!ready) {
         bool pid_exists = GetFileAttributesA(pid_path) != INVALID_FILE_ATTRIBUTES;
-        (void)fprintf(stderr,
-                      "descendant-tree probe never ready: pid_file_exists=%d terminal=%d "
-                      "exited_early=%d early_outcome=%s early_exit=0x%08x\n",
-                      pid_exists ? 1 : 0, terminal ? 1 : 0, exited_early ? 1 : 0,
-                      exited_early ? cbm_proc_outcome_str(early_result.outcome) : "-",
-                      (unsigned)early_result.exit_code);
+        (void)fprintf(stderr, "descendant-tree probe never ready: pid_file_exists=%d terminal=%d\n",
+                      pid_exists ? 1 : 0, terminal ? 1 : 0);
         FILE *log = fopen(log_path, "r");
         if (log) {
             char line[512];
@@ -1580,7 +1421,6 @@ TEST(subprocess_windows_job_object_cancellation_quiesces_descendant_tree) {
             }
             (void)fclose(log);
         }
-        diag_powershell_spawn(powershell_path, temp_dir);
     }
     (void)DeleteFileA(log_path);
     (void)DeleteFileA(pid_path);

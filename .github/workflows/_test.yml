@@ -677,13 +677,6 @@ jobs:
             -ProtectDir (Join-Path $env:GITHUB_WORKSPACE "build\c")
           "CBM_CI_TEMP_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Warm up Windows PowerShell
-        # See the script header: on windows-11-arm the first cmdlet use in a
-        # process outlasted the PowerShell-based tests' deadlines.
-        shell: pwsh
-        timeout-minutes: 15
-        run: '& scripts/ci/warm-windows-powershell.ps1'
-
       - name: Compiler cache (content-verified)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

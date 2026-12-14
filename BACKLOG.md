@@ -62,6 +62,28 @@
 
 ## Open
 
+- [ ] Windows ARM64: every Windows PowerShell script that uses a cmdlet takes
+  about 22 s before it runs on GitHub's windows-11-arm runners, while a bare
+  `powershell -NoProfile -Command "exit 0"` takes about 0.2 s. Measured in dry
+  run 49276252767 (PR #64): Get-ChildItem/Select-String 21.9-31.7 s and
+  Start-Process 21.7-23.0 s, on the first and the second run alike. The same
+  commands take under 0.5 s on the x64 Windows runners. The fixed delay suggests
+  a timeout, for example a certificate revocation lookup while loading signed
+  module files, but the cause is not established. Product impact if real
+  Windows ARM64 machines behave the same way: every unscoped `search_code`
+  scan (`cbm_search_code_build_grep_cmd`, `src/operations/source_search.c`)
+  spends most of its 30 s budget before it starts. PR #64 raised two test
+  deadlines so they no longer depend on it. Next: reproduce on a Windows ARM64
+  machine, and consider an in-process scan for unscoped Windows roots (as the
+  POSIX argv path does) so the scan does not depend on PowerShell.
+
+- [ ] `node_creation_probe` hung once on windows-11-arm (dry run 49276252767,
+  shard 1/2): `probe_c_inline_function` logged `pass=tests` done and then
+  nothing for 3600 s. The next pass is `run_githistory`, which reads
+  `git log` through `cbm_popen_git` with no timeout. Seen once in about six
+  ARM runs; cause unknown. If it recurs, capture the process tree (is a git
+  child still running?) before the suite is killed.
+
 - [ ] Investigate read-only Codex worker query failure: on 2026-11-06,
   `/home/nate/.local/bin/codebase-memory-cli` (`dev`) exited 1 with
   `codebase-memory-mcp: could not load saved runtime settings` for `status

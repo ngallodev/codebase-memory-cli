@@ -2994,7 +2994,14 @@ TEST(port_source_search_windows_literal_root_and_shell_path_validation) {
     static const char query[] =
         "{\"project\":\"win-search\",\"pattern\":\"WindowsLiteralRootMarker\","
         "\"format\":\"json\"}";
-    char *response = port_operation_execute("search_code", query, NULL);
+    /* The unscoped Windows scan runs Get-ChildItem | Select-String in Windows
+     * PowerShell. On windows-11-arm runners any cmdlet use costs about 22 s
+     * (dry run 49276252767), close to the 30 s default scan budget. This test
+     * checks literal-root handling, not latency, so give the scan room. */
+    cbm_operation_runtime_t slow_scan = {0};
+    slow_scan.command_timeout_override_set = true;
+    slow_scan.command_timeout_override_ms = 120000;
+    char *response = port_operation_execute("search_code", query, &slow_scan);
     bool unfiltered_ok = response && strstr(response, "\"total_grep_matches\":2");
     if (!unfiltered_ok)
         (void)fprintf(stderr, "unfiltered search_code response: %s\n",
@@ -3004,7 +3011,7 @@ TEST(port_source_search_windows_literal_root_and_shell_path_validation) {
         "search_code",
         "{\"project\":\"win-search\",\"pattern\":\"WindowsLiteralRootMarker\","
         "\"format\":\"json\",\"file_pattern\":\"*.c\",\"raw_limit\":10}",
-        NULL);
+        &slow_scan);
     bool filtered_ok = response && strstr(response, "\"total_grep_matches\":1") &&
                        strstr(response, "match[1].c") && !strstr(response, "other.txt");
     free(response);
