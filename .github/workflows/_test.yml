@@ -678,9 +678,10 @@ jobs:
           "CBM_CI_TEMP_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Warm up Windows PowerShell
-        # See the script header: a cold first start on windows-11-arm outlasted
-        # the PowerShell-based tests' deadlines.
+        # See the script header: on windows-11-arm the first cmdlet use in a
+        # process outlasted the PowerShell-based tests' deadlines.
         shell: pwsh
+        timeout-minutes: 15
         run: '& scripts/ci/warm-windows-powershell.ps1'
 
       - name: Compiler cache (content-verified)
