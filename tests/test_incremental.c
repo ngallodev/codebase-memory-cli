@@ -3235,7 +3235,11 @@ typedef struct {
 
 static int fresh_git_run(const char *dir, const char *args) {
     char cmd[1024];
+#ifdef _WIN32
+    snprintf(cmd, sizeof(cmd), "git -C \"%s\" %s 2>NUL", dir, args);
+#else
     snprintf(cmd, sizeof(cmd), "git -C \"%s\" %s 2>/dev/null", dir, args);
+#endif
     FILE *fp = cbm_popen(cmd, "r");
     if (!fp) {
         return -1;

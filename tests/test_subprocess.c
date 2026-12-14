@@ -1311,6 +1311,11 @@ TEST(subprocess_windows_job_object_cancellation_quiesces_descendant_tree) {
     opts.bin = powershell_path;
     opts.argv = argv;
     opts.cancel_grace_ms = 100;
+    /* Capture PowerShell output so a never-ready run can say why. */
+    char log_path[MAX_PATH + 8];
+    ASSERT_TRUE(snprintf(log_path, sizeof(log_path), "%s.log", pid_path) > 0);
+    opts.log_file = log_path;
+    opts.delete_log_on_exit = false;
     cbm_subprocess_t *process = NULL;
     ASSERT_EQ(cbm_subprocess_spawn(&opts, &process), 0);
     ASSERT_NOT_NULL(process);
@@ -1400,6 +1405,20 @@ TEST(subprocess_windows_job_object_cancellation_quiesces_descendant_tree) {
     if (cleanup_terminal) {
         cbm_subprocess_destroy(process);
     }
+    if (!ready) {
+        bool pid_exists = GetFileAttributesA(pid_path) != INVALID_FILE_ATTRIBUTES;
+        (void)fprintf(stderr, "descendant-tree probe never ready: pid_file_exists=%d terminal=%d\n",
+                      pid_exists ? 1 : 0, terminal ? 1 : 0);
+        FILE *log = fopen(log_path, "r");
+        if (log) {
+            char line[512];
+            while (fgets(line, sizeof(line), log)) {
+                (void)fputs(line, stderr);
+            }
+            (void)fclose(log);
+        }
+    }
+    (void)DeleteFileA(log_path);
     (void)DeleteFileA(pid_path);
 
     ASSERT_TRUE(ready);

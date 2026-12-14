@@ -7455,7 +7455,8 @@ TEST(cli_detect_hermes_desktop_home_issue1180) {
     char *json = cbm_build_install_plan_json(home, "/usr/local/bin/codebase-memory-mcp");
     client_detect_env_restore(&saved);
 #ifdef _WIN32
-    bool ok = agents.hermes && json && strstr(json, "/AppData/Local/hermes/config.yaml") &&
+    /* The default install plan carries the skill only; config.yaml is a hook entry. */
+    bool ok = agents.hermes && json &&
               strstr(json, "/AppData/Local/hermes/skills/codebase-memory-cli/SKILL.md") &&
               !strstr(json, "/.hermes/config.yaml");
 #else
@@ -11045,7 +11046,12 @@ TEST(cli_relative_kiro_and_hermes_homes_never_target_root) {
     char expected_kiro[512];
     char expected_hermes[512];
     snprintf(expected_kiro, sizeof(expected_kiro), "%s/.kiro/steering/codebase-memory.md", tmpdir);
+#ifdef _WIN32
+    snprintf(expected_hermes, sizeof(expected_hermes), "%s/AppData/Local/hermes/config.yaml",
+             tmpdir);
+#else
     snprintf(expected_hermes, sizeof(expected_hermes), "%s/.hermes/config.yaml", tmpdir);
+#endif
     bool safe =
         json && hook_json && strstr(json, expected_kiro) && strstr(hook_json, expected_hermes) &&
         !strstr(json, "\"/steering/codebase-memory.md\"") && !strstr(hook_json, "\"/config.yaml\"");
@@ -15491,7 +15497,7 @@ TEST(cli_windows_claude_lifecycle_migrates_only_exact_owned_legacy_state) {
     snprintf(hooks_dir, sizeof(hooks_dir), "%s/hooks", config_dir);
     snprintf(settings_path, sizeof(settings_path), "%s/settings.json", config_dir);
     snprintf(appdata, sizeof(appdata), "%s/AppData/Roaming", tmpdir);
-    snprintf(binary_path, sizeof(binary_path), "%s/.local/bin/codebase-memory-mcp.exe", tmpdir);
+    snprintf(binary_path, sizeof(binary_path), "%s/.local/bin/codebase-memory-cli.exe", tmpdir);
     /* cbm_mkdtemp hands back a native '\\' temp root; the product normalizes
      * the install directory before any registration (cbm_cmd_install), so the
      * exact-owned exec command is the '/'-spelled path uninstall derives. */
