@@ -11052,9 +11052,18 @@ TEST(cli_relative_kiro_and_hermes_homes_never_target_root) {
 #else
     snprintf(expected_hermes, sizeof(expected_hermes), "%s/.hermes/config.yaml", tmpdir);
 #endif
-    bool safe =
-        json && hook_json && strstr(json, expected_kiro) && strstr(hook_json, expected_hermes) &&
-        !strstr(json, "\"/steering/codebase-memory.md\"") && !strstr(hook_json, "\"/config.yaml\"");
+    /* Parse the plans: on Windows tmpdir contains backslashes that the JSON
+     * writer escapes, so a raw strstr cannot match the decoded paths. */
+    yyjson_doc *doc = json ? yyjson_read(json, strlen(json), 0) : NULL;
+    yyjson_doc *hook_doc = hook_json ? yyjson_read(hook_json, strlen(hook_json), 0) : NULL;
+    yyjson_val *root = doc ? yyjson_doc_get_root(doc) : NULL;
+    yyjson_val *hook_root = hook_doc ? yyjson_doc_get_root(hook_doc) : NULL;
+    bool safe = test_json_string_array_contains(root, "instruction_files_planned", expected_kiro) &&
+                test_plan_hook_contains(hook_root, "Hermes", expected_hermes) &&
+                !strstr(json, "\"/steering/codebase-memory.md\"") &&
+                !strstr(hook_json, "\"/config.yaml\"");
+    yyjson_doc_free(doc);
+    yyjson_doc_free(hook_doc);
 
     free(json);
     free(hook_json);
