@@ -1524,8 +1524,8 @@ cbm_operation_result_t cbm_index_operation_execute(const char *args_json,
         free(repo_path);
         return index_text_error(owner_error[0] ? owner_error : "invalid index project name");
     }
-    /* Both early results share one cleanup site so the collision refusal does
-     * not add another raw free of repo_path to this file. */
+    /* Status mode and a refused name collision both return early through the
+     * same cleanup. */
     cbm_operation_result_t early = {0};
     bool early_pending = status_mode;
     if (status_mode) {
