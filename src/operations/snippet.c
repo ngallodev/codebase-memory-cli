@@ -13,6 +13,7 @@
 #include "yyjson/yyjson.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -372,6 +373,40 @@ static char *snippet_source_for(const cbm_node_t *node, bool outline, const char
     return read_lines(abs_path, start_line, end_line);
 }
 
+/* Count physical lines of a file by chunked reads (a final unterminated line
+ * counts); -1 when it cannot be read. */
+static int count_file_lines(const char *abs_path) {
+    FILE *fp = cbm_fopen(abs_path, "rb");
+    if (!fp) {
+        return -1;
+    }
+    enum { COUNT_LINES_CHUNK = 16384 };
+    char chunk[COUNT_LINES_CHUNK];
+    int newlines = 0;
+    bool saw_any = false;
+    char last_byte = '\0';
+    size_t got;
+    while ((got = fread(chunk, 1, sizeof(chunk), fp)) > 0) {
+        saw_any = true;
+        last_byte = chunk[got - 1U];
+        for (const char *p = chunk, *end = chunk + got; p < end;) {
+            const char *nl = memchr(p, '\n', (size_t)(end - p));
+            if (!nl) {
+                break;
+            }
+            if (newlines < INT_MAX - 1) {
+                newlines++;
+            }
+            p = nl + 1;
+        }
+    }
+    bool err = ferror(fp) != 0;
+    if (fclose(fp) != 0 || err) {
+        return -1;
+    }
+    return !saw_any ? 0 : (last_byte == '\n' ? newlines : newlines + 1);
+}
+
 static cbm_operation_result_t node_result(cbm_store_t *store, const char *project,
                                           const cbm_node_t *node, const char *match,
                                           bool include_neighbors, const char *args) {
@@ -400,6 +435,16 @@ static cbm_operation_result_t node_result(cbm_store_t *store, const char *projec
     bool explicit_full = source_mode && strcmp(source_mode, "full") == 0;
     bool explicit_outline = source_mode && strcmp(source_mode, "outline") == 0;
     cbm_operation_arg_free(source_mode);
+    /* File nodes are indexed with start_line=0, end_line=0. Measure the real
+     * in-root file length so a File snippet neither stops at the default span
+     * without a truncation flag nor reports a fake end_line for a short file. */
+    if (node->label && strcmp(node->label, "File") == 0 && node->end_line < original_start &&
+        !explicit_outline && !snippet_is_pdf(node->file_path)) {
+        int file_lines = count_file_lines(abs_path);
+        if (file_lines >= 0) {
+            original_end = file_lines > original_start ? file_lines : original_start;
+        }
+    }
     /* A large container (file/module/class) answers with its member outline by
      * default; the whole source stays one source_mode=full call away. */
     bool container =
