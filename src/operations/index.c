@@ -1377,9 +1377,11 @@ cbm_operation_result_t cbm_index_operation_execute(const char *args_json,
         return index_text_error("failed to resolve repo_path");
     }
     repo_path = index_canonicalize_repo_path(repo_path);
-    const char *allowed_root = runtime && runtime->allowed_root_policy_set
-                                   ? runtime->allowed_root
-                                   : getenv("CBM_ALLOWED_ROOT");
+    char allowed_root_env[CBM_SZ_4K];
+    const char *allowed_root =
+        runtime && runtime->allowed_root_policy_set
+            ? runtime->allowed_root
+            : cbm_safe_getenv("CBM_ALLOWED_ROOT", allowed_root_env, sizeof(allowed_root_env), NULL);
     char boundary[CBM_SZ_1K];
     if (!cbm_workspace_root_allowed(repo_path, cbm_workspace_home_dir(), cbm_workspace_cache_dir(),
                                     allowed_root, boundary, sizeof(boundary)) ||
