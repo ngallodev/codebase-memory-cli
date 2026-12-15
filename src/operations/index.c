@@ -478,8 +478,8 @@ static bool index_roots_equal(const char *left, const char *right) {
     const char *rhs =
         index_comparable_root(right, right_norm, sizeof(right_norm)) ? right_norm : right;
 #ifdef _WIN32
-    wchar_t *wide_left = cbm_utf8_to_wide(lhs);
-    wchar_t *wide_right = cbm_utf8_to_wide(rhs);
+    wchar_t *wide_left = cbm_utf8_to_wide_in(CBM_MEM_CLASS_OTHER, lhs);
+    wchar_t *wide_right = cbm_utf8_to_wide_in(CBM_MEM_CLASS_OTHER, rhs);
     bool equal = false;
     if (wide_left && wide_right) {
         size_t left_len = wcslen(wide_left);
@@ -488,8 +488,8 @@ static bool index_roots_equal(const char *left, const char *right) {
                 CompareStringOrdinal(wide_left, (int)left_len, wide_right, (int)right_len, TRUE) ==
                     CSTR_EQUAL;
     }
-    free(wide_left);
-    free(wide_right);
+    cbm_free(CBM_MEM_CLASS_OTHER, wide_left);
+    cbm_free(CBM_MEM_CLASS_OTHER, wide_right);
     return equal;
 #else
     return strcmp(lhs, rhs) == 0;
@@ -525,7 +525,7 @@ static cbm_operation_result_t index_name_collision_error(const char *project, co
     "(this also deletes its ADR; export it with manage_adr first to keep it)."
     int needed =
         snprintf(NULL, 0, INDEX_COLLISION_FMT, project, stored.root_path, repo_path, project);
-    char *msg = needed > 0 ? malloc((size_t)needed + 1U) : NULL;
+    char *msg = needed > 0 ? cbm_alloc(CBM_MEM_CLASS_OTHER, (size_t)needed + 1U) : NULL;
     if (msg)
         (void)snprintf(msg, (size_t)needed + 1U, INDEX_COLLISION_FMT, project, stored.root_path,
                        repo_path, project);
@@ -536,7 +536,7 @@ static cbm_operation_result_t index_name_collision_error(const char *project, co
     *refused = true;
     cbm_operation_result_t out =
         index_text_error(msg ? msg : "project name already indexes a different root");
-    free(msg);
+    cbm_free(CBM_MEM_CLASS_OTHER, msg);
     return out;
 }
 
@@ -1524,20 +1524,21 @@ cbm_operation_result_t cbm_index_operation_execute(const char *args_json,
         free(repo_path);
         return index_text_error(owner_error[0] ? owner_error : "invalid index project name");
     }
-    if (!status_mode) {
-        bool refused = false;
-        cbm_operation_result_t collision = index_name_collision_error(project, repo_path, &refused);
-        if (refused) {
-            index_release_text(project);
-            free(repo_path);
-            return collision;
-        }
-    }
+    /* Both early results share one cleanup site so the collision refusal does
+     * not add another raw free of repo_path to this file. */
+    cbm_operation_result_t early = {0};
+    bool early_pending = status_mode;
     if (status_mode) {
-        cbm_operation_result_t out = runtime->index_status(runtime->index_status_context, project);
+        early = runtime->index_status(runtime->index_status_context, project);
+    } else {
+        bool refused = false;
+        early = index_name_collision_error(project, repo_path, &refused);
+        early_pending = refused;
+    }
+    if (early_pending) {
         index_release_text(project);
         free(repo_path);
-        return out;
+        return early;
     }
     char *named_args = index_args_with_string(json, "name", project);
     index_release_text(project);
