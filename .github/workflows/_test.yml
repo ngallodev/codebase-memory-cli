@@ -105,11 +105,15 @@ jobs:
             UNIX=$(jq -cn --argjson a "$CORE_UNIX" '$a')
             WIN=$(jq -cn --argjson a "$CORE_WIN" '$a')
           fi
-          # The ThreadSanitizer legs (test-tsan), tagged the same way.
+          # The ThreadSanitizer legs (test-tsan), tagged the same way. The macOS
+          # leg runs on Intel: hosted macOS arm64 runners were unavailable for
+          # seven consecutive attempts of the v0.11.0-rc.1 release run, and
+          # TSan finds the same races on either architecture. macOS arm64 is
+          # still built and tested by the unix-macos14 and LSan legs.
           TSAN='[
             {"os":"ubuntu-latest","cc":"clang","cxx":"clang++","lane":"tsan-x86"},
             {"os":"ubuntu-24.04-arm","cc":"clang","cxx":"clang++","lane":"tsan-arm"},
-            {"os":"macos-15","cc":"cc","cxx":"c++","lane":"tsan-mac"}
+            {"os":"macos-15-intel","cc":"cc","cxx":"c++","lane":"tsan-mac"}
           ]'
           # Lane selection. "all" (dry run, release) keeps every leg and drops
           # the tags, so those matrices -- and their job names -- stay exactly

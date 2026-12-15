@@ -57,7 +57,7 @@
       "cells": {
         "linux-x64": {"status": "partial", "lane": "tsan", "why": "a subset of suites runs under TSan"},
         "linux-arm64": {"status": "partial", "lane": "tsan", "why": "a subset of suites runs under TSan"},
-        "macos-arm64": {"status": "partial", "lane": "tsan", "why": "a subset of suites runs under TSan"},
+        "macos-arm64": {"status": "partial", "lane": "tsan", "why": "a subset of suites runs under TSan, on the macos-15-intel runner because hosted arm64 capacity is unreliable; the races it finds are not architecture-specific"},
         "windows-x64": {"status": "limit", "lane": "none", "why": "no TSan on Windows"},
         "windows-arm64": {"status": "limit", "lane": "none", "why": "no TSan on Windows"}
       }
