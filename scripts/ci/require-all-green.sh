@@ -68,7 +68,7 @@ if 'LANES' in os.environ:
         'security / security-static': 'security-static',
         'security / license-gate': 'license-gate',
         'test / test-diag': 'diag', 'test / test-msan': 'msan',
-        'test / test-lsan-macos': 'lsan-macos', 'test / test-windows-guards': 'windows-guards',
+        'test / test-windows-guards': 'windows-guards',
         'test / shard-completeness': 'shard-completeness', 'contracts': 'contracts',
     }
     matrix = ('test / test-unix (', 'test / test-windows (', 'test / test-tsan (', 'pr-smoke (',

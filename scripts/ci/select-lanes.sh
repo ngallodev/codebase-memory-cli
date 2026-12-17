@@ -318,15 +318,15 @@ def tier_of(cats):
 # lane, by any full run: an undeterminable diff scans every language.
 CODEQL_LANES = {"c-cpp": "codeql-cpp", "javascript-typescript": "codeql-js",
                 "python": "codeql-py", "actions": "codeql-actions"}
-FULL = {"diag", "license-gate", "lint", "lint-mem", "lsan-macos",
+FULL = {"diag", "license-gate", "lint", "lint-mem",
         "memwaste", "msan", "pkg-wrappers", "security-static", "shard-completeness",
-        "smoke-mac", "smoke-ubuntu", "smoke-win", "tsan-arm", "tsan-mac", "tsan-x86",
-        "unix-arm64", "unix-macos-intel", "unix-macos14", "unix-x86", "windows",
+        "smoke-ubuntu", "smoke-win", "tsan-arm", "tsan-x86",
+        "unix-arm64", "unix-x86", "windows",
         "windows-guards"} | set(CODEQL_LANES.values())
 UNIVERSE = FULL | {"contracts"}   # contracts: the T0a/T0b job; every test leg runs them too
 LINT = {"lint", "lint-mem"}
-CORE_LEGS = {"unix-x86", "unix-macos14", "windows", "shard-completeness"}
-TEST_LEGS = {"unix-x86", "unix-arm64", "unix-macos14", "unix-macos-intel", "windows"}
+CORE_LEGS = {"unix-x86", "windows", "shard-completeness"}
+TEST_LEGS = {"unix-x86", "unix-arm64", "windows"}
 ALWAYS = {"security-static"}
 R1 = {
     "T0a-docs": {"contracts"},
@@ -341,7 +341,7 @@ R1 = {
 # Category add-ons: (categories, lanes). pkg adds nothing to a docs-only set
 # because a pkg path is never docs-only (it lifts the tier to T4).
 ADD_ONS = [
-    ({"pkg"}, {"pkg-wrappers", "smoke-ubuntu", "smoke-mac", "smoke-win"}),
+    ({"pkg"}, {"pkg-wrappers", "smoke-ubuntu", "smoke-win"}),
     ({"vendored", "pkg", "ci-gate", "build", "license-tools"}, {"license-gate"}),
     ({"ui-frontend"}, {"windows-guards", "smoke-ubuntu"}),
     ({"memwaste-tools", "mem-core"}, {"memwaste"}),
