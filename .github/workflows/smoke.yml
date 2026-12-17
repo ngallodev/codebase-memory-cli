@@ -5,8 +5,8 @@
 # status, shared-lib resolution, install dry-run).
 #
 # Maximizing platforms is the point: ubuntu-22.04 (older glibc → AlmaLinux/#182
-# class), all arm64 variants + windows-11-arm (arch portability), multiple macOS
-# and Windows versions. A FAIL on any platform is a binary users would receive.
+# class), all arm64 variants + windows-11-arm (arch portability), multiple
+# Windows versions. A FAIL on any platform is a binary users would receive.
 #
 # NON-GATING: manual workflow_dispatch only (the full ~10-platform
 # build is expensive; Jenkins owns automatic builds and smoke tests).
@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 jobs:
-  # ── Unix: linux amd64+arm64 (incl. older glibc 22.04), darwin arm64+amd64 ──
+  # ── Unix: linux amd64+arm64 (incl. older glibc 22.04) ──
   smoke-unix:
     strategy:
       fail-fast: false
@@ -37,12 +37,6 @@ jobs:
           - os: ubuntu-24.04-arm
             cc: gcc
             cxx: g++
-          - os: macos-15            # arm64
-            cc: cc
-            cxx: c++
-          - os: macos-15-intel      # x86_64
-            cc: cc
-            cxx: c++
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     steps:

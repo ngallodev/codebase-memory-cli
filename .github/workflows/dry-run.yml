@@ -113,8 +113,8 @@ jobs:
 
   # ── Smoke test every binary ────────────────────────────────────
   # Run unless builds were skipped or a build leg FAILED. Every build leg
-  # (including the macos-15-intel darwin-amd64 binary) is blocking now, so a
-  # failed/missing platform binary correctly stops smoke — see _build.yml.
+  # is blocking, so a failed/missing platform binary correctly stops smoke —
+  # see _build.yml.
   smoke:
     if: ${{ inputs.skip_builds != true && inputs.skip_smoke != true && !cancelled() && needs.build.result != 'failure' && needs.build.result != 'skipped' }}
     needs: [build]
@@ -123,7 +123,7 @@ jobs:
       broad_platforms: true
 
   # ── Waste sanitizer, REPORT-ONLY (independent island) ─────────
-  # Event lane on Linux, macOS and Windows, access lane and the per-function
+  # Event lane on Linux and Windows, access lane and the per-function
   # scaling lane on Linux. Uploads reports; fails only when the measurement is
   # unsound (a defect of the tool itself).
   memwaste:
