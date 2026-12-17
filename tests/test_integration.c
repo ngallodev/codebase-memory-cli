@@ -2993,9 +2993,13 @@ TEST(port_source_search_shell_runner_reports_deadline_and_output_limit) {
         (void)fprintf(stderr, "deadline response: %s\n", resp ? resp : "(null)");
     free(resp);
 
+    /* A long budget: under a loaded test host the index step before the scan
+     * can use most of the default 30 s, and this case is about the limit. */
     cbm_operation_runtime_t limit = {0};
     limit.command_override = "while :; do echo ShellBound-overflow-line; done";
     limit.command_output_limit_override = 64;
+    limit.command_timeout_override_set = true;
+    limit.command_timeout_override_ms = 120000;
     resp = port_operation_execute("search_code", args, &limit);
     bool limit_reported = resp && strstr(resp, "safety limit") && !strstr(resp, "cancelled");
     if (!limit_reported)
