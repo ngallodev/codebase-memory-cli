@@ -546,12 +546,33 @@ TEST(subprocess_spawn_backoff_resumes_after_eintr) {
     cbm_proc_result_t result = run_sh("exit 0", 0);
     uint64_t elapsed_ms = cbm_now_ms() - started_at;
 
+    /* Block SIGALRM before disarming the interval timer so no asynchronous
+     * delivery can race with teardown; then set SIG_IGN (POSIX mandates
+     * discarding any kernel-pending SIGALRM immediately) and unblock SIGALRM
+     * (flushing any TSan user-space pending SIGALRM against SIG_IGN) before
+     * restoring previous_action. Fully deterministic, zero sleep. */
+    sigset_t alrm_mask;
+    sigset_t saved_mask;
+    (void)sigemptyset(&alrm_mask);
+    (void)sigaddset(&alrm_mask, SIGALRM);
+    bool masked = sigprocmask(SIG_BLOCK, &alrm_mask, &saved_mask) == 0;
     struct itimerval disabled = {0};
     if (timer_started) {
         (void)setitimer(ITIMER_REAL, &disabled, NULL);
     }
     if (handler_installed) {
+        struct sigaction ignore_action = {0};
+        ignore_action.sa_handler = SIG_IGN;
+        (void)sigemptyset(&ignore_action.sa_mask);
+        (void)sigaction(SIGALRM, &ignore_action, NULL);
+        if (masked) {
+            (void)sigprocmask(SIG_UNBLOCK, &alrm_mask, NULL);
+            (void)sigprocmask(SIG_BLOCK, &alrm_mask, NULL);
+        }
         (void)sigaction(SIGALRM, &previous_action, NULL);
+    }
+    if (masked) {
+        (void)sigprocmask(SIG_SETMASK, &saved_mask, NULL);
     }
 
     bool timer_restored = !timer_started || setitimer(ITIMER_REAL, &previous_timer, NULL) == 0;

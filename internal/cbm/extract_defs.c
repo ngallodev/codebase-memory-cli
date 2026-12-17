@@ -10222,6 +10222,36 @@ static void py_extract_init_fields(CBMExtractCtx *ctx, const char *class_qn, TSN
     }
 }
 
+/* TypeScript: the typed members of a class or interface body (`o: T` as a
+ * class field or an interface property) as result->field_types, so the
+ * cross-file LSP can type `x.o` when x's type lives in another file. Never
+ * graph nodes; untyped members are not guessed at. */
+static void extract_ts_field_types(CBMExtractCtx *ctx, TSNode class_node, const char *class_qn) {
+    TSNode body = ts_node_child_by_field_name(class_node, TS_FIELD("body"));
+    if (ts_node_is_null(body) || !class_qn) {
+        return;
+    }
+    uint32_t nc = ts_node_named_child_count(body);
+    for (uint32_t i = 0; i < nc; i++) {
+        TSNode m = ts_node_named_child(body, i);
+        const char *k = ts_node_type(m);
+        if (strcmp(k, "public_field_definition") != 0 && strcmp(k, "property_signature") != 0) {
+            continue;
+        }
+        TSNode name = ts_node_child_by_field_name(m, TS_FIELD("name"));
+        TSNode ann = ts_node_child_by_field_name(m, TS_FIELD("type"));
+        if (ts_node_is_null(name) || ts_node_is_null(ann) ||
+            strcmp(ts_node_type(name), "property_identifier") != 0) {
+            continue;
+        }
+        TSNode tnode = ts_node_named_child(ann, 0);
+        if (ts_node_is_null(tnode)) {
+            continue;
+        }
+        py_push_field_type(ctx, class_qn, name, cbm_node_text(ctx->arena, tnode, ctx->source));
+    }
+}
+
 static void extract_py_field_types(CBMExtractCtx *ctx, TSNode class_node, const char *class_qn) {
     TSNode body = ts_node_child_by_field_name(class_node, TS_FIELD("body"));
     if (ts_node_is_null(body)) {
@@ -10969,6 +10999,9 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
 
     if (ctx->language == CBM_LANG_PYTHON) {
         extract_py_field_types(ctx, node, class_qn);
+    }
+    if (ctx->language == CBM_LANG_TYPESCRIPT || ctx->language == CBM_LANG_TSX) {
+        extract_ts_field_types(ctx, node, class_qn);
     }
 
     // C# 12 primary-constructor parameters: declared on the class line
@@ -13860,24 +13893,52 @@ static TSNode find_yaml_toplevel_mapping(TSNode root) {
     return bm;
 }
 
-// Descend to a JSON document's top-level object. Returns a null node if absent.
+/* From the cursor's node on through its later siblings: the first node of
+ * kind `kind`, or a null node. One step per sibling; ts_node_child(n, i) and
+ * ts_node_named_child(n, i) restart at the first child on every call, so a
+ * node scanned by index costs the square of its width. */
+static TSNode json_sibling_of_kind(TSTreeCursor *cur, const char *kind) {
+    do {
+        cbm_resolve_stats_add(CBM_RESOLVE_STAT_SYNTAX_CHILD_STEPS, 1);
+        TSNode node = ts_tree_cursor_current_node(cur);
+        if (strcmp(ts_node_type(node), kind) == 0) {
+            return node;
+        }
+    } while (ts_tree_cursor_goto_next_sibling(cur));
+    TSNode null_node = {0};
+    return null_node;
+}
+
+// Descend to a JSON document's top-level object: the root itself, else its
+// first `object` child, else the first `object` child of one of its named
+// children, in order. Returns a null node if absent.
+//
+// A malformed document parses into one flat ERROR root that holds every token
+// (yojson's compliance fixtures: 100,000 unclosed `[`, or 50,000 `[{"":`), so
+// both levels are walked with one cursor. Scanned by index, those two files
+// took 52 s and 244 s to index.
 static TSNode find_json_toplevel_object(TSNode root) {
     if (strcmp(ts_node_type(root), "object") == 0) {
         return root;
     }
-    TSNode obj = cbm_find_child_by_kind(root, "object");
-    if (!ts_node_is_null(obj)) {
-        return obj;
+    TSNode obj = {0};
+    TSTreeCursor cur = ts_tree_cursor_new(root);
+    if (ts_tree_cursor_goto_first_child(&cur)) {
+        obj = json_sibling_of_kind(&cur, "object");
     }
-    uint32_t n = ts_node_named_child_count(root);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode inner = cbm_find_child_by_kind(ts_node_named_child(root, i), "object");
-        if (!ts_node_is_null(inner)) {
-            return inner;
+    ts_tree_cursor_reset(&cur, root);
+    bool more = ts_node_is_null(obj) && ts_tree_cursor_goto_first_child(&cur);
+    while (more) {
+        cbm_resolve_stats_add(CBM_RESOLVE_STAT_SYNTAX_CHILD_STEPS, 1);
+        if (ts_node_is_named(ts_tree_cursor_current_node(&cur)) &&
+            ts_tree_cursor_goto_first_child(&cur)) {
+            obj = json_sibling_of_kind(&cur, "object");
+            ts_tree_cursor_goto_parent(&cur);
         }
+        more = ts_node_is_null(obj) && ts_tree_cursor_goto_next_sibling(&cur);
     }
-    TSNode null_node = {0};
-    return null_node;
+    ts_tree_cursor_delete(&cur);
+    return obj;
 }
 
 /* #519: a config file's own prose sits in a top-level `description` (or one of

@@ -17,6 +17,7 @@
 #include "foundation/mem_core.h"
 #include "foundation/platform.h"
 #include "foundation/str_util.h"
+#include "foundation/win_utf8.h"
 #include "foundation/workspace.h"
 #include "git/git_context.h"
 #include "pipeline/artifact.h"
@@ -25,6 +26,7 @@
 #include "yyjson/yyjson.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -444,6 +446,98 @@ static bool index_project_db_is_servable(const char *project, const char *db_pat
     cbm_project_free_fields(&stored_project);
     cbm_store_close(store);
     return servable;
+}
+
+/* Fold a root path for cross-root comparison: canonicalize an existing path,
+ * use '/' separators and drop trailing slashes except a filesystem root. */
+static bool index_comparable_root(const char *path, char *out, size_t out_size) {
+    if (!path || !out || out_size == 0)
+        return false;
+    if (!cbm_canonical_path(path, out, out_size)) {
+        size_t len = strlen(path);
+        if (len >= out_size)
+            return false;
+        memcpy(out, path, len + 1);
+    }
+    cbm_normalize_path_sep(out);
+    size_t len = strlen(out);
+    while (len > 1 && out[len - 1] == '/') {
+#ifdef _WIN32
+        if (len == 3 && isalpha((unsigned char)out[0]) && out[1] == ':')
+            break;
+#endif
+        out[--len] = '\0';
+    }
+    return true;
+}
+
+static bool index_roots_equal(const char *left, const char *right) {
+    char left_norm[CBM_SZ_4K];
+    char right_norm[CBM_SZ_4K];
+    const char *lhs = index_comparable_root(left, left_norm, sizeof(left_norm)) ? left_norm : left;
+    const char *rhs =
+        index_comparable_root(right, right_norm, sizeof(right_norm)) ? right_norm : right;
+#ifdef _WIN32
+    wchar_t *wide_left = cbm_utf8_to_wide_in(CBM_MEM_CLASS_OTHER, lhs);
+    wchar_t *wide_right = cbm_utf8_to_wide_in(CBM_MEM_CLASS_OTHER, rhs);
+    bool equal = false;
+    if (wide_left && wide_right) {
+        size_t left_len = wcslen(wide_left);
+        size_t right_len = wcslen(wide_right);
+        equal = left_len == right_len && left_len <= INT_MAX &&
+                CompareStringOrdinal(wide_left, (int)left_len, wide_right, (int)right_len, TRUE) ==
+                    CSTR_EQUAL;
+    }
+    cbm_free(CBM_MEM_CLASS_OTHER, wide_left);
+    cbm_free(CBM_MEM_CLASS_OTHER, wide_right);
+    return equal;
+#else
+    return strcmp(lhs, rhs) == 0;
+#endif
+}
+
+/* Refuse to replace an existing project database that already indexes a
+ * different root (upstream 1e43ad1a2, 14a533f9c). A missing, unreadable or
+ * empty-root database is skipped so recovery re-indexing still works. Sets
+ * *refused and returns the error result on a collision. */
+static cbm_operation_result_t index_name_collision_error(const char *project, const char *repo_path,
+                                                         bool *refused) {
+    *refused = false;
+    cbm_operation_result_t none = {0};
+    char db_path[CBM_SZ_1K] = {0};
+    if (!project || !repo_path || !index_db_path(project, db_path, sizeof(db_path)) ||
+        !cbm_file_exists(db_path))
+        return none;
+    cbm_store_t *store = cbm_store_open_path_query(db_path);
+    if (!store)
+        return none;
+    cbm_project_t stored = {0};
+    bool have_root = cbm_store_get_project(store, project, &stored) == CBM_STORE_OK &&
+                     stored.root_path && stored.root_path[0];
+    cbm_store_close(store);
+    if (!have_root || index_roots_equal(stored.root_path, repo_path)) {
+        cbm_project_free_fields(&stored);
+        return none;
+    }
+#define INDEX_COLLISION_FMT                                                        \
+    "project name '%s' already indexes '%s' and cannot be overwritten with '%s'. " \
+    "Pass a different name, or run `delete-project --project %s` first "           \
+    "(this also deletes its ADR; export it with manage_adr first to keep it)."
+    int needed =
+        snprintf(NULL, 0, INDEX_COLLISION_FMT, project, stored.root_path, repo_path, project);
+    char *msg = needed > 0 ? cbm_alloc(CBM_MEM_CLASS_OTHER, (size_t)needed + 1U) : NULL;
+    if (msg)
+        (void)snprintf(msg, (size_t)needed + 1U, INDEX_COLLISION_FMT, project, stored.root_path,
+                       repo_path, project);
+#undef INDEX_COLLISION_FMT
+    cbm_log_warn("index.name_collision_refused", "project", project, "existing_root",
+                 stored.root_path, "requested_root", repo_path);
+    cbm_project_free_fields(&stored);
+    *refused = true;
+    cbm_operation_result_t out =
+        index_text_error(msg ? msg : "project name already indexes a different root");
+    cbm_free(CBM_MEM_CLASS_OTHER, msg);
+    return out;
 }
 
 /* Whether the project named by internal worker args has a servable index now. */
@@ -1026,6 +1120,21 @@ static cbm_operation_result_t index_run_physical(const char *repo_path, const ch
         index_release_text(mutation_project);
         return index_text_error("index operation blocked by another mutation for this project");
     }
+    /* Re-check under the lease: another writer may have published this name
+     * for a different root while we waited. */
+    {
+        bool refused = false;
+        cbm_operation_result_t collision =
+            index_name_collision_error(mutation_project, repo_path, &refused);
+        if (refused) {
+            runtime->mutation_end(runtime->mutation_context, mutation_project);
+            cbm_operation_arg_free(mode_text);
+            cbm_operation_arg_free(name);
+            cbm_operation_arg_free(metrics_out);
+            index_release_text(mutation_project);
+            return collision;
+        }
+    }
     if (runtime->cancelled && runtime->cancelled(runtime->cancelled_context)) {
         (void)index_write_metrics(metrics_out, index_mode_name(mode_text), mutation_project, NULL,
                                   CBM_PIPELINE_ABORT_PRESERVE_DB);
@@ -1377,9 +1486,11 @@ cbm_operation_result_t cbm_index_operation_execute(const char *args_json,
         return index_text_error("failed to resolve repo_path");
     }
     repo_path = index_canonicalize_repo_path(repo_path);
-    const char *allowed_root = runtime && runtime->allowed_root_policy_set
-                                   ? runtime->allowed_root
-                                   : getenv("CBM_ALLOWED_ROOT");
+    char allowed_root_env[CBM_SZ_4K];
+    const char *allowed_root =
+        runtime && runtime->allowed_root_policy_set
+            ? runtime->allowed_root
+            : cbm_safe_getenv("CBM_ALLOWED_ROOT", allowed_root_env, sizeof(allowed_root_env), NULL);
     char boundary[CBM_SZ_1K];
     if (!cbm_workspace_root_allowed(repo_path, cbm_workspace_home_dir(), cbm_workspace_cache_dir(),
                                     allowed_root, boundary, sizeof(boundary)) ||
@@ -1413,11 +1524,21 @@ cbm_operation_result_t cbm_index_operation_execute(const char *args_json,
         free(repo_path);
         return index_text_error(owner_error[0] ? owner_error : "invalid index project name");
     }
+    /* Status mode and a refused name collision both return early through the
+     * same cleanup. */
+    cbm_operation_result_t early = {0};
+    bool early_pending = status_mode;
     if (status_mode) {
-        cbm_operation_result_t out = runtime->index_status(runtime->index_status_context, project);
+        early = runtime->index_status(runtime->index_status_context, project);
+    } else {
+        bool refused = false;
+        early = index_name_collision_error(project, repo_path, &refused);
+        early_pending = refused;
+    }
+    if (early_pending) {
         index_release_text(project);
         free(repo_path);
-        return out;
+        return early;
     }
     char *named_args = index_args_with_string(json, "name", project);
     index_release_text(project);

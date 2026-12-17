@@ -968,6 +968,8 @@ cbm_operation_result_t cbm_search_operation_execute(const char *args) {
     int semantic_limit = int_arg(args, "semantic_limit", SEARCH_DEFAULT_LIMIT);
     int semantic_offset = int_arg(args, "semantic_offset", 0);
     bool exclude_entry_points = bool_arg(args, "exclude_entry_points");
+    /* Internal hook argument, deliberately absent from the public schema. */
+    bool prefer_definitions = bool_arg(args, "prefer_definitions");
     bool include_connected = bool_arg(args, "include_connected");
     if (limit < 1)
         limit = 1;
@@ -1064,6 +1066,7 @@ cbm_operation_result_t cbm_search_operation_execute(const char *args) {
                                   .file_pattern = file_pattern,
                                   .relationship = relationship,
                                   .exclude_entry_points = exclude_entry_points,
+                                  .prefer_definitions = prefer_definitions,
                                   .include_connected = include_connected,
                                   .limit = limit,
                                   .offset = offset,
