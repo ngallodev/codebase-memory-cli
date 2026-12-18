@@ -35,7 +35,7 @@ failures=0
 # ── ci-ok ────────────────────────────────────────────────────────────────
 NEEDS_OK='{"changes":{"result":"success"},"security":{"result":"success"},"lint":{"result":"success"},"test":{"result":"success"},"pr-smoke":{"result":"skipped"},"contracts":{"result":"skipped"}}'
 NEEDS_RED='{"changes":{"result":"success"},"security":{"result":"success"},"lint":{"result":"failure"},"test":{"result":"skipped"},"pr-smoke":{"result":"skipped"},"contracts":{"result":"skipped"}}'
-T1='["lint","lint-mem","security-static","shard-completeness","unix-macos14","unix-x86","windows"]'
+T1='["lint","lint-mem","security-static","shard-completeness","unix-x86","windows"]'
 
 job() { # name conclusion [status]
     printf '{"name":"%s","status":"%s","conclusion":%s}\n' "$1" "${3:-completed}" \
@@ -49,13 +49,11 @@ t1_jobs() { # the jobs of a green T1 run; $1 = conclusion of the x86 leg
     job "lint / lint-mem" success
     job "test / setup-matrix" success
     job "test / test-unix (ubuntu-latest, gcc, g++, unix-x86, 1/1)" "$1"
-    job "test / test-unix (macos-15, cc, c++, unix-macos14, 1/1)" success
     job "test / test-windows (windows-latest, CLANG64, x86_64, windows, 1/1)" success
     job "test / test-windows-guards" skipped
     job "test / test-package-wrappers" skipped
     job "test / test-diag" skipped
     job "test / test-msan" skipped
-    job "test / test-lsan-macos" skipped
     job "test / test-tsan" skipped
     job "test / shard-completeness" success
     job "pr-smoke" skipped
@@ -116,10 +114,10 @@ gate "a selection without the job list is red" 1 "$NEEDS_OK" "$T1" "$WORK/does-n
     job "lint / lint" success
     job "lint / lint-mem" success
     job "test / test-windows-guards" success
-    job "pr-smoke (macos-15, smoke-mac)" success
+    job "pr-smoke (ubuntu-latest, smoke-ubuntu)" success
 } >"$WORK/guards-only"
 gate "windows-guards is not the windows leg" 1 "$NEEDS_OK" '["lint","lint-mem","security-static","windows"]' "$WORK/guards-only"
-gate "pr-smoke matrix name maps to its lane" 0 "$NEEDS_OK" '["lint","lint-mem","security-static","smoke-mac","windows-guards"]' "$WORK/guards-only"
+gate "pr-smoke matrix name maps to its lane" 0 "$NEEDS_OK" '["lint","lint-mem","security-static","smoke-ubuntu","windows-guards"]' "$WORK/guards-only"
 
 # Sharded diag / msan matrix jobs must map to their lanes and fail if any shard skips.
 {

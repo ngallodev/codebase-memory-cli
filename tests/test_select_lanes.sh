@@ -48,11 +48,11 @@ failures = []
 # Every lane of the full PR pipeline, spelled out here rather than read from
 # the selector, so a lane silently dropped from the selector's universe fails.
 FULL = {
-    "diag", "license-gate", "lint", "lint-mem", "lsan-macos",
+    "diag", "license-gate", "lint", "lint-mem",
     "memwaste", "msan", "pkg-wrappers", "security-static",
-    "shard-completeness", "smoke-mac", "smoke-ubuntu", "smoke-win",
-    "tsan-arm", "tsan-mac", "tsan-x86", "unix-arm64", "unix-macos-intel",
-    "unix-macos14", "unix-x86", "windows", "windows-guards",
+    "shard-completeness", "smoke-ubuntu", "smoke-win",
+    "tsan-arm", "tsan-x86", "unix-arm64",
+    "unix-x86", "windows", "windows-guards",
     "codeql-cpp", "codeql-js", "codeql-py", "codeql-actions",
 }
 CODEQL = {"codeql-cpp", "codeql-js", "codeql-py", "codeql-actions"}

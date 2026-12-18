@@ -242,8 +242,8 @@ else:
     for token in ('--expect-targets "$EXPECT_TARGETS"',
                   '--expect-candidates "$EXPECT_CANDIDATES"',
                   '--targets "$RELEASE_TARGETS"',
-                  "EXPECT_TARGETS: ${{ inputs.platforms == 'linux' && '4' || '8' }}",
-                  "EXPECT_CANDIDATES: ${{ inputs.platforms == 'linux' && '12' || '24' }}",
+                  "EXPECT_TARGETS: ${{ inputs.platforms == 'linux' && '4' || '6' }}",
+                  "EXPECT_CANDIDATES: ${{ inputs.platforms == 'linux' && '12' || '16' }}",
                   "VT_POLL_TIMEOUT_SECONDS: 14400",
                   "scripts/ci/select-release-candidates.py",
                   "scripts/ci/verify-release-selection.py",
@@ -266,8 +266,6 @@ else:
         "binaries-linux-arm64",
         "binaries-linux-amd64-portable",
         "binaries-linux-arm64-portable",
-        "binaries-darwin-amd64",
-        "binaries-darwin-arm64",
         "binaries-windows-amd64",
         "binaries-windows-arm64",
         "release-selection-evidence",
@@ -402,7 +400,7 @@ for workflow_name in ("release.yml", "promote-qualified-release.yml"):
     if not condition or "needs.publish-registries.result == 'success'" not in condition.group():
         failures.append(f"{workflow_name}: public release requires registry success")
 
-# Linux-only prerelease route (platforms=linux + publish_github_prerelease).
+# GitHub-only prerelease route (publish_github_prerelease, any platform set).
 # Defaults must preserve the all-platform, draft-held behaviour.
 release_src = pathlib.Path(sys.argv[1]).read_text()
 def option_body(name):
@@ -423,7 +421,6 @@ if f"run: bash {validation_path}" not in pre:
 validation = pathlib.Path(sys.argv[1]).parents[2] / validation_path
 validation_text = validation.read_text() if validation.is_file() else ""
 for fragment in (
-    "publish_github_prerelease requires platforms=linux",
     "publish_github_prerelease requires a prerelease (hyphenated) version",
     "publish_github_prerelease cannot be combined with publish_registries",
     "publish_github_prerelease cannot be combined with hold_for_external_qualification",
@@ -437,7 +434,8 @@ if validation.is_file():
     for platforms, version, hold, registries, prerelease, accepted in (
         ("all", "v0.12.0", "true", "false", "false", True),
         ("linux", "v0.12.0-rc.1", "false", "false", "true", True),
-        ("all", "v0.12.0-rc.1", "false", "false", "true", False),
+        ("all", "v0.12.0-rc.1", "false", "false", "true", True),
+        ("all", "v0.12.0", "false", "false", "true", False),
         ("linux", "v0.12.0", "false", "false", "true", False),
         ("linux", "v0.12.0-rc.1", "true", "false", "true", False),
         ("linux", "v0.12.0-rc.1", "false", "true", "true", False),
@@ -454,7 +452,6 @@ for job in ("test", "build", "smoke", "soak"):
 gh_pre = blocks.get("publish-github-prerelease", "")
 gh_cond = cond("publish-github-prerelease")
 for fragment in ("needs.verify.result == 'success'", "inputs.publish_github_prerelease",
-                 "inputs.platforms == 'linux'",
                  "!inputs.hold_for_external_qualification", "!inputs.publish_registries",
                  "contains(inputs.version, '-')"):
     if fragment not in gh_cond:
@@ -472,8 +469,8 @@ if "--prerelease" in blocks.get("publish-final", ""):
 vb = blocks.get("verify", "")
 for token in ("--expect-archives=\"$EXPECT_ARCHIVES\"", "--expect-runtime-files=\"$EXPECT_RUNTIME_FILES\"",
               "--targets=\"$RELEASE_TARGETS\"", '--targets "$RELEASE_TARGETS"',
-              "EXPECT_ARCHIVES: ${{ inputs.platforms == 'linux' && '4' || '8' }}",
-              "EXPECT_RUNTIME_FILES: ${{ inputs.platforms == 'linux' && '12' || '26' }}"):
+              "EXPECT_ARCHIVES: ${{ inputs.platforms == 'linux' && '4' || '6' }}",
+              "EXPECT_RUNTIME_FILES: ${{ inputs.platforms == 'linux' && '12' || '20' }}"):
     if token not in vb:
         failures.append(f"verify: platform-sized archive contract missing: {token}")
 # select-package must not run on a skipped Windows build except for platforms=linux.

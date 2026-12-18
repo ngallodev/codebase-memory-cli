@@ -410,8 +410,8 @@ require(
 for line in sys.argv[2].splitlines():
     changed_path, decision = line.split(" ", 1)
     require(
-        {"smoke-ubuntu", "smoke-mac", "smoke-win"} <= set(json.loads(decision)["lanes"]),
-        f"a change to {changed_path} must select all three PR smoke legs",
+        {"smoke-ubuntu", "smoke-win"} <= set(json.loads(decision)["lanes"]),
+        f"a change to {changed_path} must select both PR smoke legs",
     )
 require(
     "tests/test_smoke_fixture_contract.sh" in test_driver,

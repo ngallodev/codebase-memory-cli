@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
       platforms:
-        description: "Platform set: 'all' (default) or 'linux' (skip macOS and Windows legs)"
+        description: "Platform set: 'all' (default) or 'linux' (skip Windows legs)"
         type: string
         default: 'all'
       shard_profile:
@@ -33,7 +33,7 @@ on:
         type: string
         default: ''
       test_selection_portable:
-        description: 'The test_selection artifact also holds portable/: the view of the legs the coverage is not recorded on (arm64, macOS, Windows), where every platform-specific suite runs whole; those legs run it. false = they run every test'
+        description: 'The test_selection artifact also holds portable/: the view of the legs the coverage is not recorded on (arm64, Windows), where every platform-specific suite runs whole; those legs run it. false = they run every test'
         type: boolean
         default: false
 
@@ -68,21 +68,12 @@ jobs:
         run: |
           # Every CORE leg is tagged with the lane (scripts/ci/select-lanes.sh)
           # it serves; the tag is what lane selection filters on below.
-          # The lane names unix-macos14 and tsan-mac are kept as lane keys
-          # (select-lanes.sh, ci-ok and the lane contracts key on them); both
-          # run on macos-15 because GitHub retires the macos-14 image on 2026-11-02.
-          # List macos-15-intel FIRST so it claims scarce macOS runner slots
-          # (5 concurrent macOS jobs max on GitHub hosted) at t=0 of Wave 2
-          # instead of starving behind Ubuntu and arm64 macOS legs.
           CORE_UNIX='[
-            {"os":"macos-15-intel","cc":"cc","cxx":"c++","lane":"unix-macos-intel"},
-            {"os":"macos-15","cc":"cc","cxx":"c++","lane":"unix-macos14"},
             {"os":"ubuntu-latest","cc":"gcc","cxx":"g++","lane":"unix-x86"},
             {"os":"ubuntu-24.04-arm","cc":"gcc","cxx":"g++","lane":"unix-arm64"}
           ]'
           # Broad matrix legs are REQUIRED gates (no optional/continue-on-error
           # escape hatches): the release dry run must be all-green, every platform.
-          # macos-15 is the CORE macOS arm64 leg now, so it is not repeated here.
           BROAD_UNIX='[
             {"os":"ubuntu-22.04","cc":"gcc","cxx":"g++"},
             {"os":"ubuntu-22.04-arm","cc":"gcc","cxx":"g++"}
@@ -105,15 +96,10 @@ jobs:
             UNIX=$(jq -cn --argjson a "$CORE_UNIX" '$a')
             WIN=$(jq -cn --argjson a "$CORE_WIN" '$a')
           fi
-          # The ThreadSanitizer legs (test-tsan), tagged the same way. The macOS
-          # leg runs on Intel: hosted macOS arm64 runners were unavailable for
-          # seven consecutive attempts of the v0.11.0-rc.1 release run, and
-          # TSan finds the same races on either architecture. macOS arm64 is
-          # still built and tested by the unix-macos14 and LSan legs.
+          # The ThreadSanitizer legs (test-tsan), tagged the same way.
           TSAN='[
             {"os":"ubuntu-latest","cc":"clang","cxx":"clang++","lane":"tsan-x86"},
-            {"os":"ubuntu-24.04-arm","cc":"clang","cxx":"clang++","lane":"tsan-arm"},
-            {"os":"macos-15-intel","cc":"cc","cxx":"c++","lane":"tsan-mac"}
+            {"os":"ubuntu-24.04-arm","cc":"clang","cxx":"clang++","lane":"tsan-arm"}
           ]'
           # Lane selection. "all" (dry run, release) keeps every leg and drops
           # the tags, so those matrices -- and their job names -- stay exactly
@@ -133,14 +119,10 @@ jobs:
             WIN=$(jq -c --argjson sel "$LANES" 'map(select(.lane | IN($sel[])))' <<< "$WIN")
             TSAN=$(jq -c --argjson sel "$LANES" 'map(select(.lane | IN($sel[])))' <<< "$TSAN")
           fi
-          # Linux-only release: drop macOS legs. The Windows job is skipped by
-          # its job-level `if`, so its matrix is computed but never expanded.
+          # Linux-only release: the Windows job is skipped by its job-level
+          # `if`, so its matrix is computed but never expanded.
           case "$PLATFORMS" in
-            all) ;;
-            linux)
-              UNIX=$(jq -c 'map(select(.os | startswith("ubuntu")))' <<< "$UNIX")
-              TSAN=$(jq -c 'map(select(.os | startswith("ubuntu")))' <<< "$TSAN")
-              ;;
+            all|linux) ;;
             *) echo "::error::unknown platforms input: $PLATFORMS"; exit 1 ;;
           esac
           # Suite sharding (opt-in via the shard_suites input): each platform's
@@ -150,23 +132,21 @@ jobs:
           # exactly its slice; shards are minted HERE from one expansion so a
           # missing shard cannot be configured silently; and the
           # shard-completeness job re-proves the cross-shard union at runtime.
-          # GitHub-hosted macOS concurrency caps at 5 simultaneous runners:
-          # keep arm64 macos-15 (N_MAC=1) and test-lsan-macos unsharded, and
-          # shard only macos-15-intel (N_MAC_INTEL=2, ~42-52m unsharded -> ~20m),
-          # so Wave 2 macOS jobs total 2 + 1 + 1 (lsan) + 1 (tsan) = 5 with no
-          # runner-slot queueing.
+          # Ubuntu runners are plentiful (3
+          # shards); Windows gets 2 (every extra shard re-pays ~5 min of
+          # MSYS2 setup).
+          # The pr profile shards less: a PR runs few legs and every shard
+          # re-pays its setup, so x86 and Windows run whole and only arm64,
+          # the slowest leg (~72 min unsharded), splits in two.
           case "$SHARD_PROFILE" in
-            standard) N_X86=3; N_ARM=2; N_MAC=1; N_MAC_INTEL=2; N_WIN=4; N_DIAG=2; N_MSAN=2 ;;
-            pr)       N_X86=2; N_ARM=2; N_MAC=1; N_MAC_INTEL=2; N_WIN=3; N_DIAG=2; N_MSAN=2 ;;
+            standard) N_X86=3; N_ARM=2; N_WIN=4; N_DIAG=2; N_MSAN=2 ;;
+            pr)       N_X86=2; N_ARM=2; N_WIN=3; N_DIAG=2; N_MSAN=2 ;;
             *) echo "::error::unknown shard_profile '$SHARD_PROFILE'"; exit 1 ;;
           esac
           if [ "$SHARDS" = "true" ]; then
-            UNIX=$(jq -c --argjson x86 "$N_X86" --argjson arm "$N_ARM" \
-              --argjson mac "$N_MAC" --argjson mac_intel "$N_MAC_INTEL" '[.[] | . as $e
+            UNIX=$(jq -c --argjson x86 "$N_X86" --argjson arm "$N_ARM" '[.[] | . as $e
               | (if ($e.os | startswith("ubuntu")) then
                    (if ($e.os | endswith("-arm")) then $arm else $x86 end)
-                 elif ($e.os == "macos-15-intel") then $mac_intel
-                 elif ($e.os | startswith("macos")) then $mac
                  else 1 end) as $n
               | range(1; $n + 1) as $i
               | $e + {shard: "\($i)/\($n)"}]' <<< "$UNIX")
@@ -235,23 +215,6 @@ jobs:
             echo "CBM_USERNS_AVAILABLE=no (namespace-dependent tests will skip)"
           fi
 
-      # ccache only speeds the build up (scripts/env.sh enables it only when the
-      # binary exists), so a Homebrew that cannot install it in time must not
-      # cost the leg: on macos-15-intel it has built ccache's dependency chain
-      # from source (python, z3, llvm) until the 240-min job limit cancelled
-      # the job before any test ran. Bounded, and non-fatal: the build then
-      # simply runs without the cache.
-      - name: Install ccache (macOS)
-        if: startsWith(matrix.os, 'macos')
-        timeout-minutes: 10
-        continue-on-error: true
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-          HOMEBREW_NO_ENV_HINTS: "1"
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
-        run: command -v ccache >/dev/null 2>&1 || brew install ccache
-
       # Verified compiler cache: CCACHE_COMPILERCHECK=content keys every entry
       # on the compiler-binary CONTENT plus the fully preprocessed input, so a
       # hit is provably the identical compilation — a stale or foreign cache
@@ -278,7 +241,7 @@ jobs:
       - name: Fetch the test selection
         # The coverage that justifies an omission is recorded on Linux x86_64:
         # that leg runs the selection as the engine answered it. arm64 and
-        # macOS run its portable view, where every platform-specific suite
+        # Windows run its portable view, where every platform-specific suite
         # (scripts/test-impact/selection.py platform-suites) runs whole, since
         # their #ifdef code has static evidence only (user decision 2026-11-11,
         # R151; until then these legs ran every test). No portable view: every
@@ -432,8 +395,8 @@ jobs:
   # subprocess, httpd, pipeline, worker pool, diagnostics, the runnable
   # daemon-coordination paths) plus allocator concurrency all run under TSan
   # here — see TEST_TSAN_SUITES in Makefile.cbm. Runs on both Linux
-  # architectures AND native ARM64 macOS: the threading code is shared, so a
-  # race is usually caught on all three, but scheduler differences mean each
+  # architectures: the threading code is shared, so a
+  # race is usually caught on both, but scheduler differences mean each
   # platform can surface a race the others miss. Windows has no TSan runtime on
   # any toolchain (documented irreducible gap); this shared-code coverage is
   # its substitute.
@@ -602,85 +565,6 @@ jobs:
           path: ${{ github.workspace }}/.ccache
           key: ccache-msan-${{ github.ref }}-${{ github.sha }}
 
-  # macOS leak coverage. LeakSanitizer runs by default under ASan on Linux, so
-  # test-unix's ubuntu legs have always had it; on macOS it is off by default
-  # and Apple's clang refuses to turn it on, which left an entire platform with
-  # zero leak detection. Upstream (Homebrew) LLVM supports LSan on darwin/arm64,
-  # so this leg is the ordinary ASan suite built with that toolchain and run
-  # with detect_leaks=1. Mirrors the local `make -f Makefile.cbm test-lsan`.
-  test-lsan-macos:
-    if: ${{ inputs.platforms != 'linux' && (inputs.lanes == 'all' || contains(fromJSON(inputs.lanes), 'lsan-macos')) }}
-    runs-on: macos-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Pinned: the unversioned `llvm` formula tracks Homebrew stable, so the
-      # leg's compiler changed under us when stable moved 22 -> 23 (a new
-      # -Wunused-but-set-global under -Werror broke the build on whichever
-      # runner drew the 23 bottle, and passed on the ones that drew 22). A
-      # test verdict must be a function of the code, not of the image snapshot;
-      # moving to a newer major is a deliberate one-line bump here.
-      - name: Homebrew bottle cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/Homebrew
-          key: brew-lsan-llvm22-macos-arm64-v1
-
-      - name: Install LSan-capable toolchain
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-          HOMEBREW_NO_ENV_HINTS: "1"
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
-        run: brew install llvm@22 ccache
-
-      - name: Compiler cache (content-verified, restore)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-lsan-${{ github.ref }}-${{ github.sha }}
-          restore-keys: |
-            ccache-lsan-${{ github.ref }}-
-            ccache-lsan-
-
-      - name: Test (Homebrew clang, ASan + LeakSanitizer)
-        env:
-          ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
-          CBM_TEST_LEG: lsan-macos
-          CCACHE_DIR: ${{ github.workspace }}/.ccache
-          CCACHE_MAXSIZE: 2500M
-        run: |
-          LLVM_PREFIX="$(brew --prefix llvm@22)"
-          export PATH="$LLVM_PREFIX/bin:$PATH"
-          scripts/test.sh CC=clang CXX=clang++
-
-      - name: Shard manifest (completeness proof)
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: shard-manifest-lsan-macos
-          path: build/c/test-logs/shard-manifest.txt
-          if-no-files-found: warn
-
-      # Same step as in test-unix: the complete logs of the suites that did
-      # not end green, only when the job failed.
-      - name: Failing suite logs
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: suite-logs-lsan-macos
-          path: build/c/test-logs/failed/
-          retention-days: 7
-          if-no-files-found: warn
-
-      - name: Compiler cache (save)
-        if: always()
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ github.workspace }}/.ccache
-          key: ccache-lsan-${{ github.ref }}-${{ github.sha }}
-
   test-tsan:
     needs: setup-matrix
     if: ${{ needs.setup-matrix.outputs.has_tsan == 'true' }}
@@ -697,17 +581,6 @@ jobs:
         timeout-minutes: 10
         run: bash scripts/ci/apt-sources-guard.sh || exit 100; APT_RETRIES=3; [ -f /etc/apt/apt-mirrors.txt ] && APT_RETRIES=0; sudo apt-get -o Acquire::Retries=$APT_RETRIES -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 --error-on=any update && sudo apt-get -o Acquire::Retries=$APT_RETRIES -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y clang zlib1g-dev ccache
 
-      - name: Install deps (macOS)
-        if: runner.os == 'macOS'
-        timeout-minutes: 10
-        continue-on-error: true  # ccache only; the build runs without it (see "Install ccache (macOS)")
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-          HOMEBREW_NO_ENV_HINTS: "1"
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
-        run: command -v ccache >/dev/null 2>&1 || brew install ccache
-
       - name: Compiler cache (content-verified)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -719,18 +592,13 @@ jobs:
 
       - name: ThreadSanitizer tests
         # Calls make directly (no env.sh), so route the compilers through
-        # ccache's masquerade dir: /usr/lib/ccache on Debian, libexec under the
-        # Homebrew prefix on macOS. On Linux, reduce mmap ASLR entropy first:
+        # ccache's masquerade dir (/usr/lib/ccache on Debian). Reduce mmap ASLR entropy first:
         # modern (esp. aarch64) kernels randomize high enough that TSan's
         # shadow mapping aborts with "unexpected memory mapping" before any
-        # test runs. macOS TSan needs no such adjustment.
+        # test runs.
         run: |
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            export PATH="$(brew --prefix ccache)/libexec:$PATH"
-          else
-            export PATH=/usr/lib/ccache:$PATH
-            sudo sysctl -w vm.mmap_rnd_bits=28 || true
-          fi
+          export PATH=/usr/lib/ccache:$PATH
+          sudo sysctl -w vm.mmap_rnd_bits=28 || true
           # The TSan leg lives in the canonical test entry (same file the
           # compose test-tsan service runs); env.sh supplies the verified
           # ccache masquerade.
@@ -822,7 +690,7 @@ jobs:
         # stack-smash coverage the heap tools miss. To see WHICH check fired,
         # reproduce under the emulated x86_64 UBSan (win.sh ubsan-build), which
         # carries the full message. x86-64 Windows keeps full ASan+UBSan; the
-        # other native-ARM legs (Linux/macOS) carry ASan+LSan+TSan.
+        # other native-ARM legs (Linux) carry ASan+LSan+TSan.
         run: |
           # Native tests resolve temp via TEMP/TMP (cbm_tmpdir); shell tools use
           # TMPDIR. Route both through the protected root created above so no
@@ -837,7 +705,7 @@ jobs:
           CBM_TEST_SHARD: ${{ matrix.shard }}
           CBM_TEST_LEG: ${{ matrix.os }}-${{ matrix.msystem }}
           CBM_SKIP_PERF: ${{ inputs.skip_perf && '1' || '' }}
-          # The portable view, as on test-unix's arm64 and macOS legs.
+          # The portable view, as on test-unix's arm64 legs.
           CBM_TEST_SELECTION_DIR: ${{ inputs.test_selection != '' && inputs.test_selection_portable && format('{0}/test-selection/portable', runner.temp) || '' }}
           CCACHE_DIR: ${{ github.workspace }}/.ccache
           CCACHE_MAXSIZE: 2500M
@@ -901,7 +769,7 @@ jobs:
   # catches it. Runs and gates on unsharded topologies too (every leg then
   # contributes one 1/1 manifest whose slice must equal the full list).
   shard-completeness:
-    needs: [test-unix, test-windows, test-diag, test-lsan-macos, test-msan]
+    needs: [test-unix, test-windows, test-diag, test-msan]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10

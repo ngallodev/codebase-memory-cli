@@ -43,7 +43,7 @@ on:
         type: boolean
         default: false
       platforms:
-        description: "Target platforms: all (eight archives, default) or linux (linux-amd64, linux-arm64 and both portable archives only; GitHub prerelease route, no Windows/macOS bytes)"
+        description: "Target platforms: all (six archives, Linux and Windows, default) or linux (linux-amd64, linux-arm64 and both portable archives only; GitHub prerelease route, no Windows bytes)"
         type: choice
         options: ['all', 'linux']
         default: 'all'
@@ -357,9 +357,9 @@ jobs:
     env:
       # Canonical-order target set and the archive/binary/runtime-file counts
       # it implies (each archive: one executable plus three runtime sidecars).
-      RELEASE_TARGETS: ${{ inputs.platforms == 'linux' && 'linux-amd64,linux-arm64,linux-amd64-portable,linux-arm64-portable' || 'linux-amd64,linux-arm64,linux-amd64-portable,linux-arm64-portable,darwin-amd64,darwin-arm64,windows-amd64,windows-arm64' }}
-      EXPECT_ARCHIVES: ${{ inputs.platforms == 'linux' && '4' || '8' }}
-      EXPECT_RUNTIME_FILES: ${{ inputs.platforms == 'linux' && '12' || '26' }}
+      RELEASE_TARGETS: ${{ inputs.platforms == 'linux' && 'linux-amd64,linux-arm64,linux-amd64-portable,linux-arm64-portable' || 'linux-amd64,linux-arm64,linux-amd64-portable,linux-arm64-portable,windows-amd64,windows-arm64' }}
+      EXPECT_ARCHIVES: ${{ inputs.platforms == 'linux' && '4' || '6' }}
+      EXPECT_RUNTIME_FILES: ${{ inputs.platforms == 'linux' && '12' || '20' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -379,7 +379,7 @@ jobs:
             --require-policy virustotal-v3 \
             --targets "$RELEASE_TARGETS" \
             --archive-dir "$ARCHIVE_DIR"
-          # CLI-only release contract: eight platform archives (four for
+          # CLI-only release contract: six platform archives (four for
           # platforms=linux). Each archive contributes one selected executable
           # plus three runtime sidecars (four for the two Windows archives,
           # which also ship install-windows.ps1).
@@ -415,7 +415,7 @@ jobs:
       #
       # The candidate scan upstream covers executables only. Everything else we
       # actually ship — install.sh, install.ps1, LICENSE, THIRD_PARTY_NOTICES.md,
-      # and the unpacked UI assets from the eight CLI archives is extracted
+      # and the unpacked UI assets from the six CLI archives is extracted
       # here and gets scanned here. Dropping
       # it would have narrowed the promise made in README/SECURITY.md, and
       # install.sh and install.ps1 are the highest-consequence non-executable
@@ -671,7 +671,7 @@ jobs:
         run: gh release edit "$VERSION" --draft=false --repo "$GITHUB_REPOSITORY"
 
   # ── 11. GitHub-only prerelease publication ─────────────────────
-  # Linux/prerelease route: after verify, make the verified draft a public
+  # GitHub-only prerelease route (any platform set): after verify, make the verified draft a public
   # PRERELEASE (never "latest") without touching npm or PyPI. It is reachable
   # only for a hyphenated version with the external-qualification hold and
   # registry publication both off, so the stable path above is unchanged.
@@ -681,7 +681,6 @@ jobs:
       ${{ !cancelled() && !failure()
       && needs.verify.result == 'success'
       && inputs.publish_github_prerelease
-      && inputs.platforms == 'linux'
       && !inputs.hold_for_external_qualification
       && !inputs.publish_registries
       && contains(inputs.version, '-') }}
