@@ -1,0 +1,771 @@
+// Release rehearsal: runs the GitHub release path (release.yml -> _build.yml ->
+// _smoke.yml -> _soak.yml -> verify) on local hardware WITHOUT publishing
+// anything, so a commit can be judged "would it release?" before dispatching
+// the real workflow.
+//
+// Principle: same path, same scripts. Every stage calls the scripts the GitHub
+// workflows call (scripts/build.sh, scripts/ci/*, scripts/security-*.sh,
+// scripts/smoke-local.sh, test-infrastructure/vm/vm-smoke.sh,
+// scripts/soak-legs.sh, ...) with the arguments the workflow passes. The only
+// replacements are GitHub-hosted actions: checkout/download-artifact become
+// stash/unstash, and crazy-max/ghaction-virustotal becomes scripts/ci/vt-submit.py
+// (same `analysis` output, consumed by the unchanged check-virustotal.sh).
+//
+// Target subset (canonical order): linux-amd64, linux-amd64-portable,
+// windows-amd64. NOT covered (see test-infrastructure/jenkins/README.md):
+// arm64 targets, ASan soak, attestations/cosign, CodeQL/security workflow,
+// release/tag/registry steps, Linux tests on older/arm runners.
+//
+// Agents: Linux stages run on the controller (label built-in); Windows stages
+// run on a remote x64 agent labelled windows-msys2-clang64 and enter MSYS2
+// CLANG64 the way setup-msys2's `shell: msys2 {0}` does. The job's SCM is a
+// file:// URL the Windows box cannot reach, so the source tree reaches it by
+// stash/unstash.
+
+// Caveats (gates the rehearsal could not exercise) accumulate in env.CAVEATS
+// and are repeated in the final summary.
+def addCaveat(String text) {
+    env.CAVEATS = (env.CAVEATS ? env.CAVEATS + '\n' : '') + text
+}
+
+// Run a bash script on a Linux agent with the toolchain locations the Jenkins
+// service does not inherit from an interactive profile.
+def lsh(String body) {
+    sh script: "#!/usr/bin/env bash\nset -euo pipefail\n" +
+        "export PATH=\"/usr/local/go/bin:\$HOME/.local/bin:\$PATH\"\n" +
+        "export RUNNER_TEMP=\"\$PWD/runner-temp\"\nmkdir -p \"\$RUNNER_TEMP\"\n" + body
+}
+
+// Run a bash script inside MSYS2 CLANG64 on the Windows agent: the same shell
+// setup-msys2 gives `shell: msys2 {0}` (login shell, CLANG64, caller's cwd,
+// Windows PATH inherited so the Windows Node.js is visible).
+def msh(String body) {
+    writeFile file: '.jenkins-msys-step.sh', text: "set -euo pipefail\n" + body + "\n"
+    withEnv(['MSYSTEM=CLANG64', 'CHERE_INVOKING=1', 'MSYS2_PATH_TYPE=inherit',
+             "RUNNER_TEMP=${pwd()}\\runner-temp"]) {
+        bat script: "@echo off\r\nif not exist \"%RUNNER_TEMP%\" mkdir \"%RUNNER_TEMP%\"\r\n" +
+            "\"%MSYS2_ROOT%\\usr\\bin\\bash.exe\" -l .jenkins-msys-step.sh"
+    }
+}
+
+// The VirusTotal key is only bound when the scan is enabled.
+def withVt(Closure body) {
+    if (params.SCAN_VIRUSTOTAL) {
+        withCredentials([string(credentialsId: 'virustotal-api-key', variable: 'VT_API_KEY')]) {
+            body()
+        }
+    } else {
+        body()
+    }
+}
+
+def freshSource() {
+    deleteDir()
+    unstash 'source'
+}
+
+// _build.yml build-unix / build-linux-portable.
+def buildLinux(String target, boolean portable) {
+    freshSource()
+    withEnv(["TARGET=${target}", "PORTABLE=${portable}"]) {
+        lsh '''
+            GOARCH=amd64
+            if [ "$PORTABLE" = true ]; then
+              GOARCH=amd64-portable
+              extra="CC=gcc CXX=g++ STATIC=1"
+            else
+              extra="CC=gcc CXX=g++"
+            fi
+            if [ -n "${VERSION:-}" ]; then
+              scripts/build.sh --with-ui --version "$VERSION" $extra
+            else
+              scripts/build.sh --with-ui $extra
+            fi
+            if [ "$PORTABLE" = true ]; then
+              file build/c/codebase-memory-cli
+              ldd build/c/codebase-memory-cli 2>&1 | grep -q "not a dynamic executable" || ldd build/c/codebase-memory-cli 2>&1 | grep -q "statically linked"
+            else
+              scripts/security-ui.sh
+            fi
+            scripts/ci/prepare-release-candidates.sh \
+              linux "$GOARCH" \
+              --binary build/c/codebase-memory-cli \
+              --out-dir release-candidates
+            scripts/gen-third-party-notices.sh \
+              "release-candidates/linux-$GOARCH/THIRD_PARTY_NOTICES.md"
+        '''
+    }
+    stash name: "cand-${target}", includes: "release-candidates/${target}/**"
+}
+
+// _smoke.yml smoke-unix / smoke-linux-portable.
+def smokeLinux(String target, boolean portable) {
+    deleteDir()
+    unstash 'source'
+    unstash "containers-${target}"
+    withEnv(["TARGET=${target}", "PORTABLE=${portable}"]) {
+        lsh '''
+            cp "release-containers/$TARGET"/*.tar.gz .
+            mkdir -p "$RUNNER_TEMP/cbm-artifact"
+            tar -xzf "codebase-memory-cli-$TARGET.tar.gz" \
+              -C "$RUNNER_TEMP/cbm-artifact"
+            chmod +x "$RUNNER_TEMP/cbm-artifact/codebase-memory-cli"
+            CBM_SMOKE_ARTIFACT_DIR="$RUNNER_TEMP/cbm-artifact" SMOKE_REQUIRE_UI=1 \
+              scripts/smoke-local.sh "$RUNNER_TEMP/cbm-artifact/codebase-memory-cli"
+            if [ "$PORTABLE" = true ]; then
+              scripts/ci/check-glibc-compat.sh "$RUNNER_TEMP/cbm-artifact/codebase-memory-cli"
+            fi
+            BIN="$RUNNER_TEMP/cbm-artifact/codebase-memory-cli"
+            scripts/security-strings.sh "$BIN"
+            scripts/security-install.sh "$BIN"
+            scripts/security-network.sh "$BIN"
+            if [ "$TARGET" = linux-amd64 ]; then
+              scripts/security-fuzz.sh "$BIN"
+              scripts/security-fuzz-random.sh "$BIN" 60
+            fi
+        '''
+    }
+    if (!portable) {
+        // _smoke.yml "ClamAV scan (Linux)" installs clamav with sudo and runs
+        // freshclam. The rehearsal never installs packages: it scans only if
+        // clamscan is already present.
+        def rc = sh returnStatus: true, script: '''#!/usr/bin/env bash
+            set -eu
+            command -v clamscan >/dev/null 2>&1 || exit 77
+            clamscan --no-summary "$PWD/runner-temp/cbm-artifact/codebase-memory-cli"
+        '''
+        if (rc == 77) {
+            addCaveat('ClamAV scan not run (clamscan is not installed on the controller)')
+            unstable('ClamAV scan skipped: clamscan is not installed on the controller')
+        } else if (rc != 0) {
+            error("ClamAV scan failed (exit ${rc})")
+        }
+    }
+}
+
+// _soak.yml soak-quick / soak-quick-linux-portable with use_release_artifacts.
+def soakLinux(String target) {
+    deleteDir()
+    unstash 'source'
+    unstash "containers-${target}"
+    try {
+        withEnv(["TARGET=${target}"]) {
+            lsh '''
+                mkdir -p "$RUNNER_TEMP/cbm-selected-artifact"
+                tar -xzf "release-containers/$TARGET/codebase-memory-cli-$TARGET.tar.gz" \
+                  -C "$RUNNER_TEMP/cbm-selected-artifact" codebase-memory-cli
+                chmod +x "$RUNNER_TEMP/cbm-selected-artifact/codebase-memory-cli"
+                "$RUNNER_TEMP/cbm-selected-artifact/codebase-memory-cli" --version
+                scripts/soak-legs.sh --legs "$SOAK_LEGS" \
+                  "$RUNNER_TEMP/cbm-selected-artifact/codebase-memory-cli" \
+                  "$SOAK_MINUTES"
+            '''
+        }
+    } finally {
+        stash name: "soak-${target}", includes: 'soak-results/**,soak-results-query-leak/**', allowEmpty: true
+    }
+}
+
+// _smoke.yml smoke-windows (amd64).
+def smokeWindows() {
+    ws('cbm-win-smoke') { smokeWindowsIn() }
+}
+
+def smokeWindowsIn() {
+    deleteDir()
+    unstash 'source'
+    unstash 'containers-windows-amd64'
+    msh '''
+        cp release-containers/windows-amd64/*.zip .
+        ARCH=amd64
+        ARTIFACT_DIR="$(cygpath -u "$RUNNER_TEMP")/cbm-artifact"
+        mkdir -p "$ARTIFACT_DIR"
+        unzip -o "codebase-memory-cli-windows-${ARCH}.zip" -d "$ARTIFACT_DIR"
+        test -s "$ARTIFACT_DIR/codebase-memory-cli.exe"
+        # ONE executable per runtime set: a payload sibling would mean the
+        # removed launcher split came back.
+        test ! -e "$ARTIFACT_DIR/codebase-memory-mcp.payload.exe"
+        # Pre-flight the image from a profile-rooted directory: the shared
+        # runner workspace is deliberately not a valid install root.
+        PROFILE_ROOT="$(cygpath -u "$USERPROFILE")"
+        LAUNCH_DIR="$(mktemp -d "$PROFILE_ROOT/cbm-release-version.XXXXXX")"
+        trap 'rm -rf "$LAUNCH_DIR" 2>/dev/null || { sleep 2; rm -rf "$LAUNCH_DIR" 2>/dev/null || true; }' EXIT
+        cp "$ARTIFACT_DIR/codebase-memory-cli.exe" "$LAUNCH_DIR/"
+        "$LAUNCH_DIR/codebase-memory-cli.exe" --version
+    '''
+    withEnv(['SMOKE_ARCH=amd64', 'SMOKE_REQUIRE_UI=1']) {
+        msh '''
+            export CBM_SMOKE_ARTIFACT_DIR="$(cygpath -u "$RUNNER_TEMP")/cbm-artifact"
+            bash test-infrastructure/vm/vm-smoke.sh
+        '''
+    }
+    msh '''
+        ARTIFACT_DIR="$(cygpath -u "$RUNNER_TEMP")/cbm-artifact"
+        scripts/security-strings.sh "$ARTIFACT_DIR/codebase-memory-cli.exe"
+        PROFILE_ROOT="$(cygpath -u "$USERPROFILE")"
+        SECURITY_DIR="$(mktemp -d "$PROFILE_ROOT/cbm-release-security.XXXXXX")"
+        trap 'rm -rf "$SECURITY_DIR" 2>/dev/null || { sleep 2; rm -rf "$SECURITY_DIR" 2>/dev/null || true; }' EXIT
+        cp "$ARTIFACT_DIR/codebase-memory-cli.exe" "$SECURITY_DIR/"
+        TMPDIR="$SECURITY_DIR" \
+          scripts/security-install.sh "$SECURITY_DIR/codebase-memory-cli.exe"
+    '''
+    // Same decision table as _smoke.yml "Windows Defender scan": exit 2 is a
+    // detection, any other non-zero means the engine could not run.
+    def rc = 0
+    withEnv(["RUNNER_TEMP=${pwd()}\\runner-temp"]) {
+    rc = pwsh returnStatus: true, script: '''
+        $mp = "C:\\Program Files\\Windows Defender\\MpCmdRun.exe"
+        if (-not (Test-Path $mp)) { exit 77 }
+        & $mp -SignatureUpdate 2>$null
+        $artifactDir = Join-Path $env:RUNNER_TEMP "cbm-artifact"
+        foreach ($binary in @("codebase-memory-cli.exe")) {
+          $result = & $mp -Scan -ScanType 3 -File (Join-Path $artifactDir $binary) -DisableRemediation
+          $code = $LASTEXITCODE
+          Write-Host $result
+          if ($code -eq 2) {
+            Write-Host "BLOCKED: Windows Defender flagged $binary!"; exit 1
+          } elseif ($code -ne 0) {
+            exit 78
+          } else {
+            Write-Host "=== Windows Defender: $binary clean ==="
+          }
+        }
+    '''
+    }
+    if (rc == 77 || rc == 78) {
+        addCaveat('Windows Defender scan could not run on the agent')
+        unstable('Windows Defender scan could not run on the agent (same soft-fail as _smoke.yml)')
+    } else if (rc != 0) {
+        error('Windows Defender flagged the release binary')
+    }
+}
+
+// _soak.yml soak-quick-windows with use_release_artifacts.
+def soakWindows() {
+    ws('cbm-win-soak') { soakWindowsIn() }
+}
+
+def soakWindowsIn() {
+    deleteDir()
+    unstash 'source'
+    unstash 'containers-windows-amd64'
+    try {
+        // Same protected root the test legs and the VM soak use.
+        def root = pwsh(returnStdout: true, script:
+            "& scripts/ci/new-protected-temp-root.ps1 -Prefix 'cbm-ci-tmp-' -ProtectDir (Join-Path (Get-Location) 'build\\c')").trim()
+        withEnv(["CBM_CI_TEMP_ROOT=${root}"]) {
+            msh '''
+                RT="$(cygpath -u "$RUNNER_TEMP")"
+                mkdir -p "$RT/cbm-selected-container"
+                cp release-containers/windows-amd64/*.zip "$RT/cbm-selected-container/"
+                ARTIFACT_DIR="$RT/cbm-selected-artifact"
+                mkdir -p "$ARTIFACT_DIR"
+                unzip -q "$RT/cbm-selected-container/codebase-memory-cli-windows-amd64.zip" \
+                  codebase-memory-cli.exe -d "$ARTIFACT_DIR"
+                "$ARTIFACT_DIR/codebase-memory-cli.exe" --version
+                export TEMP="$(cygpath -m "$CBM_CI_TEMP_ROOT")"
+                export TMP="$TEMP"
+                export TMPDIR="$(cygpath -u "$CBM_CI_TEMP_ROOT")"
+                binary="$ARTIFACT_DIR/codebase-memory-cli.exe"
+                scripts/soak-legs.sh --legs "$SOAK_LEGS" "$binary" "$SOAK_MINUTES"
+            '''
+        }
+    } finally {
+        stash name: 'soak-windows-amd64', includes: 'soak-results/**,soak-results-query-leak/**', allowEmpty: true
+    }
+}
+
+pipeline {
+    agent none
+
+    parameters {
+        string(name: 'VERSION', defaultValue: '',
+               description: 'v-prefixed semver (v0.12.0, v0.12.0-rc.1) as release.yml requires; empty builds a dev version like the dry run')
+        booleanParam(name: 'SCAN_VIRUSTOTAL', defaultValue: true,
+                     description: 'Submit candidates to VirusTotal and run the real gate (needs credential virustotal-api-key). False mirrors dry-run skip_virustotal: unscanned, stripped candidates')
+        choice(name: 'SOAK_LEVEL', choices: ['quick', 'none'],
+               description: 'quick = the dry-run soak (10 min per leg); the ASan soak is not rehearsed')
+        booleanParam(name: 'RUN_TESTS', defaultValue: false,
+                     description: 'Run the Linux test gate (same commands as Jenkinsfile) and scripts/test.sh under MSYS2 on Windows before building')
+        string(name: 'BRANCH', defaultValue: 'main',
+               description: 'Branch the job checks out (read by the job SCM; keep in sync with scripts/jenkins-release-job.xml)')
+    }
+
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '10', artifactNumToKeepStr: '3'))
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+        timeout(time: 12, unit: 'HOURS')
+    }
+
+    environment {
+        // Canonical-order subset and the counts it implies (verified against
+        // stage-release-candidates.py, which derives them from the same
+        // per-platform form table): candidates 3+3+2 = 8; archives 3; runtime
+        // files 3+3+4 = 10 (each archive ships three sidecars, Windows four).
+        RELEASE_TARGETS = 'linux-amd64,linux-amd64-portable,windows-amd64'
+        EXPECT_TARGETS = '3'
+        EXPECT_CANDIDATES = '8'
+        EXPECT_ARCHIVES = '3'
+        EXPECT_RUNTIME_FILES = '10'
+        // dry-run.yml soak: 10 minutes per leg, default legs.
+        SOAK_MINUTES = '10'
+        SOAK_LEGS = 'quick,query-leak'
+        MSYS2_ROOT = 'C:\\msys64'
+    }
+
+    stages {
+        // release.yml preflight + the host checks the GitHub runner image
+        // provides implicitly. Missing tools fail here, clearly; nothing is
+        // installed on the controller.
+        stage('Preflight') {
+            agent { label 'built-in' }
+            steps {
+                script {
+                    def scmVars = checkout scm
+                    env.SOURCE_REVISION = scmVars.GIT_COMMIT ?: 'unknown'
+                }
+                lsh '''
+                    # release.yml "Enforce v-prefixed semver version input"
+                    if [ -n "${VERSION:-}" ]; then
+                      if [[ "$VERSION" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$ ]]; then
+                        echo "version OK: $VERSION"
+                      else
+                        echo "version must be v-prefixed semver (vX.Y.Z), got '$VERSION'" >&2
+                        exit 1
+                      fi
+                    else
+                      echo "no VERSION: building a dev version, as the dry run does"
+                    fi
+                    # release.yml "Reject invalid input combinations" (platforms=all,
+                    # as the real release would run it).
+                    VERSION="${VERSION:-}" PLATFORMS=all HOLD=false REGISTRIES=false PRERELEASE_PUBLISH=false \\
+                      bash scripts/ci/validate-release-inputs.sh
+
+                    missing=""
+                    for tool in gcc g++ make python3 jq curl file ldd zip unzip tar sha256sum node npm docker git; do
+                      command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+                    done
+                    if [ -n "$missing" ]; then
+                      echo "Controller is missing:$missing (install them; the rehearsal does not use sudo)" >&2
+                      exit 1
+                    fi
+                    # STATIC=1 links libc and zlib statically: needs libc.a and libz.a.
+                    if ! echo 'int main(void){return 0;}' | gcc -static -x c - -o /dev/null -lz; then
+                      echo "static linking failed: install zlib1g-dev (libz.a) and libc6-dev" >&2
+                      exit 1
+                    fi
+                    # check-glibc-compat.sh runs a debian:bullseye-slim container.
+                    docker info >/dev/null 2>&1 || { echo "docker is not usable by this user" >&2; exit 1; }
+                    node_major="$(node --version | sed 's/^v//; s/\\..*//')"
+                    [ "$node_major" = 22 ] || echo "WARNING: node $(node --version) differs from the node 22 GitHub uses for the UI build"
+                    command -v clamscan >/dev/null 2>&1 || echo "WARNING: clamscan missing: the ClamAV smoke step will mark the build UNSTABLE"
+                    command -v go >/dev/null 2>&1 || echo "WARNING: go missing: package-wrapper checks may fail"
+                '''
+                script {
+                    if (params.SCAN_VIRUSTOTAL) {
+                        withCredentials([string(credentialsId: 'virustotal-api-key', variable: 'VT_API_KEY')]) {
+                            lsh 'test -n "$VT_API_KEY" && echo "VirusTotal credential bound"'
+                        }
+                    }
+                }
+                stash name: 'source', excludes: '.git/**,build/**,**/node_modules/**,.ci-venv/**,release-*/**,runner-temp/**', useDefaultExcludes: false
+                script {
+                    currentBuild.description = "rev ${env.SOURCE_REVISION.take(9)} ${params.VERSION ?: '(dev)'}" +
+                        (params.SCAN_VIRUSTOTAL ? '' : ' [VT skipped]')
+                }
+            }
+        }
+
+        // _test.yml: lint/tests gate the build in release.yml.
+        stage('Tests') {
+            when { expression { params.RUN_TESTS } }
+            parallel {
+                stage('Tests linux') {
+                    agent { label 'built-in' }
+                    options { timeout(time: 240, unit: 'MINUTES') }
+                    steps {
+                        script {
+                            freshSource()
+                            // The same commands as Jenkinsfile (main gate).
+                            lsh 'scripts/build.sh'
+                            lsh 'rm -rf build/c/test-logs; CBM_TEST_PHASE=prepare CBM_SKIP_PERF=1 scripts/test.sh'
+                            def shards = [:]
+                            shards['Build seam test binary'] = {
+                                lsh 'make -j1 -f Makefile.cbm cbm TEST_SEAMS=1 BUILD_DIR=build/c-seams'
+                            }
+                            (1..3).each { n ->
+                                shards["Test shard ${n}/3"] = {
+                                    lsh "CBM_TEST_PHASE=shard CBM_TEST_SHARD=${n}/3 CBM_TEST_LEG=jenkins-release-rehearsal CBM_TEST_LOG_DIR=build/c/test-logs/shard-${n} CBM_TEST_PAR_JOBS=9 CBM_SKIP_PERF=1 scripts/test.sh"
+                                }
+                            }
+                            parallel shards
+                            lsh 'scripts/ci/verify-shard-union.sh build/c/test-logs'
+                            lsh 'CBM_TEST_PHASE=post CBM_TEST_SEAM_BINARY="$PWD/build/c-seams/codebase-memory-cli" scripts/test.sh'
+                            lsh 'scripts/ci/test-package-wrappers.sh'
+                            lsh 'scripts/test.sh --tsan'
+                        }
+                    }
+                }
+                stage('Tests windows') {
+                    agent { label 'windows-msys2-clang64' }
+                    options { timeout(time: 240, unit: 'MINUTES') }
+                    steps {
+                        script { ws('cbm-win-tests') {
+                            freshSource()
+                            msh 'scripts/ci/msys2-pin-clang64-toolchain.sh'
+                            def root = pwsh(returnStdout: true, script:
+                                "& scripts/ci/new-protected-temp-root.ps1 -Prefix 'cbm-ci-tmp-' -ProtectDir (Join-Path (Get-Location) 'build\\c')").trim()
+                            withEnv(["CBM_CI_TEMP_ROOT=${root}", 'CBM_TEST_LEG=windows-latest-CLANG64', 'CBM_SKIP_PERF=1']) {
+                                msh '''
+                                    export TEMP="$(cygpath -m "$CBM_CI_TEMP_ROOT")"
+                                    export TMP="$TEMP"
+                                    export TMPDIR="$(cygpath -u "$CBM_CI_TEMP_ROOT")"
+                                    scripts/test.sh CC=clang CXX=clang++
+                                '''
+                            }
+                        } }
+                    }
+                }
+            }
+        }
+
+        // _build.yml build-unix, build-linux-portable, build-windows.
+        stage('Build') {
+            parallel {
+                stage('Build linux-amd64') {
+                    agent { label 'built-in' }
+                    options { timeout(time: 240, unit: 'MINUTES') }
+                    steps { script { buildLinux('linux-amd64', false) } }
+                }
+                stage('Build linux-amd64-portable') {
+                    agent { label 'built-in' }
+                    options { timeout(time: 240, unit: 'MINUTES') }
+                    steps { script { buildLinux('linux-amd64-portable', true) } }
+                }
+                stage('Build windows-amd64') {
+                    agent { label 'windows-msys2-clang64' }
+                    options { timeout(time: 240, unit: 'MINUTES') }
+                    steps {
+                        script { ws('cbm-win-build') {
+                            freshSource()
+                            // Fail clearly on a half-provisioned agent.
+                            msh '''
+                                missing=""
+                                for tool in clang clang++ make python3 unzip zip node npm curl llvm-strip; do
+                                  command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+                                done
+                                if [ -n "$missing" ]; then
+                                  echo "Windows agent is missing:$missing (run test-infrastructure/jenkins/windows-agent-setup.ps1)" >&2
+                                  exit 1
+                                fi
+                            '''
+                            msh 'scripts/ci/msys2-pin-clang64-toolchain.sh'
+                            msh '''
+                                if [ -n "${VERSION:-}" ]; then
+                                  scripts/build.sh --with-ui --version "$VERSION" CC=clang CXX=clang++
+                                else
+                                  scripts/build.sh --with-ui CC=clang CXX=clang++
+                                fi
+                            '''
+                            msh '''
+                                scripts/ci/prepare-release-candidates.sh windows amd64 \
+                                  --binary build/c/codebase-memory-cli.exe \
+                                  --out-dir release-candidates
+                                scripts/gen-third-party-notices.sh \
+                                  release-candidates/windows-amd64/THIRD_PARTY_NOTICES.md
+                            '''
+                            stash name: 'cand-windows-amd64', includes: 'release-candidates/windows-amd64/**'
+                        } }
+                    }
+                }
+            }
+        }
+
+        // _build.yml select-package: stage, scan, select, package, verify.
+        stage('Select and package') {
+            agent { label 'built-in' }
+            options { timeout(time: 330, unit: 'MINUTES') }
+            steps {
+                script {
+                    freshSource()
+                    for (t in env.RELEASE_TARGETS.split(',')) {
+                        unstash "cand-${t}"
+                    }
+                    lsh '''
+                        mkdir -p candidate-artifacts
+                        for t in ${RELEASE_TARGETS//,/ }; do
+                          mv "release-candidates/$t" "candidate-artifacts/release-candidates-$t"
+                        done
+                        rmdir release-candidates
+                        # "Stage the exact candidate scan set"
+                        python3 scripts/ci/stage-release-candidates.py \
+                          candidate-artifacts \
+                          release-candidate-scan \
+                          --targets "$RELEASE_TARGETS" \
+                          --expect-targets "$EXPECT_TARGETS" \
+                          --expect-candidates "$EXPECT_CANDIDATES"
+                        rm -rf -- candidate-artifacts
+                    '''
+                    if (params.SCAN_VIRUSTOTAL) {
+                        withVt {
+                            // ghaction-virustotal step: submit every candidate.
+                            lsh 'python3 scripts/ci/vt-submit.py --output vt-analysis-candidates.txt release-candidate-scan/objects/*'
+                            // "Wait for complete VirusTotal candidate results"
+                            lsh '''
+                                VT_ANALYSIS="$(cat vt-analysis-candidates.txt)" \
+                                VT_EXPECTED_SCAN_SET=release-candidate-scan/scan-set.tsv \
+                                VT_ASSOCIATIONS=release-candidate-scan/associations.tsv \
+                                VT_RESULTS_PATH=release-candidate-scan/vt-results.tsv \
+                                VT_ISOLATED_SIBLING_CANDIDATES=release-candidate-scan/candidates.tsv \
+                                VT_POLL_TIMEOUT_SECONDS=14400 \
+                                MIN_ENGINES=50 \
+                                scripts/ci/check-virustotal.sh
+                            '''
+                            lsh '''
+                                python3 scripts/ci/select-release-candidates.py \
+                                  --candidates release-candidate-scan/candidates.tsv \
+                                  --objects-dir release-candidate-scan/objects \
+                                  --results release-candidate-scan/vt-results.tsv \
+                                  --targets "$RELEASE_TARGETS" \
+                                  --out-dir release-selection
+                            '''
+                        }
+                    } else {
+                        addCaveat('VirusTotal skipped: unscanned stripped candidates (dry-run skip_virustotal path)')
+                        lsh '''
+                            echo 'WARNING: VirusTotal candidate scan explicitly skipped; selecting stripped candidates as unscanned-dry-run.'
+                            python3 scripts/ci/select-release-candidates.py \
+                              --candidates release-candidate-scan/candidates.tsv \
+                              --objects-dir release-candidate-scan/objects \
+                              --default-stripped \
+                              --targets "$RELEASE_TARGETS" \
+                              --out-dir release-selection
+                        '''
+                    }
+                    lsh '''
+                        # "Reclaim rejected and redundant candidate bytes"
+                        rm -rf -- release-candidate-scan/objects
+                        test ! -e release-candidate-scan/objects
+                    '''
+                    // "Package the selected exact bytes" (kept inline in
+                    // _build.yml by the release-gate contract; same body here).
+                    lsh '''
+                        for target in ${RELEASE_TARGETS//,/ }; do
+                          goos="${target%%-*}"
+                          goarch="${target#*-}"
+                          selected_name=codebase-memory-cli
+                          test "$goos" != windows || selected_name=codebase-memory-cli.exe
+                          selected="release-selection/selected/$target/$selected_name"
+                          notices="release-candidate-scan/notices/$target/THIRD_PARTY_NOTICES.md"
+                          test -f "$selected"
+                          test -f "$notices"
+                          selected_sha="$(awk -F '\\t' -v wanted="$target" '!header { for (i = 1; i <= NF; i++) { if ($i == "target") target_col = i; if ($i == "selected_sha256") sha_col = i } if (target_col && sha_col) header = 1; next } $target_col == wanted { count++; selected = $sha_col } END { if (count != 1 || length(selected) != 64 || selected ~ /[^0-9a-f]/) exit 3; print selected }' release-selection/release-selection.tsv)"
+                          scripts/package-release.sh "$goos" "$goarch" \
+                            --selected-binary "$selected" \
+                            --expected-sha256 "$selected_sha" \
+                            --third-party-notices "$notices" \
+                            --out-dir "release-containers/$target"
+                        done
+                        # "Verify every packaged executable matches its selected hash"
+                        python3 scripts/ci/verify-release-selection.py \
+                          --selection release-selection/release-selection.tsv \
+                          --targets "$RELEASE_TARGETS" \
+                          --archive-dir release-containers
+                    '''
+                    for (t in env.RELEASE_TARGETS.split(',')) {
+                        stash name: "containers-${t}", includes: "release-containers/${t}/**"
+                    }
+                    def summary = sh(returnStdout: true, script: '''#!/usr/bin/env bash
+                        set -euo pipefail
+                        python3 - <<'PY'
+import csv
+rows = [r for r in csv.DictReader((l for l in open("release-selection/release-selection.tsv") if not l.startswith("#")), delimiter=chr(9))]
+print(" ".join(r["target"] + "=" + r["selected_variant"] + "(" + r["decision"] + ")" for r in rows))
+PY
+                    ''').trim()
+                    env.SELECTION_SUMMARY = summary
+                    currentBuild.description = (currentBuild.description ?: '') + " | " + summary
+                }
+            }
+            post {
+                always {
+                    script {
+                        // "Prepare durable candidate-selection evidence" (always).
+                        lsh '''
+                            mkdir -p selection-evidence
+                            test ! -f release-candidate-scan/candidates.tsv || \
+                              cp release-candidate-scan/candidates.tsv selection-evidence/release-candidates.tsv
+                            test ! -f release-candidate-scan/vt-results.tsv || \
+                              cp release-candidate-scan/vt-results.tsv selection-evidence/virustotal-candidate-results.tsv
+                            test ! -f release-selection/release-selection.tsv || \
+                              cp release-selection/release-selection.tsv selection-evidence/release-selection.tsv
+                        '''
+                        archiveArtifacts artifacts: 'selection-evidence/*', allowEmptyArchive: true
+                        stash name: 'selection-evidence', includes: 'selection-evidence/*', allowEmpty: true
+                    }
+                }
+            }
+        }
+
+        // _smoke.yml and _soak.yml both need only the build, so they run
+        // side by side like the GitHub jobs.
+        stage('Smoke and soak') {
+            parallel {
+                stage('Smoke linux-amd64') {
+                    agent { label 'built-in' }
+                    options { timeout(time: 30, unit: 'MINUTES') }
+                    steps { script { smokeLinux('linux-amd64', false) } }
+                }
+                stage('Smoke linux-amd64-portable') {
+                    agent { label 'built-in' }
+                    options { timeout(time: 30, unit: 'MINUTES') }
+                    steps { script { smokeLinux('linux-amd64-portable', true) } }
+                }
+                stage('Smoke windows-amd64') {
+                    agent { label 'windows-msys2-clang64' }
+                    options { timeout(time: 30, unit: 'MINUTES') }
+                    steps { script { smokeWindows() } }
+                }
+                stage('Soak linux-amd64') {
+                    when { expression { params.SOAK_LEVEL == 'quick' } }
+                    agent { label 'built-in' }
+                    options { timeout(time: 90, unit: 'MINUTES') }
+                    steps { script { soakLinux('linux-amd64') } }
+                }
+                stage('Soak linux-amd64-portable') {
+                    when { expression { params.SOAK_LEVEL == 'quick' } }
+                    agent { label 'built-in' }
+                    options { timeout(time: 90, unit: 'MINUTES') }
+                    steps { script { soakLinux('linux-amd64-portable') } }
+                }
+                stage('Soak windows-amd64') {
+                    when { expression { params.SOAK_LEVEL == 'quick' } }
+                    agent { label 'windows-msys2-clang64' }
+                    options { timeout(time: 90, unit: 'MINUTES') }
+                    steps { script { soakWindows() } }
+                }
+            }
+        }
+
+        // release.yml verify, pointed at the local containers instead of a
+        // GitHub release download.
+        stage('Verify') {
+            agent { label 'built-in' }
+            options { timeout(time: 240, unit: 'MINUTES') }
+            steps {
+                script {
+                    freshSource()
+                    for (t in env.RELEASE_TARGETS.split(',')) {
+                        unstash "containers-${t}"
+                    }
+                    unstash 'selection-evidence'
+                    def policy = params.SCAN_VIRUSTOTAL ? 'virustotal-v3' : 'unscanned-dry-run'
+                    withEnv(["POLICY=${policy}"]) {
+                        lsh '''
+                            ARCHIVE_DIR="$RUNNER_TEMP/release-archives"
+                            mkdir -p "$ARCHIVE_DIR" binaries
+                            cp release-containers/*/*.tar.gz release-containers/*/*.zip "$ARCHIVE_DIR"/
+                            SELECTION="$PWD/selection-evidence/release-selection.tsv"
+                            python3 scripts/ci/verify-release-selection.py \
+                              --selection "$SELECTION" \
+                              --require-policy "$POLICY" \
+                              --targets "$RELEASE_TARGETS" \
+                              --archive-dir "$ARCHIVE_DIR"
+                            scripts/ci/extract-release-archives.sh "$ARCHIVE_DIR" binaries \
+                              --targets="$RELEASE_TARGETS" \
+                              --expect-archives="$EXPECT_ARCHIVES" \
+                              --expect-binaries="$EXPECT_ARCHIVES" \
+                              --expect-runtime-files="$EXPECT_RUNTIME_FILES"
+                            # "Security audits on all unique extracted release objects"
+                            for f in binaries/objects/*; do
+                              [ -f "$f" ] || continue
+                              echo "--- Auditing: $(basename "$f") ---"
+                              scripts/security-strings.sh "$f"
+                            done
+                        '''
+                    }
+                    if (params.SCAN_VIRUSTOTAL) {
+                        // Full-surface pass over everything else we ship
+                        // (selected executables withheld: already scanned).
+                        withVt {
+                            lsh '''
+                                bash scripts/ci/exclude-rescanned-selected-objects.sh \
+                                  binaries/objects "$PWD/selection-evidence/release-selection.tsv" \
+                                  binaries/virustotal-withheld.tsv
+                                python3 scripts/ci/vt-submit.py --output vt-analysis-surface.txt binaries/objects/*
+                            '''
+                            lsh '''
+                                VT_ANALYSIS="$(cat vt-analysis-surface.txt)" \
+                                VT_EXPECTED_SCAN_SET=binaries/scan-set.tsv \
+                                VT_ASSOCIATIONS=binaries/associations.tsv \
+                                VT_RESULTS_PATH=binaries/vt-results.tsv \
+                                VT_WITHHELD=binaries/virustotal-withheld.tsv \
+                                MIN_ENGINES=50 \
+                                scripts/ci/check-virustotal.sh
+                            '''
+                        }
+                    }
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'binaries/associations.tsv,binaries/scan-set.tsv,binaries/vt-results.tsv,binaries/virustotal-withheld.tsv', allowEmptyArchive: true
+                }
+            }
+        }
+
+        // release.yml release-draft minus the publishing/attestation/signing
+        // steps: list, checksums, SBOM, then archive everything in Jenkins.
+        stage('Archive') {
+            agent { label 'built-in' }
+            steps {
+                script {
+                    freshSource()
+                    for (t in env.RELEASE_TARGETS.split(',')) {
+                        unstash "containers-${t}"
+                    }
+                    unstash 'selection-evidence'
+                    if (params.SOAK_LEVEL == 'quick') {
+                        for (t in env.RELEASE_TARGETS.split(',')) {
+                            try { unstash "soak-${t}" } catch (err) { echo "no soak metrics stashed for ${t}" }
+                        }
+                    }
+                    lsh '''
+                        mkdir -p rehearsal-out
+                        cp release-containers/*/*.tar.gz release-containers/*/*.zip rehearsal-out/
+                        cp selection-evidence/*.tsv rehearsal-out/
+                        python3 scripts/ci/generate-sbom.py "${VERSION:-dev}"
+                        mv sbom.json rehearsal-out/
+                        ( cd rehearsal-out || exit 1
+                          bash ../scripts/ci/release-artifacts.sh list
+                          bash ../scripts/ci/release-artifacts.sh checksums )
+                        test ! -d soak-results || cp -r soak-results rehearsal-out/soak-results
+                        test ! -d soak-results-query-leak || cp -r soak-results-query-leak rehearsal-out/soak-results-query-leak
+                    '''
+                    archiveArtifacts artifacts: 'rehearsal-out/**', fingerprint: true
+                }
+            }
+        }
+    }
+
+    post {
+        success { script { echo summarize() } }
+        unstable { script { echo summarize() } }
+        failure { echo 'WOULD NOT RELEASE: at least one stage failed (see the failing stage above).' }
+        aborted { echo 'Rehearsal aborted: no release verdict.' }
+    }
+}
+
+def summarize() {
+    def skipped = []
+    if (!params.SCAN_VIRUSTOTAL) { skipped << 'VirusTotal' }
+    if (params.SOAK_LEVEL == 'none') { skipped << 'soak' }
+    if (!params.RUN_TESTS) { skipped << 'tests' }
+    def lines = ['WOULD RELEASE: every stage that ran passed (nothing was published).']
+    if (env.SELECTION_SUMMARY) { lines << "Selected: ${env.SELECTION_SUMMARY}" }
+    if (skipped) { lines << "Not exercised by this run: ${skipped.join(', ')}" }
+    if (env.CAVEATS) { env.CAVEATS.split('\n').each { lines << "Caveat: ${it}" } }
+    lines << 'Not covered at all: arm64 targets, ASan soak, attestations/cosign, CodeQL, registry and release steps.'
+    return lines.join('\n')
+}
