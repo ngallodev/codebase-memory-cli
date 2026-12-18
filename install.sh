@@ -131,6 +131,20 @@ detect_os() {
     esac
 }
 
+is_windows_shell() {
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+windows_native_arch_is_arm64() {
+    command -v reg >/dev/null 2>&1 || return 1
+    MSYS2_ARG_CONV_EXCL='*' reg query \
+        'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' \
+        /v PROCESSOR_ARCHITECTURE 2>/dev/null | grep -qi 'ARM64'
+}
+
 detect_arch() {
     local arch
     arch="$(uname -m)"
@@ -139,6 +153,11 @@ detect_arch() {
         x86_64|amd64)
             # Rosetta detection: shell reports x86_64 but hardware is Apple Silicon
             if [ "$(uname -s)" = "Darwin" ] && sysctl -n machdep.cpu.brand_string 2>/dev/null | grep -qi apple; then
+                echo "arm64"
+            # Windows on ARM: the MSYS2/Git Bash runtime is an x64 process under
+            # emulation, so uname -m says x86_64. The machine-wide
+            # PROCESSOR_ARCHITECTURE in the registry reports the native ARM64.
+            elif is_windows_shell && windows_native_arch_is_arm64; then
                 echo "arm64"
             else
                 echo "amd64"
