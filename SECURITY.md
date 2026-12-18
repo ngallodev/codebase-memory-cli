@@ -295,20 +295,23 @@ Each candidate is classified as:
 - **microsoft-ml**: exactly one detection, by Microsoft, with a label ending in `!ml`;
 - **apex-ml**: exactly one detection, by APEX, as malicious, with the exact
   generic label `Malicious` (APEX's machine-learning verdict, which carries no
-  family or signature name) and Microsoft returning a non-detection. Any named
-  APEX label is not tolerated. A single APEX `Malicious` is tolerated on its
+  family or signature name) and Microsoft returning a non-detection. A named
+  APEX label is not apex-ml; it is judged by the isolated rule below like any
+  other engine's detection. A single APEX `Malicious` is tolerated on its
   own merits; it is never "isolated" and never counts toward the isolated
   limit below, even when a sibling form is clean (the clean sibling is
   shipped instead);
-- **isolated**: exactly one detection, by one engine other than Microsoft or APEX, as
-  malicious, while every sibling form of the same product is clean and the same
-  engine, on the same engine version and definitions, returned a non-detection
-  for each of them;
+- **isolated**: exactly one detection, by one engine other than Microsoft (for
+  APEX, only a named label; a bare `Malicious` is apex-ml), as malicious, while
+  every sibling form of the same product is clean and the same engine, on the
+  same engine version and definitions, returned a non-detection for each of
+  them;
 - **blocking**: anything else, including two or more engines, a signature-based
   Microsoft label, APEX together with any other engine (including a Microsoft
-  `!ml`), a named APEX label, any "suspicious" verdict, a single-engine detection whose
-  engine did not answer for every sibling or answered on other definitions, and
-  a detection beside a sibling that is not clean.
+  `!ml`), a named APEX label that does not meet the isolated rule, any
+  "suspicious" verdict, a single-engine detection whose engine did not answer
+  for every sibling or answered on other definitions, and a detection beside a
+  sibling that is not clean.
 
 One blocking candidate, or more than one isolated candidate, blocks the complete
 release, as do a missing or unfinished scan result, a missing sibling, and a

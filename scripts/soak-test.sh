@@ -664,12 +664,12 @@ collect_snapshot
 # daemon's own PID as it reports it; on native Windows that is a Windows PID,
 # which the Git Bash/MSYS `kill` builtin cannot signal, so use taskkill there.
 soak_hard_kill_daemon() {
-    local pid=$1 i
+    local pid=$1 i listing
     if [[ "$BINARY" == *.exe ]] && command -v taskkill >/dev/null 2>&1; then
         MSYS2_ARG_CONV_EXCL='*' taskkill /F /PID "$pid" >/dev/null 2>&1 || true
         for ((i = 0; i < 100; i++)); do
-            if ! MSYS2_ARG_CONV_EXCL='*' tasklist /FI "PID eq $pid" /NH 2>/dev/null |
-                grep -qw "$pid"; then
+            if listing=$(MSYS2_ARG_CONV_EXCL='*' tasklist /FI "PID eq $pid" /NH 2>/dev/null) &&
+                ! printf '%s\n' "$listing" | grep -qw "$pid"; then
                 return 0
             fi
             sleep 0.1
