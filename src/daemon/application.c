@@ -120,6 +120,10 @@ struct cbm_daemon_application_session {
     bool context_set;
     char *hook_event;
     char *hook_dialect;
+    /* #2534: FNV-1a hash of the refused root already logged (0 = none), so
+     * repeated watch refreshes, retries, and background discovery on the same
+     * root do not repeat the skip line without needing a lock or allocation. */
+    _Atomic uint64_t refused_root_hash;
     bool session_cancelled;
     bool request_active;
     cbm_daemon_runtime_application_token_t active_request_token;
@@ -718,7 +722,18 @@ static void application_release_session_watch_locked(cbm_daemon_application_sess
     }
 }
 
-static bool application_session_workspace_allowed(const cbm_daemon_application_session_t *session,
+static uint64_t application_refused_root_hash(const char *root) {
+    uint64_t hash = 14695981039346656037ULL;
+    if (root) {
+        for (const unsigned char *p = (const unsigned char *)root; *p; p++) {
+            hash ^= *p;
+            hash *= 1099511628211ULL;
+        }
+    }
+    return hash ? hash : 1ULL;
+}
+
+static bool application_session_workspace_allowed(cbm_daemon_application_session_t *session,
                                                   const char *operation) {
     const char *root = session ? cbm_operation_session_root(session->operation_session) : NULL;
     char boundary_error[CBM_SZ_1K];
@@ -727,11 +742,19 @@ static bool application_session_workspace_allowed(const cbm_daemon_application_s
         cbm_workspace_root_allowed(root, cbm_workspace_home_dir(), cbm_workspace_cache_dir(),
                                    cbm_operation_session_allowed_root(session->operation_session),
                                    boundary_error, sizeof(boundary_error));
-    if (!allowed) {
+    if (allowed) {
+        if (session) {
+            atomic_store_explicit(&session->refused_root_hash, 0, memory_order_relaxed);
+        }
+        return true;
+    }
+    uint64_t hash = application_refused_root_hash(root && root[0] ? root : "");
+    if (!session ||
+        atomic_exchange_explicit(&session->refused_root_hash, hash, memory_order_relaxed) != hash) {
         cbm_log_info("daemon.workspace.skipped", "operation", operation, "detail",
                      root && root[0] ? boundary_error : "session root is unavailable");
     }
-    return allowed;
+    return false;
 }
 
 /* Caller holds application->mutex. */
@@ -3288,6 +3311,7 @@ static cbm_daemon_runtime_application_session_t *application_session_open(
     if (!session) {
         return NULL;
     }
+    atomic_init(&session->refused_root_hash, 0);
     session->store_host = cbm_store_host_new_deferred();
     session->operation_session = cbm_operation_session_state_new();
     if (!session->store_host || !session->operation_session) {

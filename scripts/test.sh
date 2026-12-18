@@ -529,6 +529,12 @@ CBM_TEST_BINARY="$WATCHDOG_BINARY" bash "$ROOT/tests/test_worker_watchdog.sh"
 echo "=== Step 5c: worker error-response transport regression ==="
 CBM_TEST_BINARY="$WATCHDOG_BINARY" bash "$ROOT/tests/test_worker_error_response.sh"
 
+# Step 5c2: the seam-bearing binary must prove the hook image without
+# self-hashing, fall back to hashing when necessary, and name the running
+# daemon on refusal (#2683).
+echo "=== Step 5c2: hook client image proof and fallback (#2683) ==="
+CBM_TEST_BINARY="$WATCHDOG_BINARY" bash "$ROOT/tests/test_hook_no_self_hash.sh"
+
 # Step 5d (#1388) is DELIBERATELY NOT GATING HERE — see
 # tests/test_hook_conflict_notice.sh for the full what-was-tried record.
 # Summary: the test forces a client/daemon build mismatch via the

@@ -62,4 +62,4 @@ jobs:
             which python3 >/dev/null 2>&1 || ln -sf $(which python3.15 python3.14 python3.13 python3.12 python3.11 python3.10 2>/dev/null | head -n 1) /usr/local/bin/python3
           run: |
             scripts/build.sh CC=clang CXX=clang++
-            build/c/codebase-memory-mcp --version
+            build/c/codebase-memory-cli --version

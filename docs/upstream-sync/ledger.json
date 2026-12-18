@@ -1256,6 +1256,36 @@
         "windows": "not_run"
       },
       "qualification": "Pending: Jenkins codebase-memory-cli-main full gate on main after merge."
+    },
+    {
+      "batch": "16A",
+      "upstream_start": "37227a754dd38f3a505aa08311e0f8b4aeb8bf14",
+      "upstream_checkpoint": "7413c9210a95b12fa94ac413c777c7d813547372",
+      "upstream_commits": 162,
+      "ancestry_validated": true,
+      "fork_base": "c34fd6755bd7f9940624db92ace6a36bc35962c0",
+      "depends_on": [
+        "15C"
+      ],
+      "state": "integrated_provisional",
+      "branch": "sync/upstream-17-20261215",
+      "merge_commit": "1066415b425080adec38ae513327530ba2c48559",
+      "receipt": "16a.md",
+      "adaptations": [
+        "Hook clients join the active cohort and the daemon proves the image (#2683); store-ranked hook search (#3062); OpenClaw TOOLS.md retired; LPT shard packing.",
+        "CBM_SEMANTIC_INDEX_VERSION 26 -> 27. CBM_INDEX_FORMAT_VERSION stays 7.",
+        "Ported MCP-only fixes to operations: prefer_definitions in search, cbm_safe_getenv for CBM_ALLOWED_ROOT, language_rule trace classes, whole-file File-node snippets, index name-collision refusal."
+      ],
+      "exclusions": [
+        "Kept 12 MCP/CI/release-controller files deleted.",
+        "d8edcb094 macOS ccache ARM64-only; upstream codeql matrix; parallel Step 0/5 runners in test.sh. Deferred: trace_path parameter_name filter (0f9cc015c, 73c583dbc, 2c064f046, 0f3991bdd). Not applicable: b049c6fe9, d68f0be57."
+      ],
+      "verification": {
+        "local": "build-dev.sh and 25 suites at 1066415b4: 3621 passed, 0 failed, 2 skipped. Actions policy and 35 contracts passed. See 16a.md. At 93b44cdf4 (after the main merge and ports): 30 suites, 3806 passed, 1 failed (#65's shell-runner test under load; fixed on fix/command-runner-first-cause-20261215), 4 skipped.",
+        "jenkins": "not_run",
+        "windows": "not_run"
+      },
+      "qualification": "Pending: Jenkins codebase-memory-cli-main full gate on main after merge."
     }
   ],
   "reconciliation": [

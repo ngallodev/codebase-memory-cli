@@ -864,7 +864,15 @@ static const char *strategy_class(const char *strategy) {
         return "unresolved";
     if (strncmp(strategy, "lsp_", 4U) == 0)
         return "lsp";
-    if (strncmp(strategy, "php_", 4U) == 0 || strncmp(strategy, "perl_", 5U) == 0)
+    /* The C# engine's last resort takes any free function of that short name: a name guess. */
+    if (strcmp(strategy, "cs_free_func_fallback") == 0)
+        return "heuristic";
+    /* Engines that resolve by their own language's rules: PHP, Perl, Ruby, C#. */
+    if (strncmp(strategy, "php_", 4U) == 0 || strncmp(strategy, "perl_", 5U) == 0 ||
+        strncmp(strategy, "ruby_", 5U) == 0 || strncmp(strategy, "cs_", 3U) == 0)
+        return "language_rule";
+    /* Proven answers of the shared scope layer; its _may answers stay heuristic. */
+    if (strcmp(strategy, "include_scope") == 0 || strcmp(strategy, "import_scope") == 0)
         return "language_rule";
     return "heuristic";
 }

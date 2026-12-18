@@ -2330,7 +2330,14 @@ int cbm_install_skills(const char *skills_dir, bool force, bool dry_run) {
         if (!force) {
             struct stat st;
             if (stat(file_path, &st) == 0) {
-                continue;
+                /* Only an exact released copy of the main skill is ours to refresh. */
+                if (skills[i].content != skill_content ||
+                    cbm_text_owned_document_status(file_path, skill_content, NULL, 0U) == CLI_OK ||
+                    cbm_text_owned_document_status(file_path, skill_content,
+                                                   released_skill_contents,
+                                                   RELEASED_SKILL_CONTENT_COUNT) != CLI_OK) {
+                    continue;
+                }
             }
         }
 
@@ -10392,7 +10399,6 @@ static void install_editor_agent_configs(const cbm_detected_agents_t *agents, co
                 snprintf(tools_path, sizeof(tools_path), "%s/TOOLS.md", workspace);
                 if (g_install_plan) {
                     plan_record("OpenClaw", "instructions", agents_path);
-                    plan_record("OpenClaw", "instructions", tools_path);
                 } else {
                     if (!dry_run) {
                         if (cbm_upsert_instructions(agents_path, agent_instructions_content) !=
@@ -10400,19 +10406,20 @@ static void install_editor_agent_configs(const cbm_detected_agents_t *agents, co
                             record_agent_config_error(false, "OpenClaw", "instructions_install",
                                                       agents_path);
                         }
-                        if (cbm_upsert_instructions(tools_path, agent_instructions_content) !=
-                            CLI_OK) {
-                            record_agent_config_error(false, "OpenClaw", "tools_context_install",
+                        /* OpenClaw retired TOOLS.md (AGENTS.md now carries tool notes
+                         * for sessions and subagents), so only drop the block older
+                         * releases wrote there. */
+                        if (cbm_file_exists(tools_path) &&
+                            cbm_remove_instructions(tools_path) != CLI_OK) {
+                            record_agent_config_error(false, "OpenClaw", "tools_context_cleanup",
                                                       tools_path);
                         }
                     }
                     printf("  instructions: %s\n", agents_path);
-                    printf("  tools context: %s\n", tools_path);
                 }
             } else if (!workspace_ok && cbm_installing_assets() && !g_install_plan) {
                 (void)fprintf(stderr,
-                              "  warning: OpenClaw workspace is ambiguous; skipped AGENTS.md and "
-                              "TOOLS.md\n");
+                              "  warning: OpenClaw workspace is ambiguous; skipped AGENTS.md\n");
             }
             if (cbm_installing_hooks()) {
                 if (g_install_plan) {
@@ -11886,15 +11893,30 @@ int cbm_cmd_install(int argc, char **argv) {
                 return CLI_TRUE;
             }
 #endif
-            has_binary_validator =
+            bool fingerprint_verified =
                 cbm_daemon_build_fingerprint_file(prepared_candidate, binary_validator.fingerprint);
+            has_binary_validator = fingerprint_verified;
+            int candidate_version_rc = CLI_OK;
             if (has_binary_validator && !g_cli_activation_test_ops_set) {
                 const char *candidate_argv[] = {prepared_candidate, "--version", NULL};
-                has_binary_validator = cbm_exec_no_shell(candidate_argv) == CLI_OK;
+                candidate_version_rc = cbm_exec_no_shell(candidate_argv);
+                has_binary_validator = candidate_version_rc == CLI_OK;
             }
             if (!has_binary_validator) {
-                (void)fprintf(stderr, "error: prepared install candidate could not be "
-                                      "verified\n");
+                if (!fingerprint_verified) {
+                    (void)fprintf(stderr, "error: prepared install candidate could not be "
+                                          "verified while fingerprinting it\n");
+                } else if (candidate_version_rc == CBM_NOT_FOUND) {
+                    (void)fprintf(stderr, "error: prepared install candidate could not be "
+                                          "verified while running it: it could not run or was "
+                                          "killed\n");
+                } else {
+                    (void)fprintf(stderr,
+                                  "error: prepared install candidate could not be "
+                                  "verified while running it: --version exited with "
+                                  "status %d\n",
+                                  candidate_version_rc);
+                }
                 (void)cbm_unlink(prepared_candidate);
                 (void)cbm_rmdir(prepared_dir);
                 return CLI_TRUE;

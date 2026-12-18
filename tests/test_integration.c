@@ -2286,6 +2286,133 @@ TEST(integ_snippet_pages_markdown_section_body) {
     PASS();
 }
 
+/* File nodes are indexed with start_line=0/end_line=0. A snippet of a long file
+ * must serve its real range (paged, with a truncation flag) and a short file
+ * must report its true last line instead of start + 50. */
+TEST(integ_snippet_file_node_reports_real_line_range) {
+    port_cache_fixture_t cache;
+    ASSERT_TRUE(port_cache_begin(&cache));
+    char repo[512];
+    snprintf(repo, sizeof(repo), "%s/cbm-filesnip-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    cbm_normalize_path_sep(repo);
+    char text[8192];
+    size_t len = 0;
+    for (int i = 1; i <= 120; i++) {
+        len += (size_t)snprintf(text + len, sizeof(text) - len, "// line %d\n", i);
+    }
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "long.go"), text), 0);
+    len = 0;
+    for (int i = 1; i <= 10; i++) {
+        len += (size_t)snprintf(text + len, sizeof(text) - len, "// short %d\n", i);
+    }
+    ASSERT_EQ(th_write_file(TH_PATH(repo, "short.go"), text), 0);
+    cbm_test_operation_host_t *host = cbm_test_operation_host_new(NULL);
+    ASSERT_NOT_NULL(host);
+    char args[1024];
+    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\",\"name\":\"filesnip\",\"mode\":\"full\"}",
+             repo);
+    bool index_error = false;
+    char *indexed = cbm_test_operation_execute_ex(host, "index_repository", args, &index_error);
+    ASSERT_NOT_NULL(indexed);
+    ASSERT_FALSE(index_error);
+    free(indexed);
+
+    char *whole = cbm_test_operation_execute(
+        host, "get_code_snippet",
+        "{\"project\":\"filesnip\",\"qualified_name\":\"filesnip.long.go.__file__\","
+        "\"format\":\"json\",\"source_mode\":\"full\",\"max_lines\":200}");
+    char *page = cbm_test_operation_execute(
+        host, "get_code_snippet",
+        "{\"project\":\"filesnip\",\"qualified_name\":\"filesnip.long.go.__file__\","
+        "\"format\":\"json\",\"source_mode\":\"full\",\"max_lines\":60,\"start_line\":61}");
+    char *shortfile = cbm_test_operation_execute(
+        host, "get_code_snippet",
+        "{\"project\":\"filesnip\",\"qualified_name\":\"filesnip.short.go.__file__\","
+        "\"format\":\"json\",\"source_mode\":\"full\"}");
+    cbm_test_operation_host_free(host);
+    th_rmtree(repo);
+    port_cache_end(&cache);
+
+    ASSERT_NOT_NULL(whole);
+    ASSERT_NOT_NULL(strstr(whole, "\"end_line\":120"));
+    ASSERT_NOT_NULL(strstr(whole, "// line 120"));
+    ASSERT_NULL(strstr(whole, "next_start_line"));
+    free(whole);
+    ASSERT_NOT_NULL(page);
+    ASSERT_NOT_NULL(strstr(page, "\"start_line\":61"));
+    ASSERT_NOT_NULL(strstr(page, "\"end_line\":120"));
+    ASSERT_NOT_NULL(strstr(page, "// line 61"));
+    free(page);
+    ASSERT_NOT_NULL(shortfile);
+    ASSERT_NOT_NULL(strstr(shortfile, "\"end_line\":10"));
+    ASSERT_NULL(strstr(shortfile, "\"end_line\":51"));
+    free(shortfile);
+    PASS();
+}
+
+static char *index_collision_run(cbm_test_operation_host_t *host, const char *repo,
+                                 const char *name, bool *is_error) {
+    char args[1024];
+    snprintf(args, sizeof(args), "{\"repo_path\":\"%s\",\"name\":\"%s\",\"mode\":\"fast\"}", repo,
+             name);
+    return cbm_test_operation_execute_ex(host, "index_repository", args, is_error);
+}
+
+/* An index name override that already belongs to another root is refused and
+ * leaves the first database intact; re-indexing the owning root still works. */
+TEST(integ_index_refuses_name_override_owned_by_another_root) {
+    port_cache_fixture_t cache;
+    ASSERT_TRUE(port_cache_begin(&cache));
+    char repo_a[512];
+    char repo_b[512];
+    snprintf(repo_a, sizeof(repo_a), "%s/cbm-collide-a-XXXXXX", cbm_tmpdir());
+    snprintf(repo_b, sizeof(repo_b), "%s/cbm-collide-b-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo_a));
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo_b));
+    cbm_normalize_path_sep(repo_a);
+    cbm_normalize_path_sep(repo_b);
+    ASSERT_EQ(th_write_file(TH_PATH(repo_a, "a.go"), "package a\n\nfunc OnlyInA() {}\n"), 0);
+    ASSERT_EQ(th_write_file(TH_PATH(repo_b, "b.go"), "package b\n\nfunc OnlyInB() {}\n"), 0);
+    cbm_test_operation_host_t *host = cbm_test_operation_host_new(NULL);
+    ASSERT_NOT_NULL(host);
+
+    bool err_first = true;
+    char *first = index_collision_run(host, repo_a, "collide-name", &err_first);
+    bool err_second = false;
+    char *second = index_collision_run(host, repo_b, "collide-name", &err_second);
+    char *found_a = cbm_test_operation_execute(
+        host, "search_graph", "{\"project\":\"collide-name\",\"name_pattern\":\"OnlyInA\"}");
+    char *found_b = cbm_test_operation_execute(
+        host, "search_graph", "{\"project\":\"collide-name\",\"name_pattern\":\"OnlyInB\"}");
+    bool err_again = true;
+    char *again = index_collision_run(host, repo_a, "collide-name", &err_again);
+    cbm_test_operation_host_free(host);
+    th_rmtree(repo_a);
+    th_rmtree(repo_b);
+    port_cache_end(&cache);
+
+    ASSERT_NOT_NULL(first);
+    ASSERT_FALSE(err_first);
+    free(first);
+    ASSERT_NOT_NULL(second);
+    ASSERT_TRUE(err_second);
+    ASSERT_NOT_NULL(strstr(second, "project name 'collide-name' already indexes"));
+    ASSERT_NOT_NULL(strstr(second, "cannot be overwritten with"));
+    ASSERT_NOT_NULL(strstr(second, "delete-project"));
+    free(second);
+    ASSERT_NOT_NULL(found_a);
+    ASSERT_NOT_NULL(strstr(found_a, "OnlyInA"));
+    free(found_a);
+    ASSERT_NOT_NULL(found_b);
+    ASSERT_NULL(strstr(found_b, "OnlyInB"));
+    free(found_b);
+    ASSERT_NOT_NULL(again);
+    ASSERT_FALSE(err_again);
+    free(again);
+    PASS();
+}
+
 /* Create (or open) <cache>/<project>.db and register the project. */
 static bool port_create_project(const char *cache, const char *project, const char *root_path) {
     char path[CBM_SZ_1K];
@@ -2993,9 +3120,13 @@ TEST(port_source_search_shell_runner_reports_deadline_and_output_limit) {
         (void)fprintf(stderr, "deadline response: %s\n", resp ? resp : "(null)");
     free(resp);
 
+    /* A long budget: under a loaded test host the index step before the scan
+     * can use most of the default 30 s, and this case is about the limit. */
     cbm_operation_runtime_t limit = {0};
     limit.command_override = "while :; do echo ShellBound-overflow-line; done";
     limit.command_output_limit_override = 64;
+    limit.command_timeout_override_set = true;
+    limit.command_timeout_override_ms = 120000;
     resp = port_operation_execute("search_code", args, &limit);
     bool limit_reported = resp && strstr(resp, "safety limit") && !strstr(resp, "cancelled");
     if (!limit_reported)
@@ -3900,6 +4031,8 @@ SUITE(integration) {
     RUN_TEST(integ_doc_candidates_snippet_both_directions);
     RUN_TEST(integ_doc_candidates_file_outline);
     RUN_TEST(integ_doc_candidates_pdf_snippet_uses_text_layer);
+    RUN_TEST(integ_snippet_file_node_reports_real_line_range);
+    RUN_TEST(integ_index_refuses_name_override_owned_by_another_root);
     RUN_TEST(integ_index_doc_candidates_switch);
     RUN_TEST(integ_index_doc_candidates_follow_mode);
     RUN_TEST(integ_index_doc_candidates_forwarded_only_when_explicit);

@@ -88,8 +88,13 @@ static cbm_operation_command_cause_t operation_pre_spawn_cause(
     uint64_t deadline_ms, bool deadline_enabled, bool *cancellation_latched, bool *deadline_latched,
     bool *output_limit_latched) {
     *cancellation_latched = *cancellation_latched || cbm_operation_runtime_cancelled(runtime);
-    *deadline_latched = *deadline_latched || (deadline_enabled && cbm_now_ms() >= deadline_ms);
-    if (!*output_limit_latched && output_limit > 0 && output_path && output_path[0]) {
+    /* The deadline and the output limit are exclusive stop reasons: the first
+     * one to latch is the one reported, even if the other passes while the
+     * child is being stopped. */
+    *deadline_latched = *deadline_latched ||
+                        (!*output_limit_latched && deadline_enabled && cbm_now_ms() >= deadline_ms);
+    if (!*output_limit_latched && !*deadline_latched && output_limit > 0 && output_path &&
+        output_path[0]) {
         int64_t output_size = cbm_file_size(output_path);
         *output_limit_latched = output_size > 0 && (uint64_t)output_size > output_limit;
     }
@@ -193,23 +198,29 @@ cbm_operation_command_cause_t cbm_operation_run_shell_command_bounded(
     for (;;) {
         if (cbm_operation_runtime_cancelled(runtime)) {
             cancellation_latched = true;
-            (void)cbm_subprocess_request_cancel(process);
         }
-        if (deadline_enabled && cbm_now_ms() >= deadline_ms) {
+        if (!output_limit_latched && deadline_enabled && cbm_now_ms() >= deadline_ms) {
             deadline_latched = true;
-            (void)cbm_subprocess_request_cancel(process);
         }
-        if (!output_limit_latched && output_limit > 0) {
+        if (!output_limit_latched && !deadline_latched && output_limit > 0) {
             int64_t output_size = cbm_file_size(output_path);
             if (output_size > 0 && (uint64_t)output_size > output_limit) {
                 output_limit_latched = true;
-                (void)cbm_subprocess_request_cancel(process);
             }
+        }
+        /* Request cancellation from the latched reasons, not from the branch
+         * that latched them: a reason latched after the poll skips the checks
+         * above on the next iteration, and the child must still be stopped. */
+        if (cancellation_latched || deadline_latched || output_limit_latched) {
+            (void)cbm_subprocess_request_cancel(process);
         }
         state = cbm_subprocess_poll(process, result_out);
         cancellation_latched = cancellation_latched || cbm_operation_runtime_cancelled(runtime);
-        deadline_latched = deadline_latched || (deadline_enabled && cbm_now_ms() >= deadline_ms);
-        if (!output_limit_latched && output_limit > 0) {
+        /* While the child is being stopped for one reason, do not latch the
+         * other: the first stop reason is the one reported. */
+        deadline_latched = deadline_latched || (!output_limit_latched && deadline_enabled &&
+                                                cbm_now_ms() >= deadline_ms);
+        if (!output_limit_latched && !deadline_latched && output_limit > 0) {
             int64_t output_size = cbm_file_size(output_path);
             output_limit_latched = output_size > 0 && (uint64_t)output_size > output_limit;
         }
@@ -255,8 +266,11 @@ static void operation_argv_stage_poll_latches(const cbm_operation_runtime_t *run
                                               bool deadline_enabled, bool *cancellation_latched,
                                               bool *deadline_latched, bool *output_limit_latched) {
     *cancellation_latched = *cancellation_latched || cbm_operation_runtime_cancelled(runtime);
-    *deadline_latched = *deadline_latched || (deadline_enabled && cbm_now_ms() >= deadline_ms);
-    if (!*output_limit_latched && output_limit > 0 && measured_path && measured_path[0]) {
+    /* First stop reason wins, as in operation_pre_spawn_cause. */
+    *deadline_latched = *deadline_latched ||
+                        (!*output_limit_latched && deadline_enabled && cbm_now_ms() >= deadline_ms);
+    if (!*output_limit_latched && !*deadline_latched && output_limit > 0 && measured_path &&
+        measured_path[0]) {
         int64_t measured_size = cbm_file_size(measured_path);
         *output_limit_latched =
             measured_size > 0 && output_base + (uint64_t)measured_size > output_limit;

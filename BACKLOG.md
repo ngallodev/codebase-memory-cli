@@ -62,6 +62,15 @@
 
 ## Open
 
+- [ ] `trace_path` `parameter_name` filter in data_flow mode. Upstream fixed it in
+  the MCP server (0f9cc015c, 73c583dbc, 2c064f046, 0f3991bdd: per-hop parameter
+  matching, keyword vs index vs expression matching, Python implicit receiver and
+  keyword-only parameters). The fork's trace operation reads `parameter_name`
+  (src/operations/trace.c) but only folds it into the cursor hash, so the
+  argument is accepted and ignored. Port the final upstream state in one change
+  (about 350 lines) with an integration test through the trace operation.
+  Deferred from the 16A sync.
+
 - [ ] Windows ARM64: every Windows PowerShell script that uses a cmdlet takes
   about 22 s before it runs on GitHub's windows-11-arm runners, while a bare
   `powershell -NoProfile -Command "exit 0"` takes about 0.2 s. Measured in dry
