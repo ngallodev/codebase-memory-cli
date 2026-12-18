@@ -181,7 +181,7 @@ fi
 # distinct byte image, so VirusTotal scans it as its own file.
 #
 # That is the entire point. Release-run evidence shows the single tolerated
-# Microsoft `!ml` verdict landing on stripped and unstripped candidates of the
+# Microsoft `!ml` (or APEX `Malicious`) verdict landing on stripped and unstripped candidates of the
 # SAME build essentially at random (they disagreed on 4 of 8 targets, in both
 # directions), so each form is an independent draw.
 DEBUG_STRIPPED="$(form_path debug-stripped)"

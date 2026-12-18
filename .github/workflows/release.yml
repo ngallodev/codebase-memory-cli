@@ -446,8 +446,8 @@ jobs:
           files: binaries/objects/*
           request_rate: 4
 
-      # Same policy as the candidate gate: a single Microsoft `!ml` is tolerated
-      # and disclosed, anything else blocks. Engine count is evidence, not a gate.
+      # Same policy as the candidate gate: a single Microsoft `!ml` or a single APEX
+      # `Malicious` is tolerated and disclosed, anything else blocks. Engine count is evidence, not a gate.
       - name: Wait for VirusTotal results
         env:
           VT_API_KEY: ${{ secrets.VIRUS_TOTAL_SCANNER_API_KEY }}

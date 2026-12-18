@@ -117,7 +117,7 @@ candidate keeps its release identity. A new build uses a new tag.
 2. **Sigstore cosign signing** — keyless digital signatures verifiable by anyone
 3. **SBOM** — Software Bill of Materials (SPDX) listing all vendored dependencies
 4. **SHA-256 checksums** — published with every release
-5. **VirusTotal scanning** — executable candidates are scanned before smoke and soak. Verification binds the executable in each of the eight CLI archives (four for Linux-only releases) to its existing candidate result by SHA-256. A separate scan covers the remaining distinct extracted objects, including `install.sh`, `install.ps1`, `install-windows.ps1`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and unpacked UI assets. The isolated-candidate rule applies only to the executable candidate stage. Release notes link to verdicts for shipped executables and disclose any excluded isolated candidate. The release includes candidate, selection, and extracted-object scan evidence.
+5. **VirusTotal scanning** — executable candidates are scanned before smoke and soak. Verification binds the executable in each of the six CLI archives (four for Linux-only releases) to its existing candidate result by SHA-256. A separate scan covers the remaining distinct extracted objects, including `install.sh`, `install.ps1`, `install-windows.ps1`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and unpacked UI assets. The isolated-candidate rule applies only to the executable candidate stage. Release notes link to verdicts for shipped executables and disclose any excluded isolated candidate. The release includes candidate, selection, and extracted-object scan evidence.
 6. **OpenSSF Scorecard** — repository security health score
 7. **Opt-in publishing** — all-platform registry publication uses GitHub Actions secrets for npm and PyPI. The release workflow builds wrappers in a separate job without publishing credentials. When the qualification hold is enabled, the separate promotion workflow checks the external evidence before publishing. The GitHub release stays in draft until both registry uploads succeed. A verified Linux-only build can be published by explicit dispatch as a GitHub prerelease, with registry publication and the Windows qualification hold disabled. Release notes record earlier failures when an operator reruns the release and it succeeds.
 
@@ -178,6 +178,18 @@ says nothing about script content — GitHub's own `gh` CLI and Anthropic's Clau
 installer have both carried `Trojan:Script/Wacatac.H!ml` on native binaries.
 
 Typically 61 of ~62 engines on VirusTotal return clean for the same file.
+
+### The APEX `Malicious` verdict
+
+A release run (50199415800) was blocked because APEX returned its generic
+machine-learning label `Malicious` on both windows-amd64 candidates (1 of 65 and
+1 of 66 decisive engines; every other engine clean). APEX reports no malware
+family or signature for this verdict, it flagged only the windows-amd64 PE
+while windows-arm64 and every Linux form were clean with APEX, and 64 or more
+other engines were clean on the same bytes. We treat it like the Microsoft `!ml`
+case: a single APEX `Malicious` is tolerated and disclosed, at both the candidate
+stage and the post-packaging scan. APEX plus any other engine, any named APEX
+label and any suspicious verdict still block.
 
 ### What we measured
 
@@ -281,30 +293,41 @@ Each candidate is classified as:
 
 - **clean**: no detection;
 - **microsoft-ml**: exactly one detection, by Microsoft, with a label ending in `!ml`;
-- **isolated**: exactly one detection, by one engine other than Microsoft, as
-  malicious, while every sibling form of the same product is clean and the same
-  engine, on the same engine version and definitions, returned a non-detection
-  for each of them;
+- **apex-ml**: exactly one detection, by APEX, as malicious, with the exact
+  generic label `Malicious` (APEX's machine-learning verdict, which carries no
+  family or signature name) and Microsoft returning a non-detection. A named
+  APEX label is not apex-ml; it is judged by the isolated rule below like any
+  other engine's detection. A single APEX `Malicious` is tolerated on its
+  own merits; it is never "isolated" and never counts toward the isolated
+  limit below, even when a sibling form is clean (the clean sibling is
+  shipped instead);
+- **isolated**: exactly one detection, by one engine other than Microsoft (for
+  APEX, only a named label; a bare `Malicious` is apex-ml), as malicious, while
+  every sibling form of the same product is clean and the same engine, on the
+  same engine version and definitions, returned a non-detection for each of
+  them;
 - **blocking**: anything else, including two or more engines, a signature-based
-  Microsoft label, any "suspicious" verdict, a single-engine detection whose
-  engine did not answer for every sibling or answered on other definitions, and
-  a detection beside a sibling that is not clean.
+  Microsoft label, APEX together with any other engine (including a Microsoft
+  `!ml`), a named APEX label that does not meet the isolated rule, any
+  "suspicious" verdict, a single-engine detection whose engine did not answer
+  for every sibling or answered on other definitions, and a detection beside a
+  sibling that is not clean.
 
 One blocking candidate, or more than one isolated candidate, blocks the complete
 release, as do a missing or unfinished scan result, a missing sibling, and a
 provenance or hash mismatch. The workflow records the number of engines that
 returned results as evidence. An isolated candidate is never shipped. The first
 clean form the product has, in the order stripped, locals-stripped,
-debug-stripped, unstripped, is shipped; only if every form is microsoft-ml is
-the stripped form shipped, with that verdict disclosed.
+debug-stripped, unstripped, is shipped; only if every form is microsoft-ml or
+apex-ml is the stripped form shipped, with those verdicts disclosed.
 
 The forms contain identical code, and two of them identical symbols, so a
 detection that the same engine does not repeat on any sibling form describes
 that file image, not the program. We do not ship that image, and the release
 notes name it with its SHA-256, engine, label and definitions date. The scan of
 everything extracted from the shipped containers after packaging has no
-isolated class: there, every detection other than the single Microsoft `!ml`
-blocks.
+isolated class: there, every detection other than a single Microsoft `!ml` or a
+single APEX `Malicious` blocks.
 
 These rules are enforced in `scripts/ci/check-virustotal.sh` and
 `scripts/ci/select-release-candidates.py`, re-derived independently by

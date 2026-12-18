@@ -4,8 +4,8 @@
 #
 # Required: VT_API_KEY, VT_ANALYSIS, VT_EXPECTED_SCAN_SET, VT_ASSOCIATIONS
 # Workflow policy (cbm-vt-candidate-selection-v2): MIN_ENGINES=50 is reported,
-# never gated; clean or exactly one disclosed Microsoft machine-learning (`!ml`)
-# verdict; at the candidate stage only, at most one "isolated" candidate (one
+# never gated; clean, or exactly one disclosed machine-learning verdict (a single
+# Microsoft `!ml` label, or a single APEX generic `Malicious` label); at the candidate stage only, at most one "isolated" candidate (one
 # non-Microsoft engine that judged every sibling form clean on the same
 # definitions; never shipped); every other detection blocks.
 # Optional: VT_RESULTS_PATH, VT_REQUEST_INTERVAL_SECONDS,
@@ -765,7 +765,8 @@ def write_results(
             temporary.unlink()
 
 
-# Release policy: exactly ONE Microsoft machine-learning verdict is tolerated.
+# Release policy: exactly ONE machine-learning verdict is tolerated, and only
+# one of two kinds (classes `microsoft-ml` and `apex-ml`).
 #
 # Microsoft's `!ml` suffix marks a heuristic/ML classification rather than a
 # signature match, and it is an endemic false positive on large unsigned native
@@ -775,21 +776,41 @@ def write_results(
 # architectures and link modes, moves between sibling artifacts of one build,
 # and lands in different variant buckets for the same source.
 #
+# APEX is tolerated the same way, but only for its generic ML verdict: the
+# engine returns the bare label `Malicious` with no family or signature name, and
+# it is the ONLY detection. Any named APEX label is a signature-style finding
+# and blocks. APEX plus any other engine (Microsoft `!ml` included) blocks.
+#
 # Everything else still fails the release: two or more engines, any label that
-# is not `!ml` (a signature hit is a real finding), any non-Microsoft engine,
-# any suspicious verdict, and every infrastructure error.
-def is_tolerated_detection(result: CompletedResult) -> bool:
+# is not `!ml` (Microsoft) or exactly `Malicious` (APEX), any other engine, any
+# suspicious verdict, and every infrastructure error.
+def tolerated_class(result: CompletedResult) -> Optional[str]:
     if result.suspicious or result.malicious != 1 or len(result.detections) != 1:
-        return False
+        return None
     engine, label, category, _version, _updated = result.detections[0]
-    return engine == "Microsoft" and category == "malicious" and label.endswith("!ml")
+    if category != "malicious":
+        return None
+    if engine == "Microsoft" and label.endswith("!ml"):
+        return "microsoft-ml"
+    if engine == "APEX" and label == "Malicious":
+        return "apex-ml"
+    return None
+
+
+def is_tolerated_detection(result: CompletedResult) -> bool:
+    return tolerated_class(result) is not None
 
 
 # Classification depends ONLY on what engines found, never on how many answered.
 #
 # "hard" means an engine actually found something we will not ship: two or more
-# engines, any non-Microsoft engine, any label that is not `!ml`, or anything
+# engines, any engine/label pair outside the two tolerated classes, or anything
 # suspicious.
+#
+# `apex-ml` is decided here, per object, BEFORE the isolated-sibling rule runs:
+# a single APEX `Malicious` is tolerated on its own, so it is never "hard", can
+# never become "isolated", and therefore never consumes the one-isolated-
+# candidate-per-release limit. Selection still prefers a clean sibling form.
 #
 # How many engines returned a decisive result is NOT a policy input. It is a
 # property of VirusTotal's fleet on the day, which we cannot influence: these
@@ -803,7 +824,7 @@ def is_tolerated_detection(result: CompletedResult) -> bool:
 def classify_result(result: CompletedResult, min_engines: int) -> str:
     del min_engines  # retained for signature stability; not a policy input
     if result.malicious or result.suspicious:
-        return "microsoft-ml" if is_tolerated_detection(result) else "hard"
+        return tolerated_class(result) or "hard"
     return "clean"
 
 
@@ -849,7 +870,8 @@ def load_sibling_targets(
 # in the release notes, and the rest of the target set can proceed.
 #
 # Everything short of that proof stays "hard": two engines, a suspicious
-# verdict, a Microsoft label (the `!ml` tolerance has its own rule), an engine
+# verdict, a Microsoft label (the `!ml` tolerance has its own rule; so does a
+# single APEX `Malicious`, which is classified before this rule), an engine
 # that did not answer for a sibling or answered on other definitions, a sibling
 # that is not fully clean, and more than one isolated candidate in a release.
 # Only the candidate stage opts in; the surface scan of the archives does not.

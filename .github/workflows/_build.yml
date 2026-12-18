@@ -106,6 +106,7 @@ jobs:
           path-type: inherit
           install: >-
             mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-llvm-tools
             mingw-w64-clang-x86_64-zlib
             make
             python
@@ -172,6 +173,7 @@ jobs:
           path-type: inherit
           install: >-
             mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-llvm-tools
             mingw-w64-clang-aarch64-zlib
             make
             python
@@ -351,7 +353,7 @@ jobs:
           request_rate: 4
 
       # The established gate tolerates only one Microsoft malicious label
-      # ending !ml and rejects every other malicious/suspicious combination,
+      # ending !ml, or one APEX malicious label exactly `Malicious`, and rejects every other malicious/suspicious combination,
       # except the one isolated-sibling candidate this stage alone opts into
       # (VT_ISOLATED_SIBLING_CANDIDATES; the archive surface scan stays strict).
       - name: Wait for complete VirusTotal candidate results

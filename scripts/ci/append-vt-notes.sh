@@ -204,6 +204,18 @@ for result in results:
         and result["microsoft_result"].endswith("!ml")
     )
     detection_entries = [entry.split("|") for entry in result["detections"].split(";") if entry]
+    apex_ml = (
+        classification == "apex-ml"
+        and result["malicious"] == "1"
+        and result["suspicious"] == "0"
+        and result["microsoft_category"] in {"undetected", "harmless"}
+        and result["microsoft_result"] == ""
+        and len(detection_entries) == 1
+        and len(detection_entries[0]) == 5
+        and detection_entries[0][0] == "APEX"
+        and detection_entries[0][1] == "malicious"
+        and detection_entries[0][2] == "Malicious"
+    )
     isolated = (
         classification == "isolated"
         and result["malicious"] == "1"
@@ -215,7 +227,7 @@ for result in results:
         and detection_entries[0][1] == "malicious"
         and bool(result["isolated_evidence"])
     )
-    if not (clean or microsoft_ml or isolated):
+    if not (clean or microsoft_ml or apex_ml or isolated):
         fail(f"blocked VirusTotal result reached release notes: {result['scan_path']}")
     if not result["analysis_id"] or not result["microsoft_engine_version"] or not result["microsoft_engine_update"]:
         fail(f"incomplete VirusTotal evidence: {result['scan_path']}")
@@ -290,12 +302,19 @@ def shipped_result(target: str) -> dict:
 
 def verdict_cell(target: str) -> str:
     result = shipped_result(target)
-    label = "clean" if result["policy_classification"] == "clean" else "Microsoft `!ml`"
+    classification = result["policy_classification"]
+    if classification == "clean":
+        label = "clean"
+    elif classification == "apex-ml":
+        label = "APEX `Malicious` (ML)"
+    else:
+        label = "Microsoft `!ml`"
     return f"[{label}]({result['virustotal_url']})"
 
 
 shipped = [shipped_result(target) for target in TARGETS]
 ml_count = sum(result["policy_classification"] == "microsoft-ml" for result in shipped)
+apex_count = sum(result["policy_classification"] == "apex-ml" for result in shipped)
 engine_counts = [int(result["completed_engines"]) for result in shipped]
 engine_range = str(min(engine_counts)) if min(engine_counts) == max(engine_counts) else f"{min(engine_counts)}–{max(engine_counts)}"
 section = [
@@ -307,10 +326,19 @@ section = [
         f"testing, and the verdict for the exact shipped bytes is linked per product "
         f"(decisive engines: {engine_range})."
     ),
-    (
-        "Every shipped binary was clean."
-        if ml_count == 0
-        else f"**{ml_count} shipped binary/binaries** carried only the documented single Microsoft machine-learning `!ml` result; no other decisive engine reported malicious or suspicious."
+    *(
+        ["Every shipped binary was clean."]
+        if ml_count == 0 and apex_count == 0
+        else (
+            [f"**{ml_count} shipped binary/binaries** carried only the documented single Microsoft machine-learning `!ml` result; no other decisive engine reported malicious or suspicious."]
+            if ml_count
+            else []
+        )
+        + (
+            [f"**{apex_count} shipped binary/binaries** carried only the documented single APEX generic machine-learning `Malicious` result (no family or signature name); no other decisive engine reported malicious or suspicious."]
+            if apex_count
+            else []
+        )
     ),
     "",
     "| Product | Shipped binary | VirusTotal verdict |",

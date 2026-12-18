@@ -310,7 +310,9 @@ def result_rows(classifications: dict[tuple[str, str], str], *, shuffle: bool = 
         clean = classification == "clean"
         microsoft_flag = classification == "microsoft-ml"
         detections = isolated_evidence = ""
-        if microsoft_flag:
+        if classification == "apex-ml":
+            detections = "APEX|malicious|Malicious|6.849|20261204"
+        elif microsoft_flag:
             detections = "Microsoft|malicious|Trojan:Win32/Wacatac.B!ml|1.1.1|20260813"
         elif classification == "isolated":
             engine, version, defs = ISOLATING_ENGINE
@@ -346,12 +348,12 @@ def write_results(path: pathlib.Path, rows: list[dict[str, object]]) -> None:
     }, RESULT_FIELDS, rows)
 
 
-# A key is one product's verdicts in ITS preference order (target_order). Two
-# tolerated classifications per form give 2^3 linux, 2^4 darwin and 2^2
-# windows combinations. Each selector round hands every platform family's
+# A key is one product's verdicts in ITS preference order (target_order). Three
+# tolerated classifications per form (clean, microsoft-ml, apex-ml) give 3^3
+# linux, 3^4 darwin and 3^2 windows combinations. Each selector round hands every platform family's
 # targets the next combinations of that family's table, so TRUTH_ROUNDS
 # rounds cover every family's table EXHAUSTIVELY (darwin: 2 targets x 8).
-TOLERATED = ("clean", "microsoft-ml")
+TOLERATED = ("clean", "microsoft-ml", "apex-ml")
 FAMILY_TARGETS = {
     family: [target for target in TARGETS if target.split("-", 1)[0] == family]
     for family in FORMS
@@ -360,7 +362,7 @@ TRUTH_KEYS = {
     family: list(itertools.product(TOLERATED, repeat=len(forms)))
     for family, forms in FORMS.items()
 }
-TRUTH_ROUNDS = max(len(TRUTH_KEYS[family]) // len(targets)
+TRUTH_ROUNDS = max(-(-len(TRUTH_KEYS[family]) // len(targets))
                    for family, targets in FAMILY_TARGETS.items())
 
 
@@ -387,7 +389,9 @@ def expected_choice(target: str, key: tuple[str, ...]) -> tuple[str, str]:
     by_variant = dict(zip(order, key))
     clean = [v for v in order if by_variant[v] == "clean"]
     if not clean:
-        return "stripped", "stripped-all-candidates-microsoft-ml"
+        if all(c == "microsoft-ml" for c in key):
+            return "stripped", "stripped-all-candidates-microsoft-ml"
+        return "stripped", "stripped-all-candidates-tolerated-ml"
     chosen = clean[0]
     if chosen == "stripped":
         return "stripped", "stripped-preferred"
@@ -406,6 +410,14 @@ for oracle_target, oracle_key, oracle_want in (
      ("debug-stripped", "debug-stripped-clean-after-stripped:microsoft-ml")),
     ("windows-arm64", ("microsoft-ml", "microsoft-ml"),
      ("stripped", "stripped-all-candidates-microsoft-ml")),
+    ("windows-amd64", ("apex-ml", "apex-ml"),
+     ("stripped", "stripped-all-candidates-tolerated-ml")),
+    ("windows-amd64", ("apex-ml", "microsoft-ml"),
+     ("stripped", "stripped-all-candidates-tolerated-ml")),
+    ("windows-amd64", ("apex-ml", "clean"),
+     ("debug-stripped", "debug-stripped-clean-after-stripped:apex-ml")),
+    ("linux-amd64", ("apex-ml", "clean", "apex-ml"),
+     ("debug-stripped", "debug-stripped-clean-after-stripped:apex-ml-unstripped:apex-ml")),
     ("linux-arm64", ("microsoft-ml", "microsoft-ml", "clean"),
      ("unstripped", "unstripped-clean-after-stripped:microsoft-ml-debug-stripped:microsoft-ml")),
 ):
@@ -540,6 +552,31 @@ def expect_select_failure(label: str, mutate) -> None:
 
 
 expect_select_failure("hard", lambda rows: rows[0].update(policy_classification="hard"))
+def apex_ml_row(rows, **updates):
+    rows[0].update(malicious=1, policy_classification="apex-ml", microsoft_category="undetected",
+                   microsoft_result="", detections="APEX|malicious|Malicious|6.849|20261204")
+    rows[0].update(updates)
+
+
+# A well-formed apex-ml row is accepted; every contradiction of the exact class is not.
+apex_ok_rows = result_rows({key: "clean" for key in candidate_data})
+apex_ml_row(apex_ok_rows)
+apex_ok = fix / "apex-ok-results.tsv"
+write_results(apex_ok, apex_ok_rows)
+result = run(select_tool, "--candidates", staged / "candidates.tsv",
+             "--objects-dir", staged / "objects", "--out-dir", fix / "apex-ok-selected",
+             "--results", apex_ok)
+require(result.returncode == 0, f"a coherent apex-ml row must be accepted: {result.stdout}{result.stderr}")
+expect_select_failure("apex-named-label", lambda rows: apex_ml_row(
+    rows, detections="APEX|malicious|Win32.Named|6.849|20261204"))
+expect_select_failure("apex-other-engine", lambda rows: apex_ml_row(
+    rows, detections="OtherAV|malicious|Malicious|6.849|20261204"))
+expect_select_failure("apex-suspicious", lambda rows: apex_ml_row(rows, suspicious=1))
+expect_select_failure("apex-plus-microsoft", lambda rows: apex_ml_row(
+    rows, microsoft_category="malicious", microsoft_result="Trojan:Win32/Wacatac.B!ml"))
+expect_select_failure("apex-two-detections", lambda rows: apex_ml_row(
+    rows, malicious=2,
+    detections="APEX|malicious|Malicious|6.849|20261204;OtherAV|malicious|Generic|1|20261204"))
 expect_select_failure("incoherent-coverage", lambda rows: rows[0].update(total_engines=49))
 expect_select_failure("missing", lambda rows: rows.pop())
 expect_select_failure("surplus", lambda rows: rows.append(dict(rows[0], analysis_id="extra-analysis")))

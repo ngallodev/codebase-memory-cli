@@ -1497,10 +1497,47 @@ $(BUILD_DIR)/.build-config: build-config-check | $(BUILD_DIR)
 	else mv -f $@.tmp $@; rm -f $(BUILD_DIR)/codebase-memory-cli; \
 	echo "=== build config changed -> full rebuild: $(BUILD_CONFIG_SIG) ==="; fi
 
-$(BUILD_DIR)/codebase-memory-cli: $(PROD_BIN_OBJS) $(OBJS_VENDORED_PROD) $(BUILD_DIR)/.build-config $(PROJECT_HDRS) | $(BUILD_DIR)
+# ── Windows PE resources (production binary only) ───────────────
+# VERSIONINFO + application manifest. An unsigned PE with neither is a common
+# ML-classifier signal. Compiled with windres only for MinGW builds and linked
+# into the production binary only; native Linux/macOS and test builds are
+# unaffected. llvm-windres ships with the MSYS2 CLANG64/CLANGARM64 llvm
+# packages; override with WINDRES=. WINDRES_TARGET may name a --target for
+# cross builds (empty = the tool's host default).
+WINDRES ?= $(if $(shell command -v llvm-windres 2>/dev/null),llvm-windres,windres)
+WINDRES_TARGET ?=
+WIN_RES_DIR := src/platform/windows
+WIN_RES_OBJ :=
+ifeq ($(IS_MINGW),yes)
+WIN_RES_OBJ := $(BUILD_DIR)/prod_version_res.o
+# Numeric version parsed from the injected -DCBM_VERSION="\"X.Y.Z[-pre]\"";
+# a prerelease suffix is kept in the string and dropped from the numeric
+# fields. Dev builds (no injection) get "dev" and 0,0,0.
+WIN_VER_STR := $(shell printf '%s' '$(CFLAGS_EXTRA)' | sed -n 's/.*-DCBM_VERSION=[^0-9A-Za-z]*v\?\([0-9][0-9A-Za-z.+-]*\).*/\1/p')
+ifeq ($(WIN_VER_STR),)
+WIN_VER_STR := dev
+WIN_VER_NUM := 0.0.0
+else
+WIN_VER_NUM := $(shell printf '%s' '$(WIN_VER_STR)' | sed 's/[-+].*//')
+endif
+WIN_VER_MAJOR := $(or $(word 1,$(subst ., ,$(WIN_VER_NUM))),0)
+WIN_VER_MINOR := $(or $(word 2,$(subst ., ,$(WIN_VER_NUM))),0)
+WIN_VER_PATCH := $(or $(word 3,$(subst ., ,$(WIN_VER_NUM))),0)
+
+# Regenerated only when its content changes, so the .o is not rebuilt needlessly.
+$(BUILD_DIR)/prod_version.h: $(BUILD_DIR)/.build-config | $(BUILD_DIR)
+	@printf '#define CBM_VER_MAJOR %s\n#define CBM_VER_MINOR %s\n#define CBM_VER_PATCH %s\n#define CBM_VERSION_STR "%s"\n' \
+		'$(WIN_VER_MAJOR)' '$(WIN_VER_MINOR)' '$(WIN_VER_PATCH)' '$(WIN_VER_STR)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+$(WIN_RES_OBJ): $(WIN_RES_DIR)/codebase-memory-cli.rc $(WIN_RES_DIR)/codebase-memory-cli.exe.manifest $(BUILD_DIR)/prod_version.h | $(BUILD_DIR)
+	$(WINDRES) $(if $(WINDRES_TARGET),--target=$(WINDRES_TARGET)) -I $(BUILD_DIR) -O coff -o $@ $<
+endif
+
+$(BUILD_DIR)/codebase-memory-cli: $(PROD_BIN_OBJS) $(OBJS_VENDORED_PROD) $(WIN_RES_OBJ) $(BUILD_DIR)/.build-config $(PROJECT_HDRS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS_PROD) -o $@ \
 		$(PROD_BIN_OBJS) \
-		$(OBJS_VENDORED_PROD) \
+		$(OBJS_VENDORED_PROD)$(if $(WIN_RES_OBJ), $(WIN_RES_OBJ)) \
 		$(LDFLAGS)
 
 cbm: $(BUILD_DIR)/codebase-memory-cli
@@ -1524,11 +1561,11 @@ frontend:
 embed: frontend
 	scripts/embed-frontend.sh graph-ui/dist $(BUILD_DIR)/embedded
 
-cbm-with-ui: embed $(OBJS_VENDORED_PROD) $(filter-out $(BUILD_DIR)/p/src/ui/embedded_assets.o,$(PROD_UI_BIN_OBJS)) | $(BUILD_DIR)/p/src/ui
+cbm-with-ui: embed $(OBJS_VENDORED_PROD) $(WIN_RES_OBJ) $(filter-out $(BUILD_DIR)/p/src/ui/embedded_assets.o,$(PROD_UI_BIN_OBJS)) | $(BUILD_DIR)/p/src/ui
 	$(CC) $(CFLAGS_PROD) -MMD -MP -MF $(BUILD_DIR)/p/src/ui/embedded_assets.d -c -o $(BUILD_DIR)/p/src/ui/embedded_assets.o src/ui/embedded_assets.c
 	$(CC) $(CFLAGS_PROD) -o $(BUILD_DIR)/codebase-memory-cli \
 		$(PROD_UI_BIN_OBJS) \
-		$(OBJS_VENDORED_PROD) \
+		$(OBJS_VENDORED_PROD)$(if $(WIN_RES_OBJ), $(WIN_RES_OBJ)) \
 		$(wildcard $(BUILD_DIR)/embedded/embed_*.o) \
 		$(LDFLAGS)
 	@echo "Built with UI: $(BUILD_DIR)/codebase-memory-cli"
