@@ -221,7 +221,7 @@ def load_selection(
         }
         if metadata["policy"] == "virustotal-v3":
             if any(
-                classification not in {"clean", "microsoft-ml", "isolated"}
+                classification not in {"clean", "microsoft-ml", "apex-ml", "isolated"}
                 for classification in classifications.values()
             ):
                 raise ContractError(f"release selection contains a hard classification: {target}")
@@ -268,7 +268,10 @@ def load_selection(
                     expected_decision = f"{expected_variant}-clean-after-{others}"
             else:
                 expected_variant = "stripped"
-                expected_decision = "stripped-all-candidates-microsoft-ml"
+                if all(c == "microsoft-ml" for c in classifications.values()):
+                    expected_decision = "stripped-all-candidates-microsoft-ml"
+                else:
+                    expected_decision = "stripped-all-candidates-tolerated-ml"
         else:
             if any(
                 classification != "unscanned-dry-run"

@@ -85,6 +85,10 @@ classes["darwin-arm64", "unstripped"] = "microsoft-ml"
 # rejected and must NOT appear in the notes at all.
 for _variant in target_variants("windows-amd64"):
     classes["windows-amd64", _variant] = "microsoft-ml"
+# windows-arm64 draws APEX's generic `Malicious` on both candidates (class
+# apex-ml): its shipped binary must be disclosed as APEX, not as Microsoft.
+for _variant in target_variants("windows-arm64"):
+    classes["windows-arm64", _variant] = "apex-ml"
 candidates = []
 results = []
 by_pair = {}
@@ -109,17 +113,22 @@ for target in targets:
         by_pair[target, variant] = row
         classification = classes[target, variant]
         clean = classification == "clean"
+        apex = classification == "apex-ml"
         results.append({
             "scan_path": row["scan_path"], "sha256": sha, "size": row["size"],
             "association_count": "1", "completed_engines": "61", "total_engines": "64",
             "malicious": "0" if clean else "1", "suspicious": "0",
             "analysis_id": f"analysis-{sha[:20]}",
-            "microsoft_category": "undetected" if clean else "malicious",
-            "microsoft_result": "" if clean else "Trojan:Win32/Wacatac.B!ml",
+            "microsoft_category": "undetected" if clean or apex else "malicious",
+            "microsoft_result": "" if clean or apex else "Trojan:Win32/Wacatac.B!ml",
             "policy_classification": classification,
             "microsoft_engine_version": "1.1.1", "microsoft_engine_update": "20260813",
             "virustotal_url": f"https://www.virustotal.com/gui/file/{sha}/detection",
-            "detections": "" if clean else "Microsoft|malicious|Trojan:Win32/Wacatac.B!ml|1.1.1|20260813",
+            "detections": (
+                "" if clean
+                else "APEX|malicious|Malicious|6.849|20261204" if apex
+                else "Microsoft|malicious|Trojan:Win32/Wacatac.B!ml|1.1.1|20260813"
+            ),
             "isolated_evidence": "",
         })
 
@@ -132,7 +141,11 @@ for target in targets:
     chosen = clean[0] if clean else "stripped"
     selected = by_pair[target, chosen]
     if not clean:
-        decision = "stripped-all-candidates-microsoft-ml"
+        decision = (
+            "stripped-all-candidates-microsoft-ml"
+            if all(classes[target, v] == "microsoft-ml" for v in order)
+            else "stripped-all-candidates-tolerated-ml"
+        )
     elif chosen == "stripped":
         decision = "stripped-preferred"
     else:
@@ -226,6 +239,11 @@ grep -q 'verdict for the exact shipped bytes is linked per product' "$FIX/first.
   fail "shipped-binary scan scope missing"
 [ "$(grep -c '^| `' "$FIX/first.md")" = "8" ] || fail "product scope missing: expected one row per release product"
 grep -q '1 shipped binary.*Microsoft' "$FIX/first.md" || fail "tolerated finding on a shipped binary not disclosed"
+grep -q '1 shipped binary.*APEX' "$FIX/first.md" || fail "tolerated APEX finding on a shipped binary not disclosed"
+grep -F '| `windows-arm64` |' "$FIX/first.md" | grep -Fq 'APEX `Malicious` (ML)' || \
+  fail "the shipped apex-ml binary must be labelled APEX \`Malicious\` (ML)"
+grep -F '| `windows-amd64` |' "$FIX/first.md" | grep -Fq 'Microsoft `!ml`' || \
+  fail "the shipped microsoft-ml binary must still be labelled Microsoft"
 grep -q 'candidate(s)' "$FIX/first.md" && fail "notes must not count rejected candidates"
 grep -q 'no other decisive engine reported malicious or suspicious' "$FIX/first.md" || fail "non-decisive engines are overstated as clean"
 ! grep -q 'every other engine was clean' "$FIX/first.md" || fail "non-decisive engines are incorrectly described as clean"
@@ -286,6 +304,15 @@ if run_notes "$FIX/current.md" "$FIX/absent-form.md" 2>"$FIX/absent-form.err"; t
 fi
 grep -q 'does not have' "$FIX/absent-form.err" || fail "absent-form evidence rejected for the wrong reason"
 mv "$FIX/evidence/release-selection.clean.tsv" "$FIX/evidence/release-selection.tsv"
+
+# An apex-ml result must be exactly APEX's generic `Malicious`: a named label
+# or a second engine in the evidence fails the notes closed.
+cp "$FIX/evidence/virustotal-candidate-results.tsv" "$FIX/evidence/vt-results.clean.tsv"
+sed -i.bak 's/APEX|malicious|Malicious|6.849/APEX|malicious|Win32.Named|6.849/' "$FIX/evidence/virustotal-candidate-results.tsv" && rm -f "$FIX/evidence/virustotal-candidate-results.tsv.bak"
+if run_notes "$FIX/current.md" "$FIX/apex-named.md" 2>/dev/null; then
+  fail "an apex-ml result with a named APEX label must fail closed"
+fi
+mv "$FIX/evidence/vt-results.clean.tsv" "$FIX/evidence/virustotal-candidate-results.tsv"
 
 # How many engines answered is VirusTotal fleet availability, not a verdict:
 # the gate and the selector record the count and never gate on it. A shipped,

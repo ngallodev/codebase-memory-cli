@@ -351,7 +351,7 @@ jobs:
           request_rate: 4
 
       # The established gate tolerates only one Microsoft malicious label
-      # ending !ml and rejects every other malicious/suspicious combination,
+      # ending !ml, or one APEX malicious label exactly `Malicious`, and rejects every other malicious/suspicious combination,
       # except the one isolated-sibling candidate this stage alone opts into
       # (VT_ISOLATED_SIBLING_CANDIDATES; the archive surface scan stays strict).
       - name: Wait for complete VirusTotal candidate results

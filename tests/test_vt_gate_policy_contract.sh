@@ -217,6 +217,37 @@ cat > "$FIX/responses/two-engines.json" <<EOF
  }}}}
 EOF
 
+# APEX fixtures (class apex-ml): apex_response <id> <ms-category> <ms-result|-> <apex-category> <apex-label|-> [extra JSON engines]
+apex_response() {
+  python3 - "$FIX" "$PROBE_SHA" "$PROBE_SIZE" "$@" <<'APEXRESP'
+import json, pathlib, sys
+fix, sha, size, ident, ms_cat, ms_res, apex_cat, apex_label = sys.argv[1:9]
+extra = json.loads(sys.argv[9]) if len(sys.argv) > 9 else {}
+results = {
+    "Microsoft": {"category": ms_cat, "result": None if ms_res == "-" else ms_res,
+                  "engine_version": "1.26070", "engine_update": "20260808"},
+    "APEX": {"category": apex_cat, "result": None if apex_label == "-" else apex_label,
+             "engine_version": "6.849", "engine_update": "20260808"},
+}
+results.update(extra)
+stats = {k: 0 for k in ("malicious", "suspicious", "undetected", "harmless", "timeout",
+                        "confirmed-timeout", "failure", "type-unsupported")}
+for answer in results.values():
+    stats[answer["category"]] += 1
+stats["undetected"] += 58
+doc = {"meta": {"file_info": {"sha256": sha, "size": int(size)}},
+       "data": {"id": ident, "type": "analysis",
+                "attributes": {"status": "completed", "stats": stats, "results": results}}}
+(pathlib.Path(fix) / "responses" / f"{ident}.json").write_text(json.dumps(doc))
+APEXRESP
+}
+apex_response apex-ml undetected - malicious Malicious
+apex_response apex-named undetected - malicious Win32.Named.Family
+apex_response apex-suspicious undetected - suspicious Malicious
+apex_response apex-plus-microsoft malicious 'Trojan:Script/Wacatac.B!ml' malicious Malicious
+apex_response apex-plus-other undetected - malicious Malicious '{"Kaspersky":{"category":"malicious","result":"Trojan.Generic!ml","engine_version":"22","engine_update":"20260808"}}'
+apex_response apex-lowercase undetected - malicious malicious
+
 cat > "$FIX/responses/malformed-stats.json" <<EOF
 {"meta":{"file_info":{"sha256":"$PROBE_SHA","size":$PROBE_SIZE}},
  "data":{"id":"malformed-stats","attributes":{"status":"completed",
@@ -361,6 +392,23 @@ if grep -q 'detected by: Kaspersky' "$FIX/last.log"; then
   fail "gate listed a non-flagging engine as a detection"
 fi
 
+# A single APEX generic `Malicious` (class apex-ml) is the second tolerated case.
+[ "$(run_gate "binaries/objects/probe=$(url_for apex-ml)")" = "0" ] || \
+  fail "a single APEX Malicious detection must be tolerated: $(cat "$FIX/last.log")"
+grep -q 'TOLERATED:' "$FIX/last.log" || \
+  fail "a tolerated APEX detection must be reported as TOLERATED, never as OK"
+grep -q 'APEX = Malicious' "$FIX/last.log" || \
+  fail "gate must report the flagging engine and label"
+grep -Fq $'apex-ml\t' "$FIX/work/binaries/vt-results.tsv" && \
+  grep -Fq 'APEX|malicious|Malicious|6.849|20260808' "$FIX/work/binaries/vt-results.tsv" || \
+  fail "tolerated APEX result must retain the exact detection and the apex-ml classification"
+# ...and nothing adjacent to it is tolerated, at either stage.
+for id in apex-named apex-suspicious apex-plus-microsoft apex-plus-other apex-lowercase; do
+  [ "$(run_gate "binaries/objects/probe=$(url_for "$id")")" != "0" ] || \
+    fail "$id must block"
+  ! grep -q '^TOLERATED:' "$FIX/last.log" || fail "$id must not be tolerated"
+done
+
 # Everything adjacent to the tolerated case still blocks.
 [ "$(run_gate "binaries/objects/probe=$(url_for ms-signature)")" != "0" ] || \
   fail "a Microsoft signature (non-!ml) detection must block"
@@ -484,7 +532,12 @@ sha, size = (root / "sha" / name).read_text().split()
 results = {"Microsoft": {"category": ms_category, "result": ms_result,
                          "engine_version": "1.26100", "engine_update": "20261205"}}
 if apex != "absent":
-    results["APEX"] = {"category": apex, "result": "Malicious" if apex in ("malicious", "suspicious") else None,
+    # "malicious/<label>" names the APEX label; a bare category uses the generic
+    # `Malicious`. A named label is not the tolerated apex-ml verdict, which is
+    # what lets these scenarios exercise the isolated class.
+    apex, _, apex_label = apex.partition("/")
+    results["APEX"] = {"category": apex,
+                       "result": (apex_label or "Malicious") if apex in ("malicious", "suspicious") else None,
                        "engine_version": "6.849", "engine_update": defs}
 results.update(extra)
 stats = {k: 0 for k in ("malicious", "suspicious", "undetected", "harmless", "timeout",
@@ -536,8 +589,9 @@ run_sib() { # action-output with-candidates(1|0) -> prints rc
 }
 SIB_RESULTS="$SIB/binaries/vt-results.tsv"
 
-# The v0.12.2-rc.1 case: APEX flags the unstripped Windows form only.
-out="$(scenario isolated 'windows-amd64-unstripped=malicious')"
+# APEX flags the unstripped Windows form only, with a NAMED label (a bare
+# `Malicious` is the tolerated apex-ml class, exercised further below).
+out="$(scenario isolated 'windows-amd64-unstripped=malicious/Win32.Named.Family')"
 [ "$(run_sib "$out" 1)" = "0" ] || \
   fail "one engine flagging one form, with the same engine clean on both siblings, must pass the candidate stage: $(cat "$FIX/last.log")"
 grep -q 'ISOLATED: objects/windows-amd64-unstripped flagged' "$FIX/last.log" || \
@@ -545,7 +599,7 @@ grep -q 'ISOLATED: objects/windows-amd64-unstripped flagged' "$FIX/last.log" || 
 grep -q 'never shipped: APEX judged every sibling form clean on the same engine and definitions (engine 6.849, defs 20261204): objects/windows-amd64-debug-stripped=undetected, objects/windows-amd64-stripped=undetected' "$FIX/last.log" || \
   fail "the isolated report must name the engine, its definitions and every sibling's answer"
 grep -Fq $'\tisolated\t' "$SIB_RESULTS" || fail "the isolated classification must be recorded"
-grep -Fq 'APEX|malicious|Malicious|6.849|20261204' "$SIB_RESULTS" || \
+grep -Fq 'APEX|malicious|Win32.Named.Family|6.849|20261204' "$SIB_RESULTS" || \
   fail "the evidence must name the detecting engine, label, version and definitions"
 grep -Fq 'APEX|6.849|20261204;objects/windows-amd64-debug-stripped=undetected;objects/windows-amd64-stripped=undetected' "$SIB_RESULTS" || \
   fail "the evidence must record the engine's answer for every sibling form"
@@ -566,34 +620,63 @@ sib_must_block() { # label diagnostic spec...
   ! grep -q '^ISOLATED:' "$FIX/last.log" || fail "$label must not be reported as isolated"
 }
 sib_must_block sibling-other-defs 'BLOCKED: objects/windows-amd64-unstripped flagged' \
-  'windows-amd64-unstripped=malicious' 'windows-amd64-stripped=undetected~20261203'
+  'windows-amd64-unstripped=malicious/Win32.Named.Family' 'windows-amd64-stripped=undetected~20261203'
 sib_must_block sibling-other-version 'BLOCKED: objects/windows-amd64-unstripped flagged' \
-  'windows-amd64-unstripped=malicious' \
+  'windows-amd64-unstripped=malicious/Win32.Named.Family' \
   'windows-amd64-debug-stripped=undetected~~{"APEX":{"category":"undetected","result":null,"engine_version":"6.850","engine_update":"20261204"}}'
 sib_must_block sibling-engine-absent 'BLOCKED: objects/windows-amd64-unstripped flagged' \
-  'windows-amd64-unstripped=malicious' 'windows-amd64-debug-stripped=absent'
+  'windows-amd64-unstripped=malicious/Win32.Named.Family' 'windows-amd64-debug-stripped=absent'
 sib_must_block sibling-engine-timeout 'BLOCKED: objects/windows-amd64-unstripped flagged' \
-  'windows-amd64-unstripped=malicious' 'windows-amd64-stripped=timeout'
+  'windows-amd64-unstripped=malicious/Win32.Named.Family' 'windows-amd64-stripped=timeout'
 sib_must_block two-forms-flagged 'BLOCKED: objects/windows-amd64-debug-stripped flagged' \
-  'windows-amd64-unstripped=malicious' 'windows-amd64-debug-stripped=malicious'
+  'windows-amd64-unstripped=malicious/Win32.Named.Family' 'windows-amd64-debug-stripped=malicious/Win32.Named.Family'
 sib_must_block suspicious 'BLOCKED: objects/windows-amd64-unstripped flagged' \
   'windows-amd64-unstripped=suspicious'
 sib_must_block second-engine 'BLOCKED: objects/windows-amd64-unstripped flagged' \
   'windows-amd64-unstripped=malicious~~{"Kaspersky":{"category":"malicious","result":"Trojan.Generic","engine_version":"22","engine_update":"20261204"}}'
 sib_must_block sibling-microsoft-ml 'BLOCKED: objects/windows-amd64-unstripped flagged' \
-  'windows-amd64-unstripped=malicious' 'windows-amd64-stripped=undetected~~~malicious~Trojan:Script/Wacatac.C!ml'
+  'windows-amd64-unstripped=malicious/Win32.Named.Family' 'windows-amd64-stripped=undetected~~~malicious~Trojan:Script/Wacatac.C!ml'
 sib_must_block microsoft-signature 'BLOCKED: objects/windows-amd64-unstripped flagged' \
   'windows-amd64-unstripped=undetected~~~malicious~Trojan:Win32/Emotet'
 sib_must_block two-isolated 'the policy allows at most one per release' \
-  'windows-amd64-unstripped=malicious' 'linux-amd64-unstripped=malicious'
+  'windows-amd64-unstripped=malicious/Win32.Named.Family' 'linux-amd64-unstripped=malicious/Win32.Named.Family'
+
+# apex-ml at the candidate stage. A single APEX generic `Malicious` is tolerated
+# per object, so it is never "hard" and can never become "isolated": it does not
+# consume the one-isolated-candidate limit, and it needs no sibling proof.
+out="$(scenario apex-ml-sibling 'windows-amd64-unstripped=malicious')"
+[ "$(run_sib "$out" 1)" = "0" ] || \
+  fail "a single APEX Malicious beside clean siblings must pass the candidate stage: $(cat "$FIX/last.log")"
+grep -q '^TOLERATED: objects/windows-amd64-unstripped flagged' "$FIX/last.log" || \
+  fail "a single APEX Malicious must be reported as TOLERATED"
+! grep -q '^ISOLATED:' "$FIX/last.log" || fail "a single APEX Malicious must never be reported as isolated"
+grep -Fq $'\tapex-ml\t' "$SIB_RESULTS" && ! grep -Fq $'\tisolated\t' "$SIB_RESULTS" || \
+  fail "a single APEX Malicious must be recorded as apex-ml, never isolated"
+# ...and it leaves the isolated limit alone: one apex-ml plus one genuine
+# isolated candidate in the same release still passes.
+out="$(scenario apex-ml-plus-isolated 'windows-amd64-unstripped=malicious' 'linux-amd64-unstripped=malicious/Win32.Named.Family')"
+[ "$(run_sib "$out" 1)" = "0" ] || \
+  fail "apex-ml must not consume the isolated-candidate limit: $(cat "$FIX/last.log")"
+grep -q '^ISOLATED: objects/linux-amd64-unstripped flagged' "$FIX/last.log" || \
+  fail "the genuine isolated candidate must still be recognised beside an apex-ml one"
+# Every form of a target apex-ml is tolerated too; the selector ships stripped.
+out="$(scenario apex-ml-all 'windows-amd64-unstripped=malicious' 'windows-amd64-debug-stripped=malicious' 'windows-amd64-stripped=malicious')"
+[ "$(run_sib "$out" 1)" = "0" ] || \
+  fail "APEX Malicious on every form of a target must pass the gate: $(cat "$FIX/last.log")"
+# APEX plus Microsoft !ml on one form, and APEX plus another engine, still block.
+sib_must_block apex-plus-microsoft-ml 'BLOCKED: objects/windows-amd64-unstripped flagged' \
+  'windows-amd64-unstripped=malicious~~~malicious~Trojan:Script/Wacatac.C!ml'
+sib_must_block apex-ml-other-engine-on-sibling 'BLOCKED: objects/windows-amd64-stripped flagged' \
+  'windows-amd64-unstripped=malicious' \
+  'windows-amd64-stripped=undetected~~{"Kaspersky":{"category":"malicious","result":"Trojan.Generic","engine_version":"22","engine_update":"20261204"}}'
 
 # The manifest must describe exactly the scanned bytes.
 cp "$SIB/binaries/candidates.tsv" "$SIB/binaries/candidates.clean.tsv"
 sed -i.bak '$d' "$SIB/binaries/candidates.tsv" && rm -f "$SIB/binaries/candidates.tsv.bak"
-out="$(scenario isolated 'windows-amd64-unstripped=malicious')"
+out="$(scenario isolated 'windows-amd64-unstripped=malicious/Win32.Named.Family')"
 [ "$(run_sib "$out" 1)" != "0" ] || fail "a candidate manifest missing a scanned object must block"
 grep -Fq 'candidate manifest does not cover every scanned candidate' "$FIX/last.log" || \
   fail "an incomplete candidate manifest must be diagnosable"
 mv "$SIB/binaries/candidates.clean.tsv" "$SIB/binaries/candidates.tsv"
 
-echo 'PASS: VT gate is exact-set and content-bound; tolerates exactly one Microsoft !ml verdict; at the candidate stage at most one isolated-sibling candidate; engine count is evidence, not a gate'
+echo 'PASS: VT gate is exact-set and content-bound; tolerates exactly one Microsoft !ml or one APEX Malicious verdict; at the candidate stage at most one isolated-sibling candidate; engine count is evidence, not a gate'

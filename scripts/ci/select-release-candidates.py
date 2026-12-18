@@ -420,6 +420,20 @@ def validate_result_row(row: dict[str, str], candidate: dict[str, str]) -> None:
             == row["microsoft_result"].replace("|", "/").replace(";", ",")
             and row["isolated_evidence"] == ""
         )
+    elif classification == "apex-ml":
+        # A single APEX generic `Malicious` and nothing else: Microsoft is a
+        # non-detection, no suspicious verdict, one detection, exact label.
+        coherent = (
+            malicious == 1
+            and suspicious == 0
+            and row["microsoft_category"] in NON_DETECTION
+            and row["microsoft_result"] == ""
+            and len(detections) == 1
+            and detections[0][0] == "APEX"
+            and detections[0][1] == "malicious"
+            and detections[0][2] == "Malicious"
+            and row["isolated_evidence"] == ""
+        )
     elif classification == "isolated":
         # One non-Microsoft engine, malicious, nothing suspicious, Microsoft
         # clean; the sibling half of the proof is checked across rows in
@@ -657,7 +671,7 @@ def main(argv: Sequence[str]) -> None:
                 # smallest artifact first, then progressively more metadata.
                 # A `hard` classification never reaches here - the gate fails
                 # the release before selection - so every candidate below is
-                # clean, a tolerated single Microsoft `!ml`, or the release's
+                # clean, a tolerated single Microsoft `!ml` or single APEX `Malicious`, or the release's
                 # one `isolated` candidate, which is NEVER shipped (its
                 # siblings are all clean by construction, check_isolated).
                 #
@@ -680,7 +694,10 @@ def main(argv: Sequence[str]) -> None:
                         decision = f"{selected_variant}-clean-after-{others}"
                 else:
                     selected_variant = "stripped"
-                    decision = "stripped-all-candidates-microsoft-ml"
+                    if all(c == "microsoft-ml" for c in classifications.values()):
+                        decision = "stripped-all-candidates-microsoft-ml"
+                    else:
+                        decision = "stripped-all-candidates-tolerated-ml"
 
             selected = pair[selected_variant]
             binary_name = expected_properties(target)[0]
