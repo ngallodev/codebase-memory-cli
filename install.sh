@@ -253,12 +253,16 @@ if [ "$EXPECTED" != "$ACTUAL" ]; then
 fi
 echo "Checksum verified."
 
-# Validate the complete archive namespace before extraction. Current and legacy
-# release assets use the same four-member root layout; anything outside that
-# closed set is a release-integrity failure, not a sidecar to ignore.
+# Validate the complete archive namespace before extraction. Release assets use
+# a four-member root layout; Windows zips may also carry the offline
+# install-windows.ps1 installer (added after the first Windows releases, so it
+# is optional here). Anything outside that closed set is a release-integrity
+# failure, not a sidecar to ignore.
+ARCHIVE_OPTIONAL=""
 if [ "$OS" = "windows" ]; then
     ARCHIVE_BINARY="codebase-memory-cli.exe"
     ARCHIVE_INSTALLER="install.ps1"
+    ARCHIVE_OPTIONAL="install-windows.ps1"
 else
     ARCHIVE_BINARY="codebase-memory-cli"
     ARCHIVE_INSTALLER="install.sh"
@@ -280,6 +284,7 @@ BINARY_MEMBERS=0
 LICENSE_MEMBERS=0
 INSTALLER_MEMBERS=0
 NOTICE_MEMBERS=0
+OPTIONAL_MEMBERS=0
 ARCHIVE_MEMBER_COUNT=0
 while IFS= read -r member || [ -n "$member" ]; do
     ARCHIVE_MEMBER_COUNT=$((ARCHIVE_MEMBER_COUNT + 1))
@@ -289,6 +294,10 @@ while IFS= read -r member || [ -n "$member" ]; do
         "$ARCHIVE_INSTALLER") INSTALLER_MEMBERS=$((INSTALLER_MEMBERS + 1)) ;;
         THIRD_PARTY_NOTICES.md) NOTICE_MEMBERS=$((NOTICE_MEMBERS + 1)) ;;
         *)
+            if [ -n "$ARCHIVE_OPTIONAL" ] && [ "$member" = "$ARCHIVE_OPTIONAL" ]; then
+                OPTIONAL_MEMBERS=$((OPTIONAL_MEMBERS + 1))
+                continue
+            fi
             echo "error: release archive contains unexpected member: $member" >&2
             exit 1
             ;;
@@ -297,7 +306,8 @@ done < "$ARCHIVE_MEMBERS_FILE"
 
 if [ "$BINARY_MEMBERS" -ne 1 ] || [ "$LICENSE_MEMBERS" -ne 1 ] ||
     [ "$INSTALLER_MEMBERS" -ne 1 ] || [ "$NOTICE_MEMBERS" -ne 1 ] ||
-    [ "$ARCHIVE_MEMBER_COUNT" -ne 4 ]; then
+    [ "$OPTIONAL_MEMBERS" -gt 1 ] ||
+    [ "$ARCHIVE_MEMBER_COUNT" -ne $((4 + OPTIONAL_MEMBERS)) ]; then
     echo "error: release archive does not match the exact member set" >&2
     exit 1
 fi
