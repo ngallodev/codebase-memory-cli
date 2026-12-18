@@ -660,6 +660,30 @@ collect_snapshot
 # ── Phase 5: crash recovery test ────────────────────────────────────────
 # Skipped in query-leak mode because recovery deliberately reindexes.
 
+# Hard-kill the daemon and wait until the process is gone. DAEMON_PID is the
+# daemon's own PID as it reports it; on native Windows that is a Windows PID,
+# which the Git Bash/MSYS `kill` builtin cannot signal, so use taskkill there.
+soak_hard_kill_daemon() {
+    local pid=$1 i
+    if [[ "$BINARY" == *.exe ]] && command -v taskkill >/dev/null 2>&1; then
+        MSYS2_ARG_CONV_EXCL='*' taskkill /F /PID "$pid" >/dev/null 2>&1 || true
+        for ((i = 0; i < 100; i++)); do
+            if ! MSYS2_ARG_CONV_EXCL='*' tasklist /FI "PID eq $pid" /NH 2>/dev/null |
+                grep -qw "$pid"; then
+                return 0
+            fi
+            sleep 0.1
+        done
+        return 1
+    fi
+    kill -9 "$pid" 2>/dev/null || true
+    for ((i = 0; i < 100; i++)); do
+        kill -0 "$pid" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    return 1
+}
+
 if [ "$SKIP_CRASH" != "--skip-crash-test" ] && [ "$CBM_SOAK_MODE" != "query-leak" ]; then
     echo "--- Phase 5: daemon crash recovery ---"
     DIAGNOSTICS_START_COUNT=$(diagnostics_start_count)
@@ -669,10 +693,14 @@ if [ "$SKIP_CRASH" != "--skip-crash-test" ] && [ "$CBM_SOAK_MODE" != "query-leak
         >"$RESULTS_DIR/crash-index.out" 2>"$RESULTS_DIR/crash-index.err" &
     CRASH_INDEX_PID=$!
     sleep 0.1
-    kill -9 "$DAEMON_PID" 2>/dev/null || true
+    CRASH_KILL_OK=true
+    soak_hard_kill_daemon "$DAEMON_PID" || CRASH_KILL_OK=false
     wait "$CRASH_INDEX_PID" 2>/dev/null || true
 
-    if ! start_soak_daemon append; then
+    if ! $CRASH_KILL_OK; then
+        echo "FAIL: hard kill did not terminate daemon pid=$DAEMON_PID"
+        PASS=false
+    elif ! start_soak_daemon append; then
         echo "FAIL: daemon did not restart after kill -9"
         PASS=false
     elif ! wait_for_diagnostics_snapshot "$DIAGNOSTICS_START_COUNT" "$DIAG_FILE_BEFORE_CRASH"; then

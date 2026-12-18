@@ -22,7 +22,9 @@ for required in \
     'PROJ_NAME=$(index_response_project)' \
     'wait_for_diagnostics_snapshot "$DIAGNOSTICS_START_COUNT" "$DIAG_FILE_BEFORE_CRASH"' \
     '"$BINARY" index "$SOAK_PROJECT_VALUE" --mode fast --json' \
-    'kill -9 "$DAEMON_PID"' \
+    'soak_hard_kill_daemon "$DAEMON_PID" || CRASH_KILL_OK=false' \
+    "MSYS2_ARG_CONV_EXCL='*' taskkill /F /PID \"\$pid\"" \
+    'FAIL: hard kill did not terminate daemon' \
     'start_soak_daemon append' \
     'index_project "$SOAK_PROJECT_VALUE" --mode fast || PASS=false' \
     '"$BINARY" projects --json' \
