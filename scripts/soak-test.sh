@@ -400,7 +400,7 @@ cli_call() {
     return "$rc"
 }
 
-index_project() { cli_call index "$@"; }
+index_project() { cli_call index index "$@"; }
 
 index_response_project() {
     python3 -c '

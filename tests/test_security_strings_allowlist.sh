@@ -196,9 +196,9 @@ if [[ -n "$UI_BINARY" ]]; then
     fi
     EXPECTED_HASHES=(
         0d9431238bb1665cc08548a02889077577f6a5e2f7f945ccc8c5128cefa7d688
-        91e70ce96dc9392c3091e0e06a838ad43a0c625b007e9e2ff6256a6d4824e9f2
-        6e393242a92967b3d1bd03420d0bdfc42b80f18407ef393652580483d2177633
     )
+    # Credential lines are no longer hash-pinned: security-strings.sh strips
+    # only the reviewed Monaco password-mode tokens and re-tests the line.
     # Extract from the real artifact. An omitted or changed reviewed line is a
     # failure, never a silently absent fixture. This runs only when requested,
     # so the portable source suite remains usable before building the UI.
@@ -207,7 +207,7 @@ if [[ -n "$UI_BINARY" ]]; then
     while IFS= read -r line; do
         digest=$(printf '%s' "$line" | "${HASH_COMMAND[@]}")
         digest=${digest%% *}
-        for index in 0 1 2; do
+        for index in 0; do
             if [[ "$digest" == "${EXPECTED_HASHES[$index]}" ]]; then
                 printf '%s\n' "$line" > "$TMP/reviewed-$index"
             fi
@@ -215,7 +215,7 @@ if [[ -n "$UI_BINARY" ]]; then
     done < "$TMP/candidates"
 
     B64_FIXTURE=$(printf '%0120d' 0 | tr 0 A)
-    for index in 0 1 2; do
+    for index in 0; do
         if [[ ! -f "$TMP/reviewed-$index" ]]; then
             echo "FAIL: expected reviewed artifact line absent: ${EXPECTED_HASHES[$index]}"
             FAIL=$((FAIL + 1))
@@ -246,6 +246,21 @@ if [[ -n "$UI_BINARY" ]]; then
         make_fixture "$TMP/reviewed.bin" "$line" "$B64_FIXTURE"
         assert_audit 0 'WARNING: Found 1 potential base64-encoded strings' "base64 scan remains active beside reviewed line $index" "$TMP/reviewed.bin"
     done
+
+    # Every password= line the real bundle carries must pass on its own, and a
+    # real credential appended to it must still block.
+    cred_lines=0
+    while IFS= read -r line; do
+        cred_lines=$((cred_lines + 1))
+        make_fixture "$TMP/cred.bin" "$line"
+        assert_audit 0 "$AUDIT_PASSED" "bundle password-mode line $cred_lines is accepted" "$TMP/cred.bin"
+        make_fixture "$TMP/cred.bin" "$line;api_key=synthetic-test-value"
+        assert_audit 1 "$CREDENTIAL_BLOCKED" "credential appended to bundle line $cred_lines still blocks" "$TMP/cred.bin"
+    done < <(grep -iE 'password=' "$TMP/candidates")
+    if [[ "$cred_lines" -eq 0 ]]; then
+        echo "FAIL: expected at least one bundle password-mode line"
+        FAIL=$((FAIL + 1))
+    fi
 fi
 
 echo "=== security-strings allow-list test: $PASS passed, $FAIL failed ==="

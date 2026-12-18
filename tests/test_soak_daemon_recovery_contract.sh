@@ -18,7 +18,7 @@ for required in \
     'SOAK_PROJECT_VALUE="$SOAK_PROJECT"' \
     'SOAK_PROJECT_VALUE=$(cygpath -m "$SOAK_PROJECT")' \
     'cli_call()' \
-    'index_project() { cli_call index "$@"; }' \
+    'index_project() { cli_call index index "$@"; }' \
     'PROJ_NAME=$(index_response_project)' \
     'wait_for_diagnostics_snapshot "$DIAGNOSTICS_START_COUNT" "$DIAG_FILE_BEFORE_CRASH"' \
     '"$BINARY" index "$SOAK_PROJECT_VALUE" --mode fast --json' \
