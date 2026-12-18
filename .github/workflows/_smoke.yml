@@ -44,14 +44,15 @@ jobs:
           # Broad legs are REQUIRED gates (no optional / continue-on-error):
           # every smoke leg must pass. No `optional` flags anywhere.
           #
-          # NOTE: the *dynamic* linux binary links glibc 2.38+ and cannot run on
-          # older distros by design — older-glibc coverage is the -portable (static)
-          # binary's job, exercised green by the smoke-linux-portable broad legs
-          # (ubuntu-22.04 / 22.04-arm). So the dynamic broad legs stay on
-          # forward-compatible OSes only; running the dynamic binary on
-          # ubuntu-22.04 would fail Phase 1 (glibc too old), not a real regression.
-          # Empty: there are no extra dynamic-binary OS versions to cover.
-          BROAD_UNIX='[]'
+          # The dynamic linux binary is built on ubuntu-22.04 (glibc 2.35, see
+          # _build.yml build-unix), so the broad legs run it on that oldest
+          # supported runner to prove it starts there. Distros older than
+          # glibc 2.35 are the static -portable binary's job (smoke-linux-portable
+          # and check-glibc-compat.sh on debian:bullseye).
+          BROAD_UNIX='[
+            {"os":"ubuntu-22.04","goos":"linux","goarch":"amd64"},
+            {"os":"ubuntu-22.04-arm","goos":"linux","goarch":"arm64"}
+          ]'
           CORE_WIN='[{"os":"windows-latest","arch":"amd64"}]'
           # windows-11-arm now runs the NATIVE arm64 binary (build-windows-arm64),
           # not the x86_64 binary under emulation — we smoke the artifact we ship.
