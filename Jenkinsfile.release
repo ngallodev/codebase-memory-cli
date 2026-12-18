@@ -83,7 +83,8 @@ def buildLinux(String target, boolean portable) {
             fi
             if [ "$PORTABLE" = true ]; then
               file build/c/codebase-memory-cli
-              ldd build/c/codebase-memory-cli 2>&1 | grep -q "not a dynamic executable" || ldd build/c/codebase-memory-cli 2>&1 | grep -q "statically linked"
+              ldd_out=$(ldd build/c/codebase-memory-cli 2>&1 || true)
+              grep -qE "not a dynamic executable|statically linked" <<<"$ldd_out" || { echo "portable binary is dynamically linked:"; printf '%s\n' "$ldd_out"; exit 1; }
             else
               scripts/security-ui.sh
             fi
@@ -728,7 +729,7 @@ PY
                     unstash 'selection-evidence'
                     if (params.SOAK_LEVEL == 'quick') {
                         for (t in env.RELEASE_TARGETS.split(',')) {
-                            try { unstash "soak-${t}" } catch (err) { echo "no soak metrics stashed for ${t}" }
+                            try { dir("soak-by-target/${t}") { unstash "soak-${t}" } } catch (err) { echo "no soak metrics stashed for ${t}" }
                         }
                     }
                     lsh '''
@@ -739,9 +740,16 @@ PY
                         mv sbom.json rehearsal-out/
                         ( cd rehearsal-out || exit 1
                           bash ../scripts/ci/release-artifacts.sh list
-                          bash ../scripts/ci/release-artifacts.sh checksums )
-                        test ! -d soak-results || cp -r soak-results rehearsal-out/soak-results
-                        test ! -d soak-results-query-leak || cp -r soak-results-query-leak rehearsal-out/soak-results-query-leak
+                          if [ -f virustotal-candidate-results.tsv ]; then
+                            bash ../scripts/ci/release-artifacts.sh checksums
+                          elif [ "${SCAN_VIRUSTOTAL:-true}" = "false" ]; then
+                            echo "SCAN_VIRUSTOTAL=false: no VirusTotal evidence; checksums cover the unscanned set only"
+                            sha256sum *.tar.gz *.zip release-candidates.tsv release-selection.tsv > checksums.txt
+                          else
+                            echo "missing virustotal-candidate-results.tsv although scanning was enabled" >&2
+                            exit 1
+                          fi )
+                        test ! -d soak-by-target || cp -r soak-by-target rehearsal-out/soak-results
                     '''
                     archiveArtifacts artifacts: 'rehearsal-out/**', fingerprint: true
                 }

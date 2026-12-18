@@ -78,7 +78,7 @@ if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
     throw 'winget is required (App Installer from the Microsoft Store).'
 }
 
-function Install-WingetPackage([string]$Id, [string]$ProbeScript) {
+function Install-WingetPackage([string]$Id, [scriptblock]$ProbeScript) {
     if (& $ProbeScript) { Write-Host "$Id already present"; return }
     winget install --id $Id --exact --silent --accept-package-agreements --accept-source-agreements
     if ($LASTEXITCODE -ne 0) { throw "winget install $Id failed (exit $LASTEXITCODE)" }
@@ -153,8 +153,10 @@ $secretFile = Join-Path $WorkDir 'agent-secret.txt'
 Invoke-WebRequest -UseBasicParsing -Uri "$JenkinsUrl/jnlpJars/agent.jar" -OutFile "$agentJar.new"
 Move-Item -Force "$agentJar.new" $agentJar
 # Secret file: only the task user (and Administrators/SYSTEM) may read it.
-Set-Content -Path $secretFile -Value $Secret -NoNewline -Encoding ASCII
+if (-not (Test-Path $secretFile)) { New-Item -ItemType File -Path $secretFile -Force | Out-Null }
 & icacls $secretFile /inheritance:r /grant:r "${TaskUser}:(R)" 'BUILTIN\Administrators:(F)' 'NT AUTHORITY\SYSTEM:(F)' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "icacls failed to restrict $secretFile (exit $LASTEXITCODE)" }
+Set-Content -Path $secretFile -Value $Secret -NoNewline -Encoding ASCII
 & icacls $WorkDir /grant "${TaskUser}:(OI)(CI)M" | Out-Null
 
 Step 'Scheduled task'
