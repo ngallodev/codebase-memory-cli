@@ -671,7 +671,7 @@ jobs:
         run: gh release edit "$VERSION" --draft=false --repo "$GITHUB_REPOSITORY"
 
   # ── 11. GitHub-only prerelease publication ─────────────────────
-  # Linux/prerelease route: after verify, make the verified draft a public
+  # GitHub-only prerelease route (any platform set): after verify, make the verified draft a public
   # PRERELEASE (never "latest") without touching npm or PyPI. It is reachable
   # only for a hyphenated version with the external-qualification hold and
   # registry publication both off, so the stable path above is unchanged.
@@ -681,7 +681,6 @@ jobs:
       ${{ !cancelled() && !failure()
       && needs.verify.result == 'success'
       && inputs.publish_github_prerelease
-      && inputs.platforms == 'linux'
       && !inputs.hold_for_external_qualification
       && !inputs.publish_registries
       && contains(inputs.version, '-') }}
