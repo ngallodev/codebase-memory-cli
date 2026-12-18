@@ -78,11 +78,33 @@ if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
     throw 'winget is required (App Installer from the Microsoft Store).'
 }
 
+# winget exit codes that mean the package is already installed:
+# 0x8A15002B APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE (installed, no newer
+# version) and 0x8A150061 APPINSTALLER_CLI_ERROR_PACKAGE_ALREADY_INSTALLED.
+$WingetAlreadyInstalled = @(-1978335189, -1978335135)
+
 function Install-WingetPackage([string]$Id, [scriptblock]$ProbeScript) {
     if (& $ProbeScript) { Write-Host "$Id already present"; return }
     winget install --id $Id --exact --silent --accept-package-agreements --accept-source-agreements
+    if ($WingetAlreadyInstalled -contains $LASTEXITCODE) {
+        Write-Host "$Id already installed (winget exit $LASTEXITCODE)"
+        return
+    }
     if ($LASTEXITCODE -ne 0) { throw "winget install $Id failed (exit $LASTEXITCODE)" }
 }
+
+# Locate a tool by its default install path first, then wherever PATH finds it
+# (a Microsoft Store or per-user install lives elsewhere). Returns the full
+# path of the executable, or $null.
+function Find-Tool([string]$DefaultPath, [string]$Command) {
+    if (Test-Path $DefaultPath) { return $DefaultPath }
+    $cmd = Get-Command $Command -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    return $null
+}
+function Find-Pwsh { Find-Tool 'C:\Program Files\PowerShell\7\pwsh.exe' 'pwsh.exe' }
+function Find-Node { Find-Tool 'C:\Program Files\nodejs\node.exe' 'node.exe' }
 
 function Find-Java {
     $found = Get-ChildItem 'C:\Program Files\Eclipse Adoptium' -Directory -Filter 'jdk-21*' -ErrorAction SilentlyContinue |
@@ -94,18 +116,26 @@ function Find-Java {
 Step 'Tool installation (winget)'
 Install-WingetPackage 'EclipseAdoptium.Temurin.21.JDK' { [bool](Find-Java) }
 Install-WingetPackage 'MSYS2.MSYS2' { Test-Path "$Msys2Root\usr\bin\bash.exe" }
-Install-WingetPackage 'Microsoft.PowerShell' { Test-Path 'C:\Program Files\PowerShell\7\pwsh.exe' }
-Install-WingetPackage 'OpenJS.NodeJS.LTS' { Test-Path 'C:\Program Files\nodejs\node.exe' }
+Install-WingetPackage 'Microsoft.PowerShell' { [bool](Find-Pwsh) }
+Install-WingetPackage 'OpenJS.NodeJS.LTS' { [bool](Find-Node) }
 
 $java = Find-Java
 if (-not $java) { throw 'Temurin JDK 21 not found after installation.' }
 if (-not (Test-Path "$Msys2Root\usr\bin\bash.exe")) { throw "MSYS2 not found at $Msys2Root." }
+# A fresh install updates the machine PATH only for new processes.
+$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path
+$pwshExe = Find-Pwsh
+if (-not $pwshExe) { throw 'PowerShell 7 (pwsh.exe) not found after installation.' }
+$nodeExe = Find-Node
+if (-not $nodeExe) { throw 'Node.js (node.exe) not found after installation.' }
+Write-Host "pwsh: $pwshExe"
+Write-Host "node: $nodeExe"
 
 # Machine PATH: the scheduled task starts from the machine environment, and the
 # CLANG64 shell inherits it (MSYS2_PATH_TYPE=inherit) to find Node.js and pwsh.
 Step 'Machine PATH'
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-foreach ($dir in @('C:\Program Files\nodejs', 'C:\Program Files\PowerShell\7')) {
+foreach ($dir in @((Split-Path $nodeExe -Parent), (Split-Path $pwshExe -Parent))) {
     if ((Test-Path $dir) -and ($machinePath -split ';' -notcontains $dir)) {
         $machinePath = "$machinePath;$dir"
         Write-Host "added $dir"
@@ -197,7 +227,8 @@ MSYS2           : $Msys2Root
 Scheduled task  : $TaskName ($state)
 Agent work dir  : $WorkDir
 Defender RTP    : $(if ($defender) { $defender.RealTimeProtectionEnabled } else { 'unknown' })
-Node.js         : $(& 'C:\Program Files\nodejs\node.exe' --version)
+PowerShell 7    : $pwshExe
+Node.js         : $nodeExe $(& $nodeExe --version)
 
 Checklist
   [ ] Jenkins > Manage Jenkins > Nodes > $AgentName shows the node ONLINE
