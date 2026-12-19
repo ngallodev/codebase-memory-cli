@@ -1,5 +1,14 @@
 # Repository agent instructions
 
+## Branch, gate and release workflow
+
+1. Work on a local branch.
+2. Run the slim Jenkins job `codebase-memory-cli-release-tooling` with `BRANCH=<branch>` and focused `CBM_TEST_SUITES` (for example, `cli daemon daemon_ipc pipeline`).
+3. Merge to `main` locally with `git merge --no-ff`, then push `main`.
+4. After a batch of merges, run the full Jenkins gate `codebase-memory-cli-main` if needed; it builds `main` only.
+5. Before a GitHub release, run `codebase-memory-cli-release-rehearsal` with `BRANCH`, `VERSION`, `SCAN_VIRUSTOTAL`, `SOAK_LEVEL` (`quick` or `none`), and `RUN_TESTS`. Its pass verdict is `WOULD RELEASE`; it publishes nothing.
+6. Use GitHub Actions (`release.yml`, `dry-run.yml`) only when a GitHub release is needed.
+
 ## Local development builds and tests
 
 - Prefer `scripts/build-dev.sh` for local production builds. It keeps `build/c`
