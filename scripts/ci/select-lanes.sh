@@ -320,13 +320,13 @@ CODEQL_LANES = {"c-cpp": "codeql-cpp", "javascript-typescript": "codeql-js",
                 "python": "codeql-py", "actions": "codeql-actions"}
 FULL = {"diag", "license-gate", "lint", "lint-mem",
         "memwaste", "msan", "pkg-wrappers", "security-static", "shard-completeness",
-        "smoke-ubuntu", "smoke-win", "tsan-arm", "tsan-x86",
-        "unix-arm64", "unix-x86", "windows",
+        "smoke-ubuntu", "smoke-win", "tsan-x86",
+        "unix-x86", "windows",
         "windows-guards"} | set(CODEQL_LANES.values())
 UNIVERSE = FULL | {"contracts"}   # contracts: the T0a/T0b job; every test leg runs them too
 LINT = {"lint", "lint-mem"}
 CORE_LEGS = {"unix-x86", "windows", "shard-completeness"}
-TEST_LEGS = {"unix-x86", "unix-arm64", "windows"}
+TEST_LEGS = {"unix-x86", "windows"}
 ALWAYS = {"security-static"}
 R1 = {
     "T0a-docs": {"contracts"},

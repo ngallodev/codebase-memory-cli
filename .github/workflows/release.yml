@@ -43,7 +43,7 @@ on:
         type: boolean
         default: false
       platforms:
-        description: "Target platforms: all (six archives, Linux and Windows, default) or linux (linux-amd64, linux-arm64 and both portable archives only; GitHub prerelease route, no Windows bytes)"
+        description: "Target platforms: all (three archives: linux-amd64, linux-amd64-portable and windows-amd64, default) or linux (linux-amd64 and linux-amd64-portable only; GitHub prerelease route, no Windows bytes)"
         type: choice
         options: ['all', 'linux']
         default: 'all'
@@ -357,9 +357,9 @@ jobs:
     env:
       # Canonical-order target set and the archive/binary/runtime-file counts
       # it implies (each archive: one executable plus three runtime sidecars).
-      RELEASE_TARGETS: ${{ inputs.platforms == 'linux' && 'linux-amd64,linux-arm64,linux-amd64-portable,linux-arm64-portable' || 'linux-amd64,linux-arm64,linux-amd64-portable,linux-arm64-portable,windows-amd64,windows-arm64' }}
-      EXPECT_ARCHIVES: ${{ inputs.platforms == 'linux' && '4' || '6' }}
-      EXPECT_RUNTIME_FILES: ${{ inputs.platforms == 'linux' && '12' || '20' }}
+      RELEASE_TARGETS: ${{ inputs.platforms == 'linux' && 'linux-amd64,linux-amd64-portable' || 'linux-amd64,linux-amd64-portable,windows-amd64' }}
+      EXPECT_ARCHIVES: ${{ inputs.platforms == 'linux' && '2' || '3' }}
+      EXPECT_RUNTIME_FILES: ${{ inputs.platforms == 'linux' && '6' || '10' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -379,10 +379,10 @@ jobs:
             --require-policy virustotal-v3 \
             --targets "$RELEASE_TARGETS" \
             --archive-dir "$ARCHIVE_DIR"
-          # CLI-only release contract: six platform archives (four for
+          # CLI-only release contract: three platform archives (two for
           # platforms=linux). Each archive contributes one selected executable
-          # plus three runtime sidecars (four for the two Windows archives,
-          # which also ship install-windows.ps1).
+          # plus three runtime sidecars (four for the Windows archive,
+          # which also ships install-windows.ps1).
           scripts/ci/extract-release-archives.sh "$ARCHIVE_DIR" binaries \
             --targets="$RELEASE_TARGETS" \
             --expect-archives="$EXPECT_ARCHIVES" \
@@ -415,7 +415,7 @@ jobs:
       #
       # The candidate scan upstream covers executables only. Everything else we
       # actually ship — install.sh, install.ps1, LICENSE, THIRD_PARTY_NOTICES.md,
-      # and the unpacked UI assets from the six CLI archives is extracted
+      # and the unpacked UI assets from the CLI archives is extracted
       # here and gets scanned here. Dropping
       # it would have narrowed the promise made in README/SECURITY.md, and
       # install.sh and install.ps1 are the highest-consequence non-executable

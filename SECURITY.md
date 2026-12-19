@@ -117,7 +117,7 @@ candidate keeps its release identity. A new build uses a new tag.
 2. **Sigstore cosign signing** — keyless digital signatures verifiable by anyone
 3. **SBOM** — Software Bill of Materials (SPDX) listing all vendored dependencies
 4. **SHA-256 checksums** — published with every release
-5. **VirusTotal scanning** — executable candidates are scanned before smoke and soak. Verification binds the executable in each of the six CLI archives (four for Linux-only releases) to its existing candidate result by SHA-256. A separate scan covers the remaining distinct extracted objects, including `install.sh`, `install.ps1`, `install-windows.ps1`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and unpacked UI assets. The isolated-candidate rule applies only to the executable candidate stage. Release notes link to verdicts for shipped executables and disclose any excluded isolated candidate. The release includes candidate, selection, and extracted-object scan evidence.
+5. **VirusTotal scanning** — executable candidates are scanned before smoke and soak. VirusTotal receives exactly three binaries per release, the stripped form of linux-amd64, linux-amd64-portable and windows-amd64 (two for Linux-only releases), and there is no other form of any binary and no fallback between forms. Verification binds the executable in each of the three CLI archives (two for Linux-only releases) to its existing candidate result by SHA-256. A separate scan covers the remaining distinct extracted objects, including `install.sh`, `install.ps1`, `install-windows.ps1`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and unpacked UI assets. Release notes link to verdicts for shipped executables. The release includes candidate, selection, and extracted-object scan evidence.
 6. **OpenSSF Scorecard** — repository security health score
 7. **Opt-in publishing** — all-platform registry publication uses GitHub Actions secrets for npm and PyPI. The release workflow builds wrappers in a separate job without publishing credentials. When the qualification hold is enabled, the separate promotion workflow checks the external evidence before publishing. The GitHub release stays in draft until both registry uploads succeed. A verified Linux-only build can be published by explicit dispatch as a GitHub prerelease, with registry publication and the Windows qualification hold disabled. Release notes record earlier failures when an operator reruns the release and it succeeds.
 
@@ -185,7 +185,7 @@ A release run (50199415800) was blocked because APEX returned its generic
 machine-learning label `Malicious` on both windows-amd64 candidates (1 of 65 and
 1 of 66 decisive engines; every other engine clean). APEX reports no malware
 family or signature for this verdict, it flagged only the windows-amd64 PE
-while windows-arm64 and every Linux form were clean with APEX, and 64 or more
+while the other release binaries were clean with APEX, and 64 or more
 other engines were clean on the same bytes. We treat it like the Microsoft `!ml`
 case: a single APEX `Malicious` is tolerated and disclosed, at both the candidate
 stage and the post-packaging scan. APEX plus any other engine, any named APEX
@@ -193,8 +193,9 @@ label and any suspicious verdict still block.
 
 ### What we measured
 
-We dissected a full release matrix built from one commit. The verdicts split
-across every axis at once:
+We dissected a full release matrix built from one commit (this measurement
+predates the current release set, which drops the arm64 and macOS binaries
+listed here). The verdicts split across every axis at once:
 
 | Binary | Link | Verdict |
 |---|---|---|
@@ -260,34 +261,31 @@ Use the commands in [Verification](#verification) above: SLSA Build Level 3
 provenance ties the archive to the workflow run that produced it, Sigstore cosign
 verifies the signature, and `checksums.txt` pins the bytes. The release notes
 link the VirusTotal report for every shipped executable, including any tolerated
-detection, and name any isolated candidate that was not shipped; the verdicts of
-every candidate are published as release assets, whether or not they are clean.
+detection; the verdicts of every candidate are published as release assets,
+whether or not they are clean.
 
 You can also rebuild from source and compare: `scripts/build.sh --with-ui`
 produces the shipped composition.
 
 ### Our release policy
 
-Policy identifier: `cbm-vt-candidate-selection-v2`.
+Policy identifier: `cbm-vt-candidate-selection-v3`.
 
-Before smoke and soak testing, each target contributes conventional forms from
-the same linked executable. The all-platform matrix has eight targets and 24
-candidates. Linux-only releases have four targets and 12 candidates.
+Before smoke and soak testing, each target contributes exactly one candidate:
+its stripped executable, derived from the linked executable. The all-platform
+matrix has three targets (linux-amd64, linux-amd64-portable, windows-amd64) and
+three candidates, so VirusTotal receives exactly three binaries. Linux-only
+releases have two targets and two candidates. No unstripped, debug-stripped or
+locals-stripped form is produced or submitted, and no arm64 or macOS binary is
+built or published.
 
-- **Linux**: unstripped, debug-stripped and stripped;
-- **macOS**: unstripped, debug-stripped, locals-stripped (`strip -x`: local
-  symbols removed, global symbols kept) and stripped;
-- **Windows**: debug-stripped and stripped. There is no unstripped Windows
-  form: a COFF symbol table in a PE image is deprecated by the PE format
-  specification, and that form drew the same single-engine verdict in two
-  release runs, on bytes that were never shipped.
-
-The form set is fixed per platform in the release scripts, not chosen per
-release. All forms are hashed and submitted to VirusTotal once, before any
-result is known; nothing is rebuilt, re-stripped or re-submitted in response
-to a verdict. Selection is confined to that product:
-for example, a portable static Linux build can never be substituted for the
-ordinary dynamically linked Linux build.
+The form is fixed in the release scripts, not chosen per release. Each
+candidate is hashed and submitted to VirusTotal once, before any result is
+known; nothing is rebuilt, re-stripped or re-submitted in response to a
+verdict. Selection is confined to that product: for example, a portable static
+Linux build can never be substituted for the ordinary dynamically linked Linux
+build. There is no fallback between forms: the stripped binary either passes
+the policy below and ships, or it blocks the release.
 
 Each candidate is classified as:
 
@@ -296,37 +294,24 @@ Each candidate is classified as:
 - **apex-ml**: exactly one detection, by APEX, as malicious, with the exact
   generic label `Malicious` (APEX's machine-learning verdict, which carries no
   family or signature name) and Microsoft returning a non-detection. A named
-  APEX label is not apex-ml; it is judged by the isolated rule below like any
-  other engine's detection. A single APEX `Malicious` is tolerated on its
-  own merits; it is never "isolated" and never counts toward the isolated
-  limit below, even when a sibling form is clean (the clean sibling is
-  shipped instead);
-- **isolated**: exactly one detection, by one engine other than Microsoft (for
-  APEX, only a named label; a bare `Malicious` is apex-ml), as malicious, while
-  every sibling form of the same product is clean and the same engine, on the
-  same engine version and definitions, returned a non-detection for each of
-  them;
+  APEX label is not apex-ml;
 - **blocking**: anything else, including two or more engines, a signature-based
-  Microsoft label, APEX together with any other engine (including a Microsoft
-  `!ml`), a named APEX label that does not meet the isolated rule, any
-  "suspicious" verdict, a single-engine detection whose engine did not answer
-  for every sibling or answered on other definitions, and a detection beside a
-  sibling that is not clean.
+  Microsoft label, any detection by an engine other than Microsoft (`!ml`) or
+  APEX (`Malicious`), APEX together with any other engine (including a
+  Microsoft `!ml`), a named APEX label, and any "suspicious" verdict.
 
-One blocking candidate, or more than one isolated candidate, blocks the complete
-release, as do a missing or unfinished scan result, a missing sibling, and a
-provenance or hash mismatch. The workflow records the number of engines that
-returned results as evidence. An isolated candidate is never shipped. The first
-clean form the product has, in the order stripped, locals-stripped,
-debug-stripped, unstripped, is shipped; only if every form is microsoft-ml or
-apex-ml is the stripped form shipped, with those verdicts disclosed.
+A flagged binary blocks the complete release unless it is one of the two
+tolerated single-engine classes, microsoft-ml or apex-ml. A single-engine
+detection by any other engine is blocking: the former "isolated" class relied
+on clean sibling forms of the same binary, which are no longer produced, so it
+no longer exists. A missing or unfinished scan result, an unexpected candidate
+count, and a provenance or hash mismatch also block the complete release. The
+workflow records the number of engines that returned results as evidence. The
+stripped binary is shipped as scanned; a microsoft-ml or apex-ml verdict is
+disclosed in the release notes.
 
-The forms contain identical code, and two of them identical symbols, so a
-detection that the same engine does not repeat on any sibling form describes
-that file image, not the program. We do not ship that image, and the release
-notes name it with its SHA-256, engine, label and definitions date. The scan of
-everything extracted from the shipped containers after packaging has no
-isolated class: there, every detection other than a single Microsoft `!ml` or a
+The scan of everything extracted from the shipped containers after packaging
+applies the same rule: every detection other than a single Microsoft `!ml` or a
 single APEX `Malicious` blocks.
 
 These rules are enforced in `scripts/ci/check-virustotal.sh` and
@@ -340,19 +325,14 @@ After packaging, every archive and executable is extracted and its SHA-256
 must still equal the selected candidate. This identity check makes a second
 VirusTotal submission of the same bytes unnecessary.
 
-This is not obfuscation: stripping is a standard release transformation, all
-forms and their SHA-256 provenance are recorded, and no binary is modified in
-response to an engine result. If the unstripped form is selected, it is larger
-and can expose compiler symbol names and build-time path metadata (but not source
-file contents by itself). Stripping also changes intentionally observable
-developer-facing surfaces such as symbolized backtraces, debugger visibility,
-and executable-symbol lookup; the forms are therefore not claimed to be
-byte-for-byte or introspection-equivalent. They are conventional copy/strip
-outputs of one linker result, and the actually selected form—not its sibling—is
-subjected to the full smoke/soak gate. That trade-off is visible in the
-published selection evidence.
+This is not obfuscation: stripping is a standard release transformation, the
+SHA-256 provenance of the linker output and the stripped binary is recorded, and
+no binary is modified in response to an engine result. Stripping changes
+intentionally observable developer-facing surfaces such as symbolized
+backtraces, debugger visibility, and executable-symbol lookup. The stripped
+binary is the one subjected to the full smoke/soak gate.
 
-Policy identifier: `cbm-vt-candidate-selection-v2`. It is reviewed at least
+Policy identifier: `cbm-vt-candidate-selection-v3`. It is reviewed at least
 every 90 days; last review: 2026-12-07, next review due: 2027-03-07.
 
 ### If you find something real

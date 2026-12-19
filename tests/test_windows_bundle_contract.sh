@@ -149,8 +149,8 @@ require(
 )
 
 # Every archive is produced through the ONE canonical packaging entry, so the
-# four-file layout above governs all of them. Selection may choose stripped or
-# unstripped only inside the immutable Windows architecture tuple; it must hand
+# four-file layout above governs all of them. The stripped binary is the only
+# candidate of the immutable Windows architecture tuple; it must hand
 # final bytes to the packager by hash, never revive a payload composition.
 build_workflow = read(".github/workflows/_build.yml")
 require(
@@ -159,11 +159,14 @@ require(
     and "--expected-sha256" in build_workflow,
     "_build.yml must hand hash-bound selected bytes to the canonical packager",
 )
-for target in ("windows-amd64", "windows-arm64"):
-    require(
-        target in build_workflow,
-        f"_build.yml must retain the {target} release product",
-    )
+require(
+    "windows-amd64" in build_workflow,
+    "_build.yml must retain the windows-amd64 release product",
+)
+require(
+    "windows-arm64" not in build_workflow,
+    "_build.yml must not build or release a windows-arm64 product: no arm64 binary is published",
+)
 
 artifact_smoke = read("scripts/ci/smoke-artifact.sh")
 require(

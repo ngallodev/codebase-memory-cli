@@ -52,9 +52,11 @@ hooks, run `codebase-memory-cli install-hooks`. Preview those changes with
 
 | OS | Architecture |
 |---|---|
-| macOS | arm64, amd64 |
-| Linux | arm64, amd64 |
-| Windows | arm64, amd64 |
+| macOS | amd64 |
+| Linux | amd64 |
+| Windows | amd64 |
+
+No prebuilt arm64 binary is published; on arm64, build from source.
 
 ## Documentation
 

@@ -5,8 +5,7 @@
 # status, shared-lib resolution, install dry-run).
 #
 # Maximizing platforms is the point: ubuntu-22.04 (older glibc → AlmaLinux/#182
-# class), all arm64 variants + windows-11-arm (arch portability), multiple
-# Windows versions. A FAIL on any platform is a binary users would receive.
+# class), multiple Windows versions. A FAIL on any platform is a binary users would receive.
 #
 # NON-GATING: manual workflow_dispatch only (the full ~10-platform
 # build is expensive; Jenkins owns automatic builds and smoke tests).
@@ -19,7 +18,7 @@ permissions:
   contents: read
 
 jobs:
-  # ── Unix: linux amd64+arm64 (incl. older glibc 22.04) ──
+  # ── Unix: linux amd64 (incl. older glibc 22.04) ──
   smoke-unix:
     strategy:
       fail-fast: false
@@ -29,12 +28,6 @@ jobs:
             cc: gcc
             cxx: g++
           - os: ubuntu-24.04
-            cc: gcc
-            cxx: g++
-          - os: ubuntu-22.04-arm
-            cc: gcc
-            cxx: g++
-          - os: ubuntu-24.04-arm
             cc: gcc
             cxx: g++
     runs-on: ${{ matrix.os }}
@@ -76,36 +69,6 @@ jobs:
       - name: Pin the CLANG64 toolchain (LLVM 22.1.8, mingw-w64 r426)
         shell: msys2 {0}
         run: scripts/ci/msys2-pin-clang64-toolchain.sh
-      - name: Build (production path with explicit test seams)
-        shell: msys2 {0}
-        run: scripts/build.sh CC=clang CXX=clang++ TEST_SEAMS=1
-      - name: Smoke invariants
-        shell: msys2 {0}
-        run: |
-          chmod +x scripts/smoke-invariants.sh
-          BIN=build/c/codebase-memory-cli
-          [ -f "${BIN}.exe" ] && BIN="${BIN}.exe"
-          scripts/smoke-invariants.sh "$BIN"
-
-  # ── Windows arm64: windows-11-arm (msys2 CLANGARM64) — experimental ───────
-  # Best-effort: surfaces whether our binary builds + smokes on Windows on ARM.
-  smoke-windows-arm:
-    runs-on: windows-11-arm
-    timeout-minutes: 240
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
-        with:
-          msystem: CLANGARM64
-          path-type: inherit
-          install: >-
-            mingw-w64-clang-aarch64-clang
-            mingw-w64-clang-aarch64-zlib
-            mingw-w64-clang-aarch64-python
-            make
-            git
-            coreutils
       - name: Build (production path with explicit test seams)
         shell: msys2 {0}
         run: scripts/build.sh CC=clang CXX=clang++ TEST_SEAMS=1

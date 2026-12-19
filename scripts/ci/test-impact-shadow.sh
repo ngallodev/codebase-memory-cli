@@ -79,8 +79,6 @@ sha256_check() { # file with "<sha>  <name>" lines, run in the archive's dir
 if [ -n "$FETCH_DIR" ]; then
     case "$(uname -s)/$(uname -m)" in
     Linux/x86_64) asset=codebase-memory-cli-linux-amd64.tar.gz ;;
-    Linux/aarch64 | Linux/arm64) asset=codebase-memory-cli-linux-arm64.tar.gz ;;
-    Darwin/arm64) asset=codebase-memory-cli-darwin-arm64.tar.gz ;;
     Darwin/x86_64) asset=codebase-memory-cli-darwin-amd64.tar.gz ;;
     *)
         echo "test-impact-shadow.sh: no release archive for $(uname -s)/$(uname -m)" >&2

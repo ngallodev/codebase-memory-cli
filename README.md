@@ -312,11 +312,11 @@ Codebase Memory can infer the current repository/project in common cases, but au
 
 See [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) for cache, runtime, extension mapping, and environment settings.
 
-The executable scan prefers a clean candidate. The Microsoft `!ml` tolerance
-permits one such result per candidate. The policy can exclude one isolated
-candidate when the same non-Microsoft engine finds every sibling clean on the
-same definitions.
-Release notes identify the shipped bytes and disclose any isolated candidate.
+VirusTotal scans exactly three binaries, the stripped form of each release
+target, with no fallback between forms. The Microsoft `!ml` tolerance permits
+one such result per binary, and a single APEX `Malicious` is tolerated the same
+way; any other detection blocks the release.
+Release notes identify the shipped bytes and disclose any tolerated result.
 See [the release policy](SECURITY.md#our-release-policy).
 
 ## Indexing and language support

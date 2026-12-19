@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Contract: release candidates are immutable derivations of one linker output,
-# exactly the host platform's form set. This uses the host's real
+# Contract: the release candidate is an immutable derivation of one linker
+# output, the stripped form only. This uses the host's real
 # compiler/strip/signing tools.
 set -euo pipefail
 # The input below is a stub compiled with the compiler's defaults, not a
@@ -89,13 +89,9 @@ env CBM_CANDIDATE_EXEC_SENTINEL="$FIX/executed-before-selection" \
     exit 1
 }
 
-# Candidate forms per platform (policy cbm-vt-candidate-selection-v2), in the
-# canonical order: macOS adds `strip -x`, Windows publishes no unstripped form.
-case "$GOOS" in
-darwin) FORMS="unstripped debug-stripped locals-stripped stripped" ;;
-windows) FORMS="debug-stripped stripped" ;;
-*) FORMS="unstripped debug-stripped stripped" ;;
-esac
+# One candidate form per target (policy cbm-vt-candidate-selection-v3): the
+# stripped binary only, on every platform.
+FORMS="stripped"
 PROVENANCE="$OUT/$TARGET/candidate-provenance.tsv"
 paths=("$PROVENANCE")
 for form in $FORMS; do
@@ -104,28 +100,10 @@ done
 for path in "${paths[@]}"; do
     [[ -f "$path" && ! -L "$path" ]] || { echo "FAIL: missing regular output $path" >&2; exit 1; }
 done
-for form in unstripped debug-stripped locals-stripped stripped; do
+for form in unstripped debug-stripped locals-stripped; do
     case " $FORMS " in *" $form "*) continue ;; esac
     [[ ! -e "$OUT/$TARGET/$form" ]] || { echo "FAIL: $GOOS published a $form form it must not have" >&2; exit 1; }
 done
-
-# `strip -x` removes local symbols and keeps global ones: the fixture's static
-# function (a local symbol at -O0) is gone, `main` is still there.
-if [[ "$GOOS" == darwin ]] && command -v nm >/dev/null 2>&1; then
-    nm "$OUT/$TARGET/unstripped/$BINARY_NAME" | grep -q 'visible_symbol_for_real_strip' || {
-        echo "FAIL: fixture lost its local symbol before derivation; the strip -x check would be vacuous" >&2
-        exit 1
-    }
-    LOCALS_SYMBOLS="$(nm "$OUT/$TARGET/locals-stripped/$BINARY_NAME")"
-    grep -q 'visible_symbol_for_real_strip' <<<"$LOCALS_SYMBOLS" && {
-        echo "FAIL: locals-stripped kept a local symbol" >&2
-        exit 1
-    }
-    grep -Eq ' T _main$' <<<"$LOCALS_SYMBOLS" || {
-        echo "FAIL: locals-stripped dropped the global symbols strip -x keeps" >&2
-        exit 1
-    }
-fi
 
 # The source is never the place stripping/signing occurs.
 [[ "$(python3 - "$INPUT" <<'PY'
@@ -169,16 +147,12 @@ if any(row["target"] != target for row in rows):
     raise SystemExit("FAIL: provenance target is not exact")
 if any(row["source_sha256"] != source_hash for row in rows):
     raise SystemExit("FAIL: every candidate must bind the unchanged linker-output hash")
-digests = [row["sha256"] for row in rows]
-if len(set(digests)) != len(digests):
-    # Identical candidates would be one VirusTotal draw wearing several hats,
-    # and the selector would believe it has alternatives that do not exist.
-    raise SystemExit("FAIL: strip did not produce byte-distinct candidates")
+if len(rows) != 1:
+    raise SystemExit("FAIL: exactly one stripped candidate is derived per target")
 if [row["transform"] for row in rows] != [transforms[form] for form in forms]:
     raise SystemExit("FAIL: transforms are not explicit copy/strip-debug/strip-locals/strip")
-unstripped = [row for row in rows if row["variant"] == "unstripped"]
-if unstripped and unstripped[0]["pre_sign_sha256"] != source_hash:
-    raise SystemExit("FAIL: the unstripped form is not the unchanged linker output before signing")
+if rows[0]["sha256"] == source_hash:
+    raise SystemExit("FAIL: the stripped candidate is byte-identical to the linker output")
 if any(row["pair_verification"] != "same-linker-output-v1" for row in rows):
     raise SystemExit("FAIL: common linker-output provenance is not recorded")
 if target.startswith("darwin-") and any(row["signature"] != "adhoc-verified" for row in rows):
@@ -210,9 +184,10 @@ fi
     exit 1
 }
 
-# The Linux-only release route ships the portable tuples too. The producer must
-# keep accepting exactly the canonical eight target names (no more, no fewer),
-# and a portable derivation must be recorded with portable linkage.
+# The Linux-only release route ships the portable tuple too. The producer must
+# keep accepting exactly the canonical eight target names (no more, no fewer;
+# the arm64 tuples serve local source-build artifact smoke only), and a
+# portable derivation must be recorded with portable linkage.
 for canonical in linux-amd64 linux-arm64 linux-amd64-portable linux-arm64-portable \
     darwin-amd64 darwin-arm64 windows-amd64 windows-arm64; do
     grep -q -- "$canonical" "$PREPARE" || {
@@ -233,7 +208,7 @@ import sys
 
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
 rows = list(csv.DictReader(lines[1:], delimiter="\t"))
-if len(rows) != 3 or any(r["target"] != sys.argv[2] or r["linkage"] != "portable" for r in rows):
+if len(rows) != 1 or any(r["target"] != sys.argv[2] or r["linkage"] != "portable" for r in rows):
     raise SystemExit("FAIL: portable derivation is not recorded as portable linkage")
 PY
 fi

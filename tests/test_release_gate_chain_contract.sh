@@ -170,7 +170,7 @@ if "publish-final" in blocks and "publish-registries" not in needs("publish-fina
 
 # 3. Candidate selection is part of the reusable build boundary. Native jobs
 #    may upload only candidate pairs; the reusable workflow must not complete
-#    until one candidate in each of the eight immutable target tuples has been
+#    until one candidate in each of the three immutable target tuples has been
 #    scanned, selected, and packaged under the historical binaries-* names.
 def workflow_jobs(source):
     result, current, current_name = {}, [], None
@@ -189,8 +189,7 @@ def workflow_jobs(source):
 
 build_jobs = workflow_jobs(build_text)
 select = build_jobs.get("select-package", "")
-native_jobs = ["build-unix", "build-windows", "build-windows-arm64",
-               "build-linux-portable"]
+native_jobs = ["build-unix", "build-windows", "build-linux-portable"]
 
 if not re.search(r"(?m)^      scan_candidates:\s*\n(?:        [^\n]*\n)*?        default:\s*true\s*$",
                  build_text):
@@ -213,25 +212,16 @@ else:
             "select-package: must need every native candidate producer; missing "
             + ", ".join(missing))
 
-    # Policy cbm-vt-candidate-selection-v2: only the candidate stage, where
-    # sibling forms exist and an isolated one is never shipped, may opt into
-    # the isolated-sibling class. The surface scan of the shipped archives
-    # must stay strict, so the opt-in appears exactly once, here, bound to the
-    # staged candidate manifest.
-    sibling_flag = "VT_ISOLATED_SIBLING_CANDIDATES: release-candidate-scan/candidates.tsv"
-    wait_step = re.search(
-        r"- name: Wait for complete VirusTotal candidate results\n(?:        [^\n]*\n|\s*\n)*",
-        select)
-    sibling_keys = re.findall(r"(?m)^\s+VT_ISOLATED_SIBLING_CANDIDATES:", build_text)
-    if len(sibling_keys) != 1 or not wait_step \
-            or sibling_flag not in wait_step.group(0):
+    # Policy cbm-vt-candidate-selection-v3: one stripped candidate per target,
+    # no fallback form, so the isolated-sibling opt-in is gone from every
+    # workflow, including the candidate wait step, and the retired arm64 jobs
+    # are not wired back in.
+    if re.search(r"VT_ISOLATED_SIBLING_CANDIDATES", build_text + text + dry_text):
         failures.append(
-            "select-package: the isolated-sibling opt-in must appear exactly once, on the\n"
-            "      candidate VirusTotal wait step, bound to the staged candidate manifest.")
-    if re.search(r"(?m)^\s+VT_ISOLATED_SIBLING_CANDIDATES:", text + "\n" + dry_text):
-        failures.append(
-            "release.yml/dry-run.yml: the archive surface scan must stay strict; the\n"
-            "      isolated-sibling opt-in belongs to the candidate stage only.")
+            "_build.yml/release.yml/dry-run.yml: the retired isolated-sibling opt-in\n"
+            "      must not appear; a flagged stripped candidate blocks.")
+    if re.search(r"arm64|aarch64|-arm\b", build_text):
+        failures.append("_build.yml: arm64 release legs are retired and must not return")
 
     timeout = re.search(r"^    timeout-minutes:\s*(\d+)\s*$", select, re.M)
     if not timeout or int(timeout.group(1)) < 300:
@@ -242,8 +232,8 @@ else:
     for token in ('--expect-targets "$EXPECT_TARGETS"',
                   '--expect-candidates "$EXPECT_CANDIDATES"',
                   '--targets "$RELEASE_TARGETS"',
-                  "EXPECT_TARGETS: ${{ inputs.platforms == 'linux' && '4' || '6' }}",
-                  "EXPECT_CANDIDATES: ${{ inputs.platforms == 'linux' && '12' || '16' }}",
+                  "EXPECT_TARGETS: ${{ inputs.platforms == 'linux' && '2' || '3' }}",
+                  "EXPECT_CANDIDATES: ${{ inputs.platforms == 'linux' && '2' || '3' }}",
                   "VT_POLL_TIMEOUT_SECONDS: 14400",
                   "scripts/ci/select-release-candidates.py",
                   "scripts/ci/verify-release-selection.py",
@@ -254,7 +244,7 @@ else:
 
     if "release-candidate-scan/objects/*" not in select:
         failures.append(
-            "select-package: VirusTotal must scan only the staged 16 candidate\n"
+            "select-package: VirusTotal must scan only the staged stripped candidate\n"
             "      objects, not archives, sidecars, or unrelated artifacts.")
     if "--default-stripped" not in select or "unscanned-dry-run" not in select:
         failures.append(
@@ -263,16 +253,17 @@ else:
 
     for artifact in (
         "binaries-linux-amd64",
-        "binaries-linux-arm64",
         "binaries-linux-amd64-portable",
-        "binaries-linux-arm64-portable",
         "binaries-windows-amd64",
-        "binaries-windows-arm64",
         "release-selection-evidence",
     ):
         if f"name: {artifact}" not in select:
             failures.append(
                 f"select-package: missing canonical output artifact {artifact}")
+    for retired in ("binaries-linux-arm64", "binaries-linux-arm64-portable",
+                    "binaries-windows-arm64"):
+        if retired in select:
+            failures.append(f"select-package: retired artifact {retired} must not be uploaded")
 
 for job in native_jobs:
     body = build_jobs.get(job, "")
@@ -322,7 +313,7 @@ for caller_name, caller_jobs in (("release", blocks), ("dry-run", dry_jobs)):
             f"{caller_name} soak: release-bound soak must consume the selected binaries-* artifacts")
 
 soak_jobs = workflow_jobs(soak_text)
-for job in ("soak-quick", "soak-quick-windows", "soak-quick-windows-arm64"):
+for job in ("soak-quick", "soak-quick-windows"):
     body = soak_jobs.get(job, "")
     for token in ("inputs.use_release_artifacts", "actions/download-artifact@", "cbm-selected-artifact"):
         if token not in body:
@@ -469,8 +460,8 @@ if "--prerelease" in blocks.get("publish-final", ""):
 vb = blocks.get("verify", "")
 for token in ("--expect-archives=\"$EXPECT_ARCHIVES\"", "--expect-runtime-files=\"$EXPECT_RUNTIME_FILES\"",
               "--targets=\"$RELEASE_TARGETS\"", '--targets "$RELEASE_TARGETS"',
-              "EXPECT_ARCHIVES: ${{ inputs.platforms == 'linux' && '4' || '6' }}",
-              "EXPECT_RUNTIME_FILES: ${{ inputs.platforms == 'linux' && '12' || '20' }}"):
+              "EXPECT_ARCHIVES: ${{ inputs.platforms == 'linux' && '2' || '3' }}",
+              "EXPECT_RUNTIME_FILES: ${{ inputs.platforms == 'linux' && '6' || '10' }}"):
     if token not in vb:
         failures.append(f"verify: platform-sized archive contract missing: {token}")
 # select-package must not run on a skipped Windows build except for platforms=linux.
@@ -478,7 +469,7 @@ sel_if = re.search(r"^  select-package:\n(?:.*\n)*?    if: >-\n(?P<c>(?:      .*
 sel_cond = " ".join(sel_if.group("c").split()) if sel_if else ""
 for fragment in ("needs.build-unix.result == 'success'", "needs.build-linux-portable.result == 'success'",
                  "inputs.platforms == 'linux' && needs.build-windows.result == 'skipped'",
-                 "needs.build-windows-arm64.result == 'success'"):
+                 "needs.build-windows.result == 'success'"):
     if fragment not in sel_cond:
         failures.append(f"_build.yml select-package: explicit-result gate missing: {fragment}")
 for wf in ("_build.yml", "_smoke.yml", "_soak.yml", "_test.yml"):

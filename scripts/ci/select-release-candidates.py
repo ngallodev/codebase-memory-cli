@@ -22,29 +22,20 @@ class ContractError(Exception):
 
 TARGETS = (
     "linux-amd64",
-    "linux-arm64",
     "linux-amd64-portable",
-    "linux-arm64-portable",
     "darwin-amd64",
     "darwin-arm64",
     "windows-amd64",
-    "windows-arm64",
 )
 VARIANTS = ("unstripped", "debug-stripped", "locals-stripped", "stripped")
-# Fixed, content-independent preference: smallest artifact first.
-ORDER = ("stripped", "locals-stripped", "debug-stripped", "unstripped")
 
 
-# Candidate forms per platform (policy cbm-vt-candidate-selection-v2), each a
-# conventional copy/strip of one linker output, in VARIANTS order:
-# - macOS adds `strip -x` (local symbols removed, global symbols kept);
-# - Windows has no unstripped form: a COFF symbol table in a PE image is
-#   deprecated by the PE specification, and that form drew the same
-#   single-engine verdict in two release runs on bytes that never shipped.
+# One candidate form per target (policy cbm-vt-candidate-selection-v3): the
+# stripped binary is the only byte image scanned and shipped.
 FORMS = {
-    "linux": ("unstripped", "debug-stripped", "stripped"),
-    "darwin": ("unstripped", "debug-stripped", "locals-stripped", "stripped"),
-    "windows": ("debug-stripped", "stripped"),
+    "linux": ("stripped",),
+    "darwin": ("stripped",),
+    "windows": ("stripped",),
 }
 
 
@@ -87,7 +78,6 @@ RESULT_FIELDS = (
     "microsoft_engine_update",
     "virustotal_url",
     "detections",
-    "isolated_evidence",
 )
 NON_DETECTION = {"undetected", "harmless"}
 SELECTION_POLICY = "virustotal-v3"
@@ -152,7 +142,7 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
         "--targets",
         type=target_subset,
         default=TARGETS,
-        help="comma list, canonical-order subset of the eight targets (default: all eight)",
+        help="comma list, canonical-order subset of the targets (default: all)",
     )
     policy = parser.add_mutually_exclusive_group(required=True)
     policy.add_argument("--results", type=pathlib.Path)
@@ -343,18 +333,12 @@ def load_candidates(
         pair = [row for row in rows if row["target"] == target]
         if len({row["source_sha256"] for row in pair}) != 1:
             raise ContractError(f"candidate siblings do not share source provenance: {target}")
-        if pair[0]["variant"] == "unstripped" and pair[0]["pre_sign_sha256"] != pair[0]["source_sha256"]:
-            raise ContractError(
-                f"unstripped pre-sign bytes do not match source provenance: {target}"
-            )
         if not target.startswith("darwin-") and any(
             row["pre_sign_sha256"] != row["sha256"] for row in pair
         ):
             raise ContractError(
                 f"non-Darwin candidate changed between pre-sign and final bytes: {target}"
             )
-        if pair[0]["sha256"] == pair[1]["sha256"]:
-            raise ContractError(f"candidate siblings are not byte-distinct: {target}")
     return rows, object_paths
 
 
@@ -405,7 +389,6 @@ def validate_result_row(row: dict[str, str], candidate: dict[str, str]) -> None:
             and row["microsoft_category"] in NON_DETECTION
             and row["microsoft_result"] == ""
             and not detections
-            and row["isolated_evidence"] == ""
         )
     elif classification == "microsoft-ml":
         coherent = (
@@ -418,7 +401,6 @@ def validate_result_row(row: dict[str, str], candidate: dict[str, str]) -> None:
             and detections[0][0] == "Microsoft"
             and detections[0][2]
             == row["microsoft_result"].replace("|", "/").replace(";", ",")
-            and row["isolated_evidence"] == ""
         )
     elif classification == "apex-ml":
         # A single APEX generic `Malicious` and nothing else: Microsoft is a
@@ -432,21 +414,6 @@ def validate_result_row(row: dict[str, str], candidate: dict[str, str]) -> None:
             and detections[0][0] == "APEX"
             and detections[0][1] == "malicious"
             and detections[0][2] == "Malicious"
-            and row["isolated_evidence"] == ""
-        )
-    elif classification == "isolated":
-        # One non-Microsoft engine, malicious, nothing suspicious, Microsoft
-        # clean; the sibling half of the proof is checked across rows in
-        # check_isolated, which needs every candidate of the target.
-        coherent = (
-            malicious == 1
-            and suspicious == 0
-            and row["microsoft_category"] in NON_DETECTION
-            and row["microsoft_result"] == ""
-            and len(detections) == 1
-            and detections[0][0] != "Microsoft"
-            and detections[0][1] == "malicious"
-            and bool(row["isolated_evidence"])
         )
     else:
         raise ContractError(f"VT result is a hard or unknown policy block: {scan_path}")
@@ -465,42 +432,6 @@ def parse_detections(cell: str, *, scan_path: str) -> list[tuple[str, str, str, 
             raise ContractError(f"VT result has malformed detection evidence: {scan_path}")
         entries.append((parts[0], parts[1], parts[2], parts[3], parts[4]))
     return entries
-
-
-def check_isolated(
-    by_path: dict[str, dict[str, str]], candidates: Sequence[dict[str, str]]
-) -> None:
-    """Re-derive the isolated-sibling proof from the recorded evidence instead
-    of trusting the gate's label: at most one per release, its engine answered
-    a non-detection for EVERY sibling form on the same version and definitions,
-    and every sibling is fully clean."""
-    isolated = [path for path, row in by_path.items() if row["policy_classification"] == "isolated"]
-    if len(isolated) > 1:
-        raise ContractError(f"more than one isolated candidate in one release: {sorted(isolated)}")
-    for scan_path in isolated:
-        row = by_path[scan_path]
-        target = next(c["target"] for c in candidates if c["scan_path"] == scan_path)
-        siblings = sorted(
-            c["scan_path"] for c in candidates if c["target"] == target and c["scan_path"] != scan_path
-        )
-        engine, _category, _label, version, updated = parse_detections(
-            row["detections"], scan_path=scan_path
-        )[0]
-        head, *answers = row["isolated_evidence"].split(";")
-        if head != f"{engine}|{version}|{updated}":
-            raise ContractError(f"isolated evidence names another engine or definitions: {scan_path}")
-        recorded = {}
-        for answer in answers:
-            sibling, separator, category = answer.partition("=")
-            if not separator or sibling in recorded:
-                raise ContractError(f"isolated evidence is malformed: {scan_path}")
-            recorded[sibling] = category
-        if sorted(recorded) != siblings:
-            raise ContractError(f"isolated evidence does not cover exactly the sibling forms: {scan_path}")
-        if any(category not in NON_DETECTION for category in recorded.values()):
-            raise ContractError(f"isolated evidence records a sibling detection: {scan_path}")
-        if any(by_path[sibling]["policy_classification"] != "clean" for sibling in siblings):
-            raise ContractError(f"an isolated candidate's sibling is not clean: {scan_path}")
 
 
 def load_results(
@@ -545,7 +476,6 @@ def load_results(
         by_path[row["scan_path"]] = row
     if set(by_path) != set(candidate_by_path):
         raise ContractError("VT results are missing candidate objects")
-    check_isolated(by_path, candidates)
 
     completed = [int(row["completed_engines"]) for row in rows]
     if (
@@ -667,37 +597,17 @@ def main(argv: Sequence[str]) -> None:
                     variant: results[pair[variant]["scan_path"]]["policy_classification"]
                     for variant in pair
                 }
-                # Preference order is fixed and content-independent: the
-                # smallest artifact first, then progressively more metadata.
-                # A `hard` classification never reaches here - the gate fails
-                # the release before selection - so every candidate below is
-                # clean, a tolerated single Microsoft `!ml` or single APEX `Malicious`, or the release's
-                # one `isolated` candidate, which is NEVER shipped (its
-                # siblings are all clean by construction, check_isolated).
-                #
-                # The variants are behaviourally identical, so this picks on
-                # verdict alone: the first clean one in preference order, and
-                # only if EVERY candidate drew the tolerated verdict do we ship
-                # a flagged one (still the smallest).
-                order = tuple(variant for variant in ORDER if variant in pair)
-                clean = [v for v in order if classifications[v] == "clean"]
-                if "isolated" in classifications.values() and not clean:
-                    raise ContractError(f"isolated candidate without a clean sibling: {target}")
-                if clean:
-                    selected_variant = clean[0]
-                    if selected_variant == "stripped":
-                        decision = "stripped-preferred"
-                    else:
-                        others = "-".join(
-                            f"{v}:{classifications[v]}" for v in order if v != selected_variant
-                        )
-                        decision = f"{selected_variant}-clean-after-{others}"
+                # One form per target, no fallback: the stripped candidate
+                # ships only if it is clean or a tolerated single Microsoft
+                # `!ml` or single APEX `Malicious`. A hard classification never
+                # reaches here - the gate fails the release before selection.
+                selected_variant = "stripped"
+                if classifications["stripped"] == "clean":
+                    decision = "stripped-preferred"
+                elif classifications["stripped"] == "microsoft-ml":
+                    decision = "stripped-all-candidates-microsoft-ml"
                 else:
-                    selected_variant = "stripped"
-                    if all(c == "microsoft-ml" for c in classifications.values()):
-                        decision = "stripped-all-candidates-microsoft-ml"
-                    else:
-                        decision = "stripped-all-candidates-tolerated-ml"
+                    decision = "stripped-all-candidates-tolerated-ml"
 
             selected = pair[selected_variant]
             binary_name = expected_properties(target)[0]

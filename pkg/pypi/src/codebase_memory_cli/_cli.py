@@ -547,7 +547,7 @@ def _os_name() -> str:
 def _arch() -> str:
     m = platform.machine().lower()
     if m in ("arm64", "aarch64"):
-        return "arm64"
+        sys.exit("codebase-memory-cli: unsupported platform: no prebuilt arm64 binary is published; build from source")
     if m in ("x86_64", "amd64"):
         return "amd64"
     sys.exit(f"codebase-memory-cli: unsupported architecture: {m}")

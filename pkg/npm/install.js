@@ -68,7 +68,7 @@ function getPlatform() {
 
 function getArch() {
   switch (process.arch) {
-    case 'arm64': return 'arm64';
+    case 'arm64': throw new Error('unsupported platform: no prebuilt arm64 binary is published; build from source');
     case 'x64':   return 'amd64';
     default: throw new Error(`Unsupported architecture: ${process.arch}`);
   }

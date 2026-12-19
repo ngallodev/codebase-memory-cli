@@ -8,7 +8,7 @@
 #     [--expect-runtime-files=N] [--targets=a,b,...]
 #
 # --targets restricts the exact canonical namespace to a canonical-order subset
-# of the eight targets (default: all eight).
+# of the release targets (default: all).
 #
 # The output directory is published as one atomic bundle:
 #   objects/          one file per distinct byte sequence
@@ -68,13 +68,11 @@ PACK_MAX_PATH_BYTES = 255
 
 UNIX_TARGETS = (
     "linux-amd64",
-    "linux-arm64",
     "darwin-amd64",
     "darwin-arm64",
     "linux-amd64-portable",
-    "linux-arm64-portable",
 )
-WINDOWS_TARGETS = ("windows-amd64", "windows-arm64")
+WINDOWS_TARGETS = ("windows-amd64",)
 CANONICAL_ARCHIVES = frozenset(
     [f"codebase-memory-cli-{target}.tar.gz" for target in UNIX_TARGETS]
     + [f"codebase-memory-cli-{target}.zip" for target in WINDOWS_TARGETS]
@@ -82,13 +80,10 @@ CANONICAL_ARCHIVES = frozenset(
 ALL_TARGETS = UNIX_TARGETS + WINDOWS_TARGETS
 CANONICAL_ORDER = (
     "linux-amd64",
-    "linux-arm64",
     "linux-amd64-portable",
-    "linux-arm64-portable",
     "darwin-amd64",
     "darwin-arm64",
     "windows-amd64",
-    "windows-arm64",
 )
 # One composition ships; the association column is retained so the schema stays
 # stable for the gate and release-notes consumers.

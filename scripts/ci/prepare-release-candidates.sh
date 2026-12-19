@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Derive the final, immutable release candidates for one existing product tuple
-# from a single linker output (three forms; four on macOS, two on Windows).
-# Strip/signing happens here and nowhere after this boundary.
+# from a single linker output (one form: stripped). Strip/signing happens here
+# and nowhere after this boundary.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -11,12 +11,12 @@ usage() {
 Usage: scripts/ci/prepare-release-candidates.sh <goos> <goarch> \
          --binary FILE --out-dir DIR
 
-Derive the final executables for exactly one of the eight release product
-tuples: unstripped, debug-stripped and stripped on Linux; macOS adds
-locals-stripped (`strip -x`); Windows has debug-stripped and stripped only.
-All come from the same linker output and are finalized before hashing and
-atomic publication. Runtime testing starts only after VirusTotal selection,
-using the selected candidate.
+Derive the final executable for exactly one of the product tuples (arm64
+tuples are accepted for local source-build artifact smoke only; no workflow
+builds, scans or ships them):
+the stripped form only, taken from the linker output and finalized before
+hashing and atomic publication. Runtime testing starts only after VirusTotal
+selection, using the selected candidate.
 
 Environment:
   STRIP       exact strip executable override
@@ -141,18 +141,9 @@ trap cleanup EXIT
 STAGE="$WORK/$TARGET"
 BINARY_NAME=codebase-memory-cli
 [ "$GOOS" = windows ] && BINARY_NAME=codebase-memory-cli.exe
-# Candidate forms per platform (policy cbm-vt-candidate-selection-v2), in the
-# canonical order the stager expects:
-# - macOS adds `strip -x` (local symbols removed, global symbols kept);
-# - Windows publishes no unstripped form: a COFF symbol table in a PE image is
-#   deprecated by the PE specification, and that form drew the same
-#   single-engine verdict in two release runs on bytes that never shipped.
-case "$GOOS" in
-darwin) FORMS="unstripped debug-stripped locals-stripped stripped" ;;
-windows) FORMS="debug-stripped stripped" ;;
-*) FORMS="unstripped debug-stripped stripped" ;;
-esac
-has_form() { case " $FORMS " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+# One candidate form per target (policy cbm-vt-candidate-selection-v3): the
+# stripped binary is the only byte image scanned and shipped.
+FORMS="stripped"
 form_path() { printf '%s/%s/%s\n' "$STAGE" "$1" "$BINARY_NAME"; }
 for form in $FORMS; do
     mkdir -p "$STAGE/$form"
@@ -174,42 +165,6 @@ if ! "$STRIP_TOOL" --strip-all "$STRIPPED" 2>/dev/null; then
     chmod 0755 "$STRIPPED"
     "$STRIP_TOOL" "$STRIPPED"
     STRIP_INVOCATION="$(basename "$STRIP_TOOL")"
-fi
-
-# Debug information removed, symbol table kept. Behaviourally identical to the
-# other forms - same linker output, nothing but metadata differs - but a
-# distinct byte image, so VirusTotal scans it as its own file.
-#
-# That is the entire point. Release-run evidence shows the single tolerated
-# Microsoft `!ml` (or APEX `Malicious`) verdict landing on stripped and unstripped candidates of the
-# SAME build essentially at random (they disagreed on 4 of 8 targets, in both
-# directions), so each form is an independent draw.
-DEBUG_STRIPPED="$(form_path debug-stripped)"
-DEBUG_STRIP_INVOCATION="$(basename "$STRIP_TOOL") --strip-debug"
-if ! "$STRIP_TOOL" --strip-debug "$DEBUG_STRIPPED" 2>/dev/null; then
-    # Apple's strip rejects --strip-debug; -S is its measured equivalent.
-    if [ "$GOOS" != darwin ]; then
-        echo "prepare-release-candidates: $STRIP_TOOL --strip-debug failed" >&2
-        exit 2
-    fi
-    cp "$BINARY" "$DEBUG_STRIPPED"
-    chmod 0755 "$DEBUG_STRIPPED"
-    "$STRIP_TOOL" -S "$DEBUG_STRIPPED"
-    DEBUG_STRIP_INVOCATION="$(basename "$STRIP_TOOL") -S"
-fi
-
-# macOS only: local symbols removed, global symbols kept (`strip -x`).
-LOCALS_STRIP_INVOCATION=""
-if has_form locals-stripped; then
-    LOCALS_STRIPPED="$(form_path locals-stripped)"
-    LOCALS_STRIP_INVOCATION="$(basename "$STRIP_TOOL") --discard-all"
-    if ! "$STRIP_TOOL" --discard-all "$LOCALS_STRIPPED" 2>/dev/null; then
-        # Apple's strip spells it -x.
-        cp "$BINARY" "$LOCALS_STRIPPED"
-        chmod 0755 "$LOCALS_STRIPPED"
-        "$STRIP_TOOL" -x "$LOCALS_STRIPPED"
-        LOCALS_STRIP_INVOCATION="$(basename "$STRIP_TOOL") -x"
-    fi
 fi
 
 PRE_SIGN_SHAS=""
@@ -237,15 +192,6 @@ for form in $FORMS; do
     FINAL_SHAS="$FINAL_SHAS $form=$(sha256_file "$(form_path "$form")")"
 done
 final_sha() { printf '%s\n' "$FINAL_SHAS" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
-# Every form must differ: identical candidates would be one draw wearing
-# several hats, and the selector would believe it had alternatives it does not.
-FORM_COUNT=$(printf '%s\n' $FORMS | wc -l | tr -d ' ')
-DISTINCT=$(for form in $FORMS; do final_sha "$form"; done | sort -u | wc -l | tr -d ' ')
-if [ "$DISTINCT" != "$FORM_COUNT" ]; then
-    echo "prepare-release-candidates: strip did not produce byte-distinct candidates" >&2
-    exit 2
-fi
-
 for form in $FORMS; do
     bash "$ROOT/scripts/ci/check-binary-composition.sh" "$(form_path "$form")" >/dev/null
 done
@@ -279,9 +225,6 @@ MANIFEST="$STAGE/candidate-provenance.tsv"
     printf 'target\tvariant\trelative_path\tsource_sha256\tpre_sign_sha256\tsha256\tsize\tformat\tarchitecture\tlinkage\ttransform\tsignature\tstrip_tool\tstrip_version\tpair_verification\n'
     for form in $FORMS; do
         case "$form" in
-        unstripped) transform="copy"; invocation="$STRIP_INVOCATION" ;;
-        debug-stripped) transform="strip-debug"; invocation="$DEBUG_STRIP_INVOCATION" ;;
-        locals-stripped) transform="strip-locals"; invocation="$LOCALS_STRIP_INVOCATION" ;;
         stripped) transform="strip"; invocation="$STRIP_INVOCATION" ;;
         esac
         size="$(wc -c < "$(form_path "$form")" | tr -d '[:space:]')"

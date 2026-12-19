@@ -17,17 +17,17 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 targets = (
-    "linux-amd64", "linux-arm64", "linux-amd64-portable",
-    "linux-arm64-portable", "darwin-amd64", "darwin-arm64",
-    "windows-amd64", "windows-arm64",
+    "linux-amd64", "linux-amd64-portable", "darwin-amd64", "darwin-arm64",
+    "windows-amd64",
 )
 variants = ("unstripped", "debug-stripped", "locals-stripped", "stripped")
 field_key = {v: v.replace("-", "_") for v in variants}
-# Candidate forms per platform (policy cbm-vt-candidate-selection-v2).
+# One candidate form per target (policy cbm-vt-candidate-selection-v3); the
+# selection TSV keeps empty cell groups for the retired forms.
 forms = {
-    "linux": ("unstripped", "debug-stripped", "stripped"),
-    "darwin": ("unstripped", "debug-stripped", "locals-stripped", "stripped"),
-    "windows": ("debug-stripped", "stripped"),
+    "linux": ("stripped",),
+    "darwin": ("stripped",),
+    "windows": ("stripped",),
 }
 
 
@@ -43,7 +43,7 @@ result_fields = (
     "total_engines", "malicious", "suspicious", "analysis_id",
     "microsoft_category", "microsoft_result", "policy_classification",
     "microsoft_engine_version", "microsoft_engine_update", "virustotal_url",
-    "detections", "isolated_evidence",
+    "detections",
 )
 selection_fields = (
     "target", "selected_variant", "selected_path", "selected_sha256",
@@ -76,19 +76,13 @@ def write(path, marker, metadata, fields, rows):
 
 
 classes = {(target, variant): "clean" for target in targets for variant in target_variants(target)}
+# linux-amd64 draws the tolerated Microsoft verdict on its one candidate, so the
+# SHIPPED binary carries it and the notes must disclose exactly that one. There is
+# no clean sibling form to ship instead.
 classes["linux-amd64", "stripped"] = "microsoft-ml"
-classes["darwin-arm64", "stripped"] = "microsoft-ml"
-classes["darwin-arm64", "unstripped"] = "microsoft-ml"
-# windows-amd64 draws the tolerated verdict on BOTH of its candidates, so the
-# SHIPPED binary carries it and the notes must disclose exactly that one. The
-# two targets above keep a clean sibling, so their flagged candidates are
-# rejected and must NOT appear in the notes at all.
-for _variant in target_variants("windows-amd64"):
-    classes["windows-amd64", _variant] = "microsoft-ml"
-# windows-arm64 draws APEX's generic `Malicious` on both candidates (class
-# apex-ml): its shipped binary must be disclosed as APEX, not as Microsoft.
-for _variant in target_variants("windows-arm64"):
-    classes["windows-arm64", _variant] = "apex-ml"
+# windows-amd64 draws APEX's generic `Malicious` (class apex-ml): its shipped
+# binary must be disclosed as APEX, not as Microsoft.
+classes["windows-amd64", "stripped"] = "apex-ml"
 candidates = []
 results = []
 by_pair = {}
@@ -129,28 +123,18 @@ for target in targets:
                 else "APEX|malicious|Malicious|6.849|20261204" if apex
                 else "Microsoft|malicious|Trojan:Win32/Wacatac.B!ml|1.1.1|20260813"
             ),
-            "isolated_evidence": "",
         })
 
 result_by_pair = {(row["target"], row["variant"]): result for row, result in zip(candidates, results)}
 selections = []
 for target in targets:
-    order = tuple(v for v in ("stripped", "locals-stripped", "debug-stripped", "unstripped")
-                  if v in target_variants(target))
-    clean = [v for v in order if classes[target, v] == "clean"]
-    chosen = clean[0] if clean else "stripped"
+    chosen = "stripped"
     selected = by_pair[target, chosen]
-    if not clean:
-        decision = (
-            "stripped-all-candidates-microsoft-ml"
-            if all(classes[target, v] == "microsoft-ml" for v in order)
-            else "stripped-all-candidates-tolerated-ml"
-        )
-    elif chosen == "stripped":
-        decision = "stripped-preferred"
-    else:
-        others = "-".join(f"{v}:{classes[target, v]}" for v in order if v != chosen)
-        decision = f"{chosen}-clean-after-{others}"
+    decision = {
+        "clean": "stripped-preferred",
+        "microsoft-ml": "stripped-all-candidates-microsoft-ml",
+        "apex-ml": "stripped-all-candidates-tolerated-ml",
+    }[classes[target, chosen]]
     row = {
         "target": target, "selected_variant": chosen,
         "selected_path": f"selected/{target}/" + ("codebase-memory-cli.exe" if target.startswith("windows-") else "codebase-memory-cli"),
@@ -174,14 +158,14 @@ for target in targets:
         })
     selections.append(row)
 
-assert len(candidates) == 24, "per-platform form sets keep 24 candidates"
+assert len(candidates) == 5, "one stripped candidate per target"
 write(root / "release-candidates.tsv", "cbm-release-candidates-v1",
-      {"targets": 8, "candidates": 24}, candidate_fields, candidates)
+      {"targets": 5, "candidates": 5}, candidate_fields, candidates)
 write(root / "virustotal-candidate-results.tsv", "cbm-virustotal-results-v3",
-      {"scan_objects": 24, "associations": 24, "min_engines_policy": 50,
+      {"scan_objects": 5, "associations": 5, "min_engines_policy": 50,
        "min_completed_engines": 61, "max_completed_engines": 61}, result_fields, results)
 write(root / "release-selection.tsv", "cbm-release-selection-v2",
-      {"policy": "virustotal-v3", "targets": 8, "candidates": 24},
+      {"policy": "virustotal-v3", "targets": 5, "candidates": 5},
       selection_fields, selections)
 PY
 
@@ -237,12 +221,12 @@ grep -q 'Outro text.' "$FIX/first.md" || fail "content after section was lost"
 # published evidence TSVs; they are development signal, not changelog content.
 grep -q 'verdict for the exact shipped bytes is linked per product' "$FIX/first.md" || \
   fail "shipped-binary scan scope missing"
-[ "$(grep -c '^| `' "$FIX/first.md")" = "8" ] || fail "product scope missing: expected one row per release product"
+[ "$(grep -c '^| `' "$FIX/first.md")" = "5" ] || fail "product scope missing: expected one row per release product"
 grep -q '1 shipped binary.*Microsoft' "$FIX/first.md" || fail "tolerated finding on a shipped binary not disclosed"
 grep -q '1 shipped binary.*APEX' "$FIX/first.md" || fail "tolerated APEX finding on a shipped binary not disclosed"
-grep -F '| `windows-arm64` |' "$FIX/first.md" | grep -Fq 'APEX `Malicious` (ML)' || \
+grep -F '| `windows-amd64` |' "$FIX/first.md" | grep -Fq 'APEX `Malicious` (ML)' || \
   fail "the shipped apex-ml binary must be labelled APEX \`Malicious\` (ML)"
-grep -F '| `windows-amd64` |' "$FIX/first.md" | grep -Fq 'Microsoft `!ml`' || \
+grep -F '| `linux-amd64` |' "$FIX/first.md" | grep -Fq 'Microsoft `!ml`' || \
   fail "the shipped microsoft-ml binary must still be labelled Microsoft"
 grep -q 'candidate(s)' "$FIX/first.md" && fail "notes must not count rejected candidates"
 grep -q 'no other decisive engine reported malicious or suspicious' "$FIX/first.md" || fail "non-decisive engines are overstated as clean"
@@ -251,16 +235,20 @@ grep -q '| Product | Shipped binary | VirusTotal verdict |' "$FIX/first.md" || f
 grep -q 'Stripped candidate' "$FIX/first.md" && \
   fail "release notes must not enumerate rejected candidates"
 grep -q '| `linux-amd64` |' "$FIX/first.md" || fail "Linux product row missing"
-grep -q '| `windows-arm64` |' "$FIX/first.md" || fail "Windows product row missing"
+grep -q '| `windows-amd64` |' "$FIX/first.md" || fail "Windows product row missing"
+! grep -Eq 'linux-arm64|windows-arm64' "$FIX/first.md" || fail "notes mention an arm64 product that is no longer released"
+grep -q 'no alternative' "$FIX/first.md" || fail "the single stripped form per product is not stated"
 grep -q 'archive containers were not redundantly submitted' "$FIX/first.md" || fail "no-rescan boundary missing"
 for asset in release-candidates.tsv virustotal-candidate-results.tsv release-selection.tsv; do
   grep -q "releases/download/v1.0.0/$asset" "$FIX/first.md" || fail "evidence link missing: $asset"
 done
-# darwin-arm64 drew the tolerated verdict on stripped and unstripped, so its
-# macOS-only locals-stripped form ships: the row links THOSE bytes' verdict.
-sha_locals="$(python3 -c 'import hashlib;print(hashlib.sha256(b"darwin-arm64:locals-stripped").hexdigest())')"
-grep -F '| `darwin-arm64` |' "$FIX/first.md" | grep -Fq "$sha_locals" || \
-  fail "the shipped macOS locals-stripped binary's verdict is not linked"
+# Every product ships its one stripped candidate: each row links THOSE bytes'
+# verdict, flagged or not.
+for product in linux-amd64 linux-amd64-portable darwin-amd64 darwin-arm64 windows-amd64; do
+  sha_product="$(python3 -c 'import hashlib,sys;print(hashlib.sha256(f"{sys.argv[1]}:stripped".encode()).hexdigest())' "$product")"
+  grep -F "| \`$product\` |" "$FIX/first.md" | grep -Fq "$sha_product" || \
+    fail "the shipped stripped binary's verdict is not linked for $product"
+done
 
 run_notes "$FIX/first.md" "$FIX/second.md"
 python3 -c 'import sys;sys.exit(open(sys.argv[1],"rb").read()!=open(sys.argv[2],"rb").read())' \
@@ -278,8 +266,8 @@ if run_notes "$FIX/current.md" "$FIX/tampered.md"; then
 fi
 mv "$FIX/evidence/release-selection.clean.tsv" "$FIX/evidence/release-selection.tsv"
 
-# Per-platform form sets: evidence for a form the product does not have (a
-# Windows unstripped verdict) fails closed.
+# One form per product: evidence for a form the product does not have (an
+# unstripped verdict) fails closed.
 cp "$FIX/evidence/release-selection.tsv" "$FIX/evidence/release-selection.clean.tsv"
 python3 - "$FIX/evidence/release-selection.tsv" <<'PY'
 import pathlib, sys
@@ -291,12 +279,12 @@ column = fields.index("unstripped_classification")
 hits = 0
 for i in range(header + 1, len(lines)):
     cells = lines[i].rstrip("\n").split("\t")
-    if cells[0] == "windows-arm64":
+    if cells[0] == "windows-amd64":
         assert cells[column] == "", cells
         cells[column] = "clean"
         lines[i] = "\t".join(cells) + "\n"
         hits += 1
-assert hits == 1, "fixture row for windows-arm64 not found"
+assert hits == 1, "fixture row for windows-amd64 not found"
 p.write_text("".join(lines))
 PY
 if run_notes "$FIX/current.md" "$FIX/absent-form.md" 2>"$FIX/absent-form.err"; then
@@ -322,10 +310,10 @@ cp "$FIX/evidence/virustotal-candidate-results.tsv" "$FIX/evidence/vt-results.cl
 python3 - "$FIX/evidence/virustotal-candidate-results.tsv" <<'PY'
 import hashlib, pathlib, sys
 p = pathlib.Path(sys.argv[1])
-sha = hashlib.sha256(b"linux-arm64:stripped").hexdigest()
+sha = hashlib.sha256(b"linux-amd64-portable:stripped").hexdigest()
 lines = p.read_text().splitlines(keepends=True)
 hits = [i for i, line in enumerate(lines) if line.startswith(f"objects/{sha}\t")]
-assert len(hits) == 1, "fixture row for the shipped linux-arm64 binary not found"
+assert len(hits) == 1, "fixture row for the shipped linux-amd64-portable binary not found"
 cells = lines[hits[0]].split("\t")
 assert cells[4] == "61" and cells[11] == "clean", cells
 cells[4] = "49"
@@ -338,61 +326,87 @@ grep -q 'decisive engines: 49' "$FIX/low-engines.md" || \
   fail "the 49-engine count must be reported, not hidden"
 mv "$FIX/evidence/vt-results.clean.tsv" "$FIX/evidence/virustotal-candidate-results.tsv"
 
-# Policy cbm-vt-candidate-selection-v2: the release's one isolated candidate
-# (never shipped) is the exception to "notes report the shipped binary only":
-# it was a hard detection that did not block, so the notes name it with its
-# engine, label, definitions and link. Shipping it fails closed.
+# Policy cbm-vt-candidate-selection-v3: the "isolated" class is retired, so no
+# result row may carry it, no selection may ship or even record it, and flagged
+# candidates are never disclosed-and-skipped: every candidate is the shipped one.
 cp "$FIX/evidence/virustotal-candidate-results.tsv" "$FIX/evidence/vt-results.clean.tsv"
 cp "$FIX/evidence/release-selection.tsv" "$FIX/evidence/release-selection.clean.tsv"
-isolate() { # variant: mark that linux-arm64 form isolated in results and selection
-  python3 - "$FIX/evidence" "$1" <<'PY'
+restore_evidence() {
+  cp "$FIX/evidence/vt-results.clean.tsv" "$FIX/evidence/virustotal-candidate-results.tsv"
+  cp "$FIX/evidence/release-selection.clean.tsv" "$FIX/evidence/release-selection.tsv"
+}
+mark_classification() { # target classification: rewrite results and selection for that product
+  python3 - "$FIX/evidence" "$1" "$2" <<'PY'
 import hashlib, pathlib, sys
-root, variant = pathlib.Path(sys.argv[1]), sys.argv[2]
-sha = hashlib.sha256(f"linux-arm64:{variant}".encode()).hexdigest()
-siblings = sorted(
-    "objects/" + hashlib.sha256(f"linux-arm64:{v}".encode()).hexdigest()
-    for v in ("unstripped", "debug-stripped", "stripped") if v != variant
-)
+root, target, classification = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+sha = hashlib.sha256(f"{target}:stripped".encode()).hexdigest()
 results = root / "virustotal-candidate-results.tsv"
 lines = results.read_text().splitlines(keepends=True)
 row = next(i for i, line in enumerate(lines) if line.startswith(f"objects/{sha}\t"))
 cells = lines[row].rstrip("\n").split("\t")
 cells[6] = "1"            # malicious
-cells[11] = "isolated"    # policy_classification
-cells[15] = "APEX|malicious|Malicious|6.849|20261204"
-cells[16] = ";".join(["APEX|6.849|20261204"] + [f"{s}=undetected" for s in siblings])
+cells[11] = classification
+cells[15] = "OtherAV|malicious|Malicious|6.849|20261204"
 lines[row] = "\t".join(cells) + "\n"
 results.write_text("".join(lines))
 selection = root / "release-selection.tsv"
-text = selection.read_text()
-key = variant.replace("-", "_")
-lines = text.splitlines(keepends=True)
+lines = selection.read_text().splitlines(keepends=True)
 header = next(i for i, line in enumerate(lines) if line.startswith("target\t"))
 fields = lines[header].rstrip("\n").split("\t")
 for i in range(header + 1, len(lines)):
     cells = lines[i].rstrip("\n").split("\t")
-    if cells[0] == "linux-arm64":
-        cells[fields.index(f"{key}_classification")] = "isolated"
+    if cells[0] == target:
+        cells[fields.index("stripped_classification")] = classification
         lines[i] = "\t".join(cells) + "\n"
 selection.write_text("".join(lines))
 PY
 }
-isolate unstripped
-run_notes "$FIX/current.md" "$FIX/isolated.md" || fail "an isolated, non-shipped candidate must not fail the release notes"
-sha_iso="$(python3 -c 'import hashlib;print(hashlib.sha256(b"linux-arm64:unstripped").hexdigest())')"
-grep -Fq "**Not shipped, disclosed:** the \`linux-arm64\` unstripped candidate (\`$sha_iso\`) was flagged by a single engine, APEX (\`Malicious\`, engine 6.849, definitions 20261204)" "$FIX/isolated.md" || \
-  fail "the isolated candidate must be disclosed with product, form, sha256, engine, label and definitions"
-grep -Fq "policy \`cbm-vt-candidate-selection-v2\`" "$FIX/isolated.md" || fail "the disclosure must name the policy"
-grep -Fq "(https://www.virustotal.com/gui/file/$sha_iso/detection)" "$FIX/isolated.md" || \
-  fail "the disclosure must link the isolated candidate's VirusTotal report"
-cp "$FIX/evidence/vt-results.clean.tsv" "$FIX/evidence/virustotal-candidate-results.tsv"
-cp "$FIX/evidence/release-selection.clean.tsv" "$FIX/evidence/release-selection.tsv"
-isolate stripped
-if run_notes "$FIX/current.md" "$FIX/isolated-shipped.md"; then
-  fail "a selection whose shipped form is isolated must fail closed"
+for retired in isolated hard; do
+  mark_classification linux-amd64-portable "$retired"
+  if run_notes "$FIX/current.md" "$FIX/$retired.md" 2>"$FIX/$retired.err"; then
+    fail "a $retired shipped candidate must fail the release notes closed"
+  fi
+  grep -q 'blocked VirusTotal result reached release notes' "$FIX/$retired.err" || \
+    fail "a $retired result must be rejected as a blocked result"
+  restore_evidence
+done
+# The retired isolated_evidence column is a schema change, not a tolerated extra.
+python3 - "$FIX/evidence/virustotal-candidate-results.tsv" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text().splitlines()
+out = []
+for line in lines:
+    if line.startswith("scan_path\t"):
+        line += "\tisolated_evidence"
+    elif not line.startswith("#"):
+        line += "\t"
+    out.append(line)
+p.write_text("\n".join(out) + "\n")
+PY
+if run_notes "$FIX/current.md" "$FIX/retired-column.md" 2>/dev/null; then
+  fail "results carrying the retired isolated_evidence column must fail closed"
 fi
-mv "$FIX/evidence/vt-results.clean.tsv" "$FIX/evidence/virustotal-candidate-results.tsv"
-mv "$FIX/evidence/release-selection.clean.tsv" "$FIX/evidence/release-selection.tsv"
+restore_evidence
+# A selection that ships any form other than stripped is rejected.
+python3 - "$FIX/evidence/release-selection.tsv" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text().splitlines(keepends=True)
+header = next(i for i, line in enumerate(lines) if line.startswith("target\t"))
+fields = lines[header].rstrip("\n").split("\t")
+for i in range(header + 1, len(lines)):
+    cells = lines[i].rstrip("\n").split("\t")
+    if cells[0] == "linux-amd64-portable":
+        cells[fields.index("selected_variant")] = "unstripped"
+        lines[i] = "\t".join(cells) + "\n"
+p.write_text("".join(lines))
+PY
+if run_notes "$FIX/current.md" "$FIX/ships-unstripped.md" 2>/dev/null; then
+  fail "a selection shipping a form other than stripped must fail closed"
+fi
+restore_evidence
+rm -f "$FIX/evidence/vt-results.clean.tsv" "$FIX/evidence/release-selection.clean.tsv"
 
 cat > "$FIX/reversed.md" <<'EOF'
 <!-- cbm-security-verification:end -->
@@ -404,13 +418,13 @@ if run_notes "$FIX/reversed.md" "$FIX/reversed-capture.md"; then
 fi
 
 # ── Linux-only evidence (platforms=linux) ───────────────────────────────────
-# The same evidence filtered to the four Linux targets must be accepted ONLY
-# when RELEASE_TARGETS names that set; the default stays the eight-target set.
+# The same evidence filtered to the two Linux targets must be accepted ONLY
+# when RELEASE_TARGETS names that set; the default stays the five-target set.
 mkdir -p "$FIX/evidence-linux"
 python3 - "$FIX/evidence" "$FIX/evidence-linux" <<'PY'
 import pathlib, sys
 src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-linux = ("linux-amd64", "linux-arm64", "linux-amd64-portable", "linux-arm64-portable")
+linux = ("linux-amd64", "linux-amd64-portable")
 cand_lines = (src / "release-candidates.tsv").read_text().splitlines()
 keep_paths = set()
 def filt(name, key_of, meta):
@@ -426,13 +440,13 @@ def filt(name, key_of, meta):
             if key_of(row):
                 out.append(line)
     (dst / name).write_text("\n".join(out) + "\n")
-filt("release-candidates.tsv", lambda r: r["target"] in linux, {"targets": 4, "candidates": 12})
+filt("release-candidates.tsv", lambda r: r["target"] in linux, {"targets": 2, "candidates": 2})
 paths = set()
 for line in (dst / "release-candidates.tsv").read_text().splitlines()[3:]:
     paths.add(line.split("\t")[-1])
 filt("virustotal-candidate-results.tsv", lambda r: r["scan_path"] in paths,
-     {"scan_objects": 12, "associations": 12})
-filt("release-selection.tsv", lambda r: r["target"] in linux, {"targets": 4, "candidates": 12})
+     {"scan_objects": 2, "associations": 2})
+filt("release-selection.tsv", lambda r: r["target"] in linux, {"targets": 2, "candidates": 2})
 PY
 
 run_notes_linux() {
@@ -447,15 +461,15 @@ run_notes_linux() {
       env "${@:2}" bash "$SCRIPT")
 }
 
-run_notes_linux "$FIX/linux.md" RELEASE_TARGETS=linux-amd64,linux-arm64,linux-amd64-portable,linux-arm64-portable
-[ "$(grep -c '^| `' "$FIX/linux.md")" = "4" ] || fail "linux-only notes must carry exactly four product rows"
-grep -q '| `linux-arm64-portable` |' "$FIX/linux.md" || fail "linux portable product row missing"
+run_notes_linux "$FIX/linux.md" RELEASE_TARGETS=linux-amd64,linux-amd64-portable
+[ "$(grep -c '^| `' "$FIX/linux.md")" = "2" ] || fail "linux-only notes must carry exactly two product rows"
+grep -q '| `linux-amd64-portable` |' "$FIX/linux.md" || fail "linux portable product row missing"
 ! grep -q '| `darwin-' "$FIX/linux.md" || fail "linux-only notes mention darwin"
 ! grep -q '| `windows-' "$FIX/linux.md" || fail "linux-only notes mention windows"
 if run_notes_linux "$FIX/linux-default.md"; then
-  fail "4-target evidence must fail closed under the default eight-target set"
+  fail "2-target evidence must fail closed under the default five-target set"
 fi
-for bad in "" "linux-arm64,linux-amd64" "linux-amd64,plan9-amd64" "linux-amd64,linux-amd64"; do
+for bad in "" "linux-amd64-portable,linux-amd64" "linux-arm64,linux-amd64-portable" "linux-amd64,windows-arm64" "linux-amd64,plan9-amd64" "linux-amd64,linux-amd64"; do
   if [ -n "$bad" ] && run_notes_linux "$FIX/linux-bad.md" "RELEASE_TARGETS=$bad"; then
     fail "RELEASE_TARGETS='$bad' must be rejected"
   fi
@@ -465,9 +479,9 @@ if (cd "$FIX" && PATH="$FIX/bin:$PATH" GH_TOKEN=stub VERSION=v1.0.0 \
       VT_CANDIDATES=evidence/release-candidates.tsv \
       VT_RESULTS_PATH=evidence/virustotal-candidate-results.tsv \
       RELEASE_SELECTION=evidence/release-selection.tsv \
-      RELEASE_TARGETS=linux-amd64,linux-arm64,linux-amd64-portable,linux-arm64-portable \
+      RELEASE_TARGETS=linux-amd64,linux-amd64-portable \
       STUB_RELEASE_BODY="$FIX/current.md" STUB_CAPTURE="$FIX/x.md" bash "$SCRIPT"); then
-  fail "eight-target evidence must fail closed for the linux target set"
+  fail "five-target evidence must fail closed for the linux target set"
 fi
 
 echo 'PASS: release notes report the shipped binary only, disclose selection, and avoid a duplicate scan, and honor the linux-only target set'

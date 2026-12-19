@@ -31,35 +31,30 @@ START = "<!-- cbm-security-verification:start -->"
 END = "<!-- cbm-security-verification:end -->"
 TARGETS = (
     "linux-amd64",
-    "linux-arm64",
     "linux-amd64-portable",
-    "linux-arm64-portable",
     "darwin-amd64",
     "darwin-arm64",
     "windows-amd64",
-    "windows-arm64",
 )
 # RELEASE_TARGETS (comma list, canonical order) narrows the evidence set for
-# partial-platform releases; unset means all eight.
+# partial-platform releases; unset means all targets.
 _requested = os.environ.get("RELEASE_TARGETS", "")
 if _requested:
     _names = _requested.split(",")
     if any(n not in TARGETS for n in _names) or tuple(_names) != tuple(
         t for t in TARGETS if t in _names
     ):
-        sys.exit("append-vt-notes: RELEASE_TARGETS must be a unique canonical-order subset of the eight targets")
+        sys.exit("append-vt-notes: RELEASE_TARGETS must be a unique canonical-order subset of the release targets")
     TARGETS = tuple(_names)
 VARIANTS = ("unstripped", "debug-stripped", "locals-stripped", "stripped")
 FIELD_KEY = {variant: variant.replace("-", "_") for variant in VARIANTS}
-# Candidate forms per platform (policy cbm-vt-candidate-selection-v2), as
-# select-release-candidates.py defines them: macOS adds `strip -x`, Windows has
-# no unstripped form.
+# One candidate form per target (policy cbm-vt-candidate-selection-v3), as
+# select-release-candidates.py defines it.
 FORMS = {
-    "linux": ("unstripped", "debug-stripped", "stripped"),
-    "darwin": ("unstripped", "debug-stripped", "locals-stripped", "stripped"),
-    "windows": ("debug-stripped", "stripped"),
+    "linux": ("stripped",),
+    "darwin": ("stripped",),
+    "windows": ("stripped",),
 }
-ORDER = ("stripped", "locals-stripped", "debug-stripped", "unstripped")
 
 
 def target_variants(target: str) -> tuple:
@@ -77,7 +72,7 @@ RESULT_FIELDS = (
     "total_engines", "malicious", "suspicious", "analysis_id",
     "microsoft_category", "microsoft_result", "policy_classification",
     "microsoft_engine_version", "microsoft_engine_update", "virustotal_url",
-    "detections", "isolated_evidence",
+    "detections",
 )
 SELECTION_FIELDS = (
     "target", "selected_variant", "selected_path", "selected_sha256",
@@ -216,29 +211,13 @@ for result in results:
         and detection_entries[0][1] == "malicious"
         and detection_entries[0][2] == "Malicious"
     )
-    isolated = (
-        classification == "isolated"
-        and result["malicious"] == "1"
-        and result["suspicious"] == "0"
-        and result["microsoft_category"] in {"undetected", "harmless"}
-        and len(detection_entries) == 1
-        and len(detection_entries[0]) == 5
-        and detection_entries[0][0] != "Microsoft"
-        and detection_entries[0][1] == "malicious"
-        and bool(result["isolated_evidence"])
-    )
-    if not (clean or microsoft_ml or apex_ml or isolated):
+    if not (clean or microsoft_ml or apex_ml):
         fail(f"blocked VirusTotal result reached release notes: {result['scan_path']}")
     if not result["analysis_id"] or not result["microsoft_engine_version"] or not result["microsoft_engine_update"]:
         fail(f"incomplete VirusTotal evidence: {result['scan_path']}")
     results_by_path[result["scan_path"]] = result
 if set(results_by_path) != set(candidate_by_path):
     fail("VirusTotal results are missing candidates")
-isolated_paths = [
-    path for path, result in results_by_path.items() if result["policy_classification"] == "isolated"
-]
-if len(isolated_paths) > 1:
-    fail(f"more than one isolated candidate reached release notes: {sorted(isolated_paths)}")
 
 selection_by_target: dict[str, dict[str, str]] = {}
 for selection in selections:
@@ -247,12 +226,8 @@ for selection in selections:
     pair = {variant: candidate_by_pair[target, variant] for variant in variants}
     pair_results = {variant: results_by_path[pair[variant]["scan_path"]] for variant in variants}
     classes = {v: pair_results[v]["policy_classification"] for v in variants}
-    order = tuple(variant for variant in ORDER if variant in variants)
-    clean = [v for v in order if classes[v] == "clean"]
-    expected_variant = clean[0] if clean else "stripped"
+    expected_variant = "stripped"
     selected = pair[expected_variant]
-    if classes[expected_variant] == "isolated":
-        fail(f"an isolated candidate would be shipped: {target}")
     if (
         selection["selected_variant"] != expected_variant
         or selection["selected_sha256"] != selected["sha256"]
@@ -275,7 +250,7 @@ for selection in selections:
             or selection[f"{FIELD_KEY[variant]}_analysis_id"] != result["analysis_id"]
             or selection[f"{FIELD_KEY[variant]}_virustotal_url"] != result["virustotal_url"]
         ):
-            fail(f"selection evidence is not bound to both candidate verdicts: {target}")
+            fail(f"selection evidence is not bound to the candidate verdict: {target}")
     selection_by_target[target] = selection
 
 asset_base = (
@@ -284,16 +259,9 @@ asset_base = (
 )
 
 
-# Release notes report the SHIPPED binary, plus the one exception the policy
-# requires: an "isolated" candidate (policy cbm-vt-candidate-selection-v2).
-#
-# Several candidates per product are scanned so the selector has an alternative
-# when an opaque classifier flags one of them, but a reader installing cbm cares
-# about the bytes they receive, not about the ones we discarded. The rejected
-# candidates' verdicts stay in the published evidence TSVs for anyone auditing
-# the selection, and they matter to US in development as a signal; they are
-# noise in a changelog. An isolated candidate is different: it is a hard
-# detection that did NOT block the release, so the notes name it.
+# Release notes report the SHIPPED binary. Exactly one form per product is
+# scanned and shipped (policy cbm-vt-candidate-selection-v3), so the table is the
+# whole verdict set.
 def shipped_result(target: str) -> dict:
     selection = selection_by_target[target]
     variant = selection["selected_variant"]
@@ -349,30 +317,12 @@ for target in TARGETS:
     section.append(
         f"| `{target}` | `{selection['selected_sha256']}` | {verdict_cell(target)} |"
     )
-for path in isolated_paths:
-    result = results_by_path[path]
-    candidate = candidate_by_path[path]
-    engine, _category, label, engine_version, definitions = result["detections"].split("|")
-    section.extend(
-        [
-            "",
-            (
-                f"**Not shipped, disclosed:** the `{candidate['target']}` "
-                f"{candidate['variant']} candidate (`{result['sha256']}`) was flagged by a "
-                f"single engine, {engine} (`{label}`, engine {engine_version}, definitions "
-                f"{definitions}). The same engine, on the same definitions, judged every "
-                f"other form of that product clean, so under policy "
-                f"`cbm-vt-candidate-selection-v2` that file image was not shipped and did not "
-                f"block the release. [VirusTotal]({result['virustotal_url']})"
-            ),
-        ]
-    )
 section.extend(
     [
         "",
         (
-            "Selection is tuple-local and defaults to stripped. The selected executable SHA-256 "
-            "was verified again after packaging; archive containers were not redundantly submitted "
+            "Only the stripped executable of each product is scanned and shipped, with no alternative "
+            "form. The shipped executable SHA-256 was verified again after packaging; archive containers were not redundantly submitted "
             "to VirusTotal. Their hashes remain available in `checksums.txt`."
         ),
         "",

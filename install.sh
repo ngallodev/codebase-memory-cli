@@ -180,6 +180,13 @@ if [ "$OS" = "linux" ] && is_android; then
   echo "Building from source in Termux may work but is not a supported platform yet - see issue #1202." >&2
   exit 1
 fi
+# No prebuilt arm64 binary is published for any OS, and the amd64 binary is not
+# offered to arm64 machines under emulation. Stop before anything is downloaded.
+if [ "$ARCH" = "arm64" ]; then
+  echo "error: unsupported platform: no prebuilt arm64 binary is published ($OS/arm64)." >&2
+  echo "Build from source: https://github.com/ngallodev/codebase-memory-cli#from-source" >&2
+  exit 1
+fi
 
 echo "codebase-memory-cli installer"
 echo "  os:      $OS"

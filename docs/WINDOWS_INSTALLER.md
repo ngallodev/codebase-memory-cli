@@ -14,12 +14,11 @@ command, and checks that everything was removed.
 The workflow runs only on manual dispatch:
 
     gh workflow run windows-installer.yml -R ngallodev/codebase-memory-cli \
-      -f version=v0.9.0-dev.1 -f arches=both
+      -f version=v0.9.0-dev.1
 
 `version` must be v-prefixed semver (`vX.Y.Z` or `vX.Y.Z-suffix`) and is stamped
-into the binary. `arches` is `both` (default), `amd64` or `arm64`. amd64 builds
-on `windows-latest` (MSYS2 CLANG64) and arm64 on `windows-11-arm` (MSYS2
-CLANGARM64).
+into the binary. The amd64 build runs on `windows-latest` (MSYS2 CLANG64). No
+arm64 build is published.
 
 Each build job runs `scripts/build.sh --with-ui --version <version>`, which is a
 clean build only, then `scripts/ci/prepare-release-candidates.sh` (strip) and
@@ -33,8 +32,7 @@ or with `gh run download <run-id> -R ngallodev/codebase-memory-cli`. It holds:
 
 - `codebase-memory-cli-<version>-windows-setup.exe`
 - `SHA256SUMS` (checksum of the setup program)
-- `codebase-memory-cli-windows-amd64.zip` and `codebase-memory-cli-windows-arm64.zip`
-  (only the selected architectures)
+- `codebase-memory-cli-windows-amd64.zip`
 - `checksums.txt` (checksums of the zips, in the format `install.ps1` verifies)
 - `install.ps1`
 
@@ -43,14 +41,13 @@ The artifact is kept for 30 days.
 ## What setup.exe does
 
 Setup installs for the current user and does not ask for administrator rights.
-It bundles the zips, `checksums.txt` and `install.ps1`, picks the zip for the
-machine architecture (ARM64 or amd64), and runs `install.ps1` with
+It bundles the zip, `checksums.txt` and `install.ps1` and runs `install.ps1` with
 `CBM_ARCHIVE_DIR` pointing at its temporary directory. `install.ps1` then does
 what it does for a web install: verifies the checksum, checks the archive
 contents, installs to `%LOCALAPPDATA%\Programs\codebase-memory-cli`, adds that
 directory to the user PATH and configures agents. Setup fails if `install.ps1`
-exits non-zero, and shows the end of its output. If the installer was built for
-one architecture only and the machine is the other, setup stops at the start.
+exits non-zero, and shows the end of its output. On an ARM64 machine setup stops
+at the start: there is no arm64 build and no emulation fallback.
 
 Setup registers an entry in Add/Remove Programs. Uninstalling runs
 `codebase-memory-cli.exe uninstall -y`, which removes the agent configuration

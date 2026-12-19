@@ -30,7 +30,7 @@ body:
         - macOS (Apple Silicon)
         - macOS (Intel)
         - Linux (x64)
-        - Linux (arm64)
+        - Linux (arm64, built from source)
         - Windows (x64)
     validations:
       required: true
