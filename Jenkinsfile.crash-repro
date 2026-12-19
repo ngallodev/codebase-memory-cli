@@ -1,0 +1,82 @@
+// Manual-only: repeat Windows test suites to catch the intermittent 0xC0000005
+// in a suite's first test, and record where it happens. See
+// scripts/ci/windows-crash-repro.sh. No credentials, triggers or publishing.
+
+// Same MSYS2 CLANG64 wrapper as Jenkinsfile.release.
+def msh(String body) {
+    writeFile file: '.jenkins-msys-step.sh', text: "set -euo pipefail\n" + body + "\n"
+    withEnv(['MSYSTEM=CLANG64', 'CHERE_INVOKING=1', 'MSYS2_PATH_TYPE=inherit',
+             "RUNNER_TEMP=${pwd()}\\runner-temp"]) {
+        bat script: "@echo off\r\nif not exist \"%RUNNER_TEMP%\" mkdir \"%RUNNER_TEMP%\"\r\n" +
+            "\"%MSYS2_ROOT%\\usr\\bin\\bash.exe\" -l .jenkins-msys-step.sh"
+    }
+}
+
+pipeline {
+    agent none
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        skipDefaultCheckout()
+        timeout(time: 180, unit: 'MINUTES')
+    }
+    parameters {
+        string(name: 'BRANCH', defaultValue: 'main', description: 'Branch the job checks out (read by the job SCM)')
+        string(name: 'SUITES', defaultValue: 'repro_lsp_ordered_local doc_mentions_cost py_lsp_stress extraction_imports rust_lsp c_lsp_b java_lsp', description: 'Space-separated test suites')
+        string(name: 'MINUTES', defaultValue: '30', description: 'How long to repeat the suites')
+        string(name: 'JOBS', defaultValue: '4', description: 'Suites running at once (CI uses 4)')
+        booleanParam(name: 'CAPTURE', defaultValue: true, description: 'Record crash stacks and minidumps. Off measures the failure rate without a debugger attached')
+    }
+    stages {
+        // The Windows agent cannot read the controller's local clone.
+        stage('Source') {
+            agent { label 'built-in' }
+            steps {
+                deleteDir()
+                checkout scm
+                stash name: 'source', excludes: '.git/**,build/**,**/node_modules/**', useDefaultExcludes: false
+            }
+        }
+        stage('Windows crash reproduction') {
+            agent { label 'windows-msys2-clang64' }
+            steps {
+                script { ws('cbm-win-crash-repro') {
+                    deleteDir()
+                    unstash 'source'
+                    try {
+                        msh 'scripts/ci/msys2-pin-clang64-toolchain.sh'
+                        def root = pwsh(returnStdout: true, script:
+                            "& scripts/ci/new-protected-temp-root.ps1 -Prefix 'cbm-ci-tmp-' -ProtectDir (Join-Path (Get-Location) 'build\\c')").trim()
+                        withEnv(["CBM_CI_TEMP_ROOT=${root}", 'CBM_TEST_LEG=windows-latest-CLANG64', 'CBM_SKIP_PERF=1',
+                                 "CBM_CRASH_SUITES=${params.SUITES}", "CBM_CRASH_MINUTES=${params.MINUTES}",
+                                 "CBM_CRASH_JOBS=${params.JOBS}", "CBM_CRASH_CAPTURE=${params.CAPTURE}"]) {
+                            msh '''
+                                export TEMP="$(cygpath -m "$CBM_CI_TEMP_ROOT")"
+                                export TMP="$TEMP"
+                                export TMPDIR="$(cygpath -u "$CBM_CI_TEMP_ROOT")"
+                                CBM_TEST_PHASE=prepare scripts/test.sh CC=clang CXX=clang++
+                                args=(--suites "$CBM_CRASH_SUITES" --minutes "$CBM_CRASH_MINUTES" --jobs "$CBM_CRASH_JOBS" --output build/crash-repro)
+                                if [ "$CBM_CRASH_CAPTURE" = true ]; then args+=(--capture); fi
+                                scripts/ci/windows-crash-repro.sh "${args[@]}"
+                            '''
+                        }
+                    } finally {
+                        msh '''
+                            mkdir -p evidence
+                            for run in build/crash-repro/run-*; do
+                              [ -d "$run" ] || continue
+                              cp "$run/results.tsv" evidence/ 2>/dev/null || true
+                              cp "$run"/captures/*.txt evidence/ 2>/dev/null || true
+                              find "$run/captures" -name '*.dmp' 2>/dev/null | head -3 | while read -r d; do cp "$d" evidence/; done
+                              # Logs of runs that did not exit 0.
+                              awk -F '\\t' 'NR>1 && $4!=0 {print $6}' "$run/results.tsv" | head -20 | while read -r f; do cp "$f" evidence/ 2>/dev/null || true; done
+                            done
+                        '''
+                        archiveArtifacts artifacts: 'evidence/**', allowEmptyArchive: true
+                        deleteDir()
+                    }
+                } }
+            }
+        }
+    }
+}
