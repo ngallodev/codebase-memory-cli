@@ -12,7 +12,7 @@
 # `selection=all` to $GITHUB_OUTPUT. Anything but a well-formed narrowed
 # answer, a lane that selects nothing included, is `all`. A narrowed answer
 # also gets DIR/portable/ (`portable=narrowed`): the view of every other leg
-# (arm64, macOS, Windows), where each platform-specific suite (selection.py
+# (macOS, Windows), where each platform-specific suite (selection.py
 # platform-suites, at the base and at HEAD) runs whole, selected or not —
 # their platform code has no coverage of its own there. No classification,
 # no portable view: those legs run every test.
@@ -190,12 +190,12 @@ if [ -n "$GATE" ]; then
         fi
         if [ "$portable_rc" -eq 0 ]; then
             portable=narrowed
-            echo "- arm64, macOS and Windows run $(wc -l < "$GATE/portable/test-only.txt" | tr -d ' ')" \
+            echo "- macOS and Windows run $(wc -l < "$GATE/portable/test-only.txt" | tr -d ' ')" \
                 "tokens: $(wc -l < "$WORK/platform-suites.txt" | tr -d ' ') platform-specific suites" \
                 "whole" >> "$OUT/summary-engine.md"
         else
             rm -rf "$GATE/portable"
-            echo "- arm64, macOS and Windows run every test (portable view exit $portable_rc)" \
+            echo "- macOS and Windows run every test (portable view exit $portable_rc)" \
                 >> "$OUT/summary-engine.md"
         fi
     else

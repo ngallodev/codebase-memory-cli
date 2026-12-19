@@ -51,7 +51,7 @@ FULL = {
     "diag", "license-gate", "lint", "lint-mem",
     "memwaste", "msan", "pkg-wrappers", "security-static",
     "shard-completeness", "smoke-ubuntu", "smoke-win",
-    "tsan-arm", "tsan-x86", "unix-arm64",
+    "tsan-x86",
     "unix-x86", "windows", "windows-guards",
     "codeql-cpp", "codeql-js", "codeql-py", "codeql-actions",
 }

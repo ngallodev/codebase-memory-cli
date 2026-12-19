@@ -59,7 +59,7 @@ SURFACES=(
 PIN_REASONS=(
     "pkg/homebrew/Formula/codebase-memory-cli.rb|pins 4 per-asset sha256 (darwin/linux x arm/intel); last re-pinned for v0.10.3"
     "pkg/scoop/codebase-memory-cli.json|pins the windows-amd64.zip sha256; last re-pinned for v0.8.1"
-    "pkg/aur/PKGBUILD|pins sha256sums_x86_64 + sha256sums_aarch64; last re-pinned for v0.8.1"
+    "pkg/aur/PKGBUILD|pins sha256sums_x86_64; last re-pinned for v0.8.1"
     "pkg/aur/.SRCINFO|generated from PKGBUILD, so it must move with it, not before it"
 )
 

@@ -22,24 +22,17 @@ class ContractError(Exception):
 
 TARGETS = (
     "linux-amd64",
-    "linux-arm64",
     "linux-amd64-portable",
-    "linux-arm64-portable",
     "darwin-amd64",
     "darwin-arm64",
     "windows-amd64",
-    "windows-arm64",
 )
-# Candidate forms per platform (policy cbm-vt-candidate-selection-v2), each a
-# conventional copy/strip of one linker output:
-# - macOS adds `strip -x` (local symbols removed, global symbols kept);
-# - Windows has no unstripped form: a COFF symbol table in a PE image is
-#   deprecated by the PE specification, and that form drew the same
-#   single-engine verdict in two release runs on bytes that never shipped.
+# One candidate form per target (policy cbm-vt-candidate-selection-v3): the
+# stripped binary is the only byte image scanned and shipped.
 FORMS = {
-    "linux": ("unstripped", "debug-stripped", "stripped"),
-    "darwin": ("unstripped", "debug-stripped", "locals-stripped", "stripped"),
-    "windows": ("debug-stripped", "stripped"),
+    "linux": ("stripped",),
+    "darwin": ("stripped",),
+    "windows": ("stripped",),
 }
 
 
@@ -118,7 +111,7 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
         "--targets",
         type=target_subset,
         default=TARGETS,
-        help="comma list, canonical-order subset of the eight targets (default: all eight)",
+        help="comma list, canonical-order subset of the targets (default: all)",
     )
     args = parser.parse_args(argv[1:])
     if args.expect_targets != len(args.targets):
@@ -408,13 +401,6 @@ def main(argv: Sequence[str]) -> None:
             source_hashes = {row["source_sha256"] for row in rows}
             if len(source_hashes) != 1:
                 raise ContractError(f"candidate siblings do not share source provenance: {target}")
-            # The unstripped form IS the linker output before signing; a
-            # platform without that form (Windows) has nothing to compare.
-            unstripped = row_by_variant.get("unstripped")
-            if unstripped is not None and unstripped["pre_sign_sha256"] != unstripped["source_sha256"]:
-                raise ContractError(
-                    f"unstripped pre-sign bytes do not match linker-output provenance: {target}"
-                )
             if not target.startswith("darwin-") and any(
                 row["pre_sign_sha256"] != row["sha256"] for row in rows
             ):
@@ -455,8 +441,6 @@ def main(argv: Sequence[str]) -> None:
                         "size": row["size"],
                     }
                 )
-            if rows[0]["sha256"] == rows[1]["sha256"]:
-                raise ContractError(f"candidate siblings are not byte-distinct: {target}")
             notice_source = artifact_root / "THIRD_PARTY_NOTICES.md"
             notice_status = require_regular(
                 notice_source, ceiling=MAX_NOTICE_BYTES, label=f"third-party notice for {target}"

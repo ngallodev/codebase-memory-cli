@@ -39,14 +39,26 @@ while read -r name version; do
   want["${name}"]="${version}"
 done < "${lock}"
 
-# Packages renamed since 2026-12-02: <current name> -> <name in the lock>.
+# Packages renamed or split since 2026-12-02: <current name> -> <name in the lock>.
+# The current package is removed and the locked one installed in its place.
+# libc++-runtime was split out of libc++ in 23.1.6-2; the locked libc++ still
+# carries libc++.dll itself, so the two cannot be installed together.
 declare -A renamed=(
   ["${prefix}sqlite"]="${prefix}sqlite3"
+  ["${prefix}libc++-runtime"]="${prefix}libc++"
 )
 
 url_of() { local n="$1" v="$2"; printf '%s/%s-%s-any.pkg.tar.zst' "${repo}" "${n//+/%2B}" "${v}"; }
 
 urls=()
+declare -A queued=()
+# Queue a locked package once: libc++ is reached both by its own version
+# mismatch and through libc++-runtime.
+queue() {
+  [ -z "${queued[$1]:-}" ] || return 0
+  queued["$1"]=1
+  urls+=("$(url_of "$1" "${want[$1]}")")
+}
 remove=()
 unlocked=()
 while read -r name version; do
@@ -56,7 +68,7 @@ while read -r name version; do
   if [ -n "${renamed[${name}]:-}" ]; then
     target="${renamed[${name}]}"
     remove+=("${name}")
-    urls+=("$(url_of "${target}" "${want[${target}]}")")
+    queue "${target}"
     continue
   fi
   if [ -z "${want[${name}]:-}" ]; then
@@ -64,7 +76,7 @@ while read -r name version; do
     continue
   fi
   if [ "${version}" != "${want[${name}]}" ]; then
-    urls+=("$(url_of "${name}" "${want[${name}]}")")
+    queue "${name}"
   fi
 done < <(pacman -Q | awk -v p="${prefix}" 'index($1, p) == 1 { print $1, $2 }')
 

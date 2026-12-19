@@ -122,6 +122,9 @@ ALLOWED_URLS=(
     "https://www.sqlite.org"
     # Toolchain URLs embedded by compiler/linker in static builds
     "https://bugs.launchpad.net"
+    # Debian glibc bug-report URL, in static builds made on a Debian host
+    # (the Jenkins release rehearsal). Ubuntu glibc carries the Launchpad one.
+    "http://www.debian.org/Bugs/"
     "https://gcc.gnu.org"
     "https://sourceware.org"
     # MSYS2 CLANG64 toolchain (libc++/compiler-rt) package-tracker URL, baked

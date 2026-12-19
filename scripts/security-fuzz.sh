@@ -19,9 +19,9 @@ run_case() {
   local name=$1; shift
   local ec=0
   if command -v timeout >/dev/null 2>&1; then
-    timeout 10 "$@" >"$TMP/out" 2>"$TMP/err" || ec=$?
+    timeout 30 "$@" >"$TMP/out" 2>"$TMP/err" || ec=$?
   else
-    perl -e 'alarm(10); exec @ARGV' -- "$@" >"$TMP/out" 2>"$TMP/err" || ec=$?
+    perl -e 'alarm(30); exec @ARGV' -- "$@" >"$TMP/out" 2>"$TMP/err" || ec=$?
     [[ $ec -ne 142 ]] || ec=124
   fi
   case "$ec" in

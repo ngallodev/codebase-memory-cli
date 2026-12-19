@@ -95,8 +95,6 @@ the daily quota.
 
 ## Not covered compared with GitHub
 
-- arm64 targets (`linux-arm64`, `linux-arm64-portable`, `windows-arm64`);
-  GitHub Dry Run covers them.
 - ASan soak (`soak_level=full`).
 - Build provenance attestations, cosign signing, tag/release creation, registry
   packages, external qualification, release notes. Nothing is published.

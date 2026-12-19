@@ -10,7 +10,7 @@
 ; Compile (the workflow does this):
 ;   ISCC.exe /DAppVersion=v0.9.0-dev.1 /DStageDir=<dir with zips, checksums.txt,
 ;            install.ps1> /DRepoRoot=<repo root> /O<output dir> codebase-memory-cli.iss
-; StageDir may hold one or both of codebase-memory-cli-windows-{amd64,arm64}.zip.
+; StageDir holds codebase-memory-cli-windows-amd64.zip (no arm64 build is published).
 
 #ifndef AppVersion
   #error AppVersion is required: pass /DAppVersion=<version>
@@ -25,11 +25,8 @@
 #if FileExists(StageDir + "\codebase-memory-cli-windows-amd64.zip")
   #define HaveAmd64
 #endif
-#if FileExists(StageDir + "\codebase-memory-cli-windows-arm64.zip")
-  #define HaveArm64
-#endif
-#if !Defined(HaveAmd64) && !Defined(HaveArm64)
-  #error StageDir contains no codebase-memory-cli-windows-*.zip archive
+#if !Defined(HaveAmd64)
+  #error StageDir contains no codebase-memory-cli-windows-amd64.zip archive
 #endif
 
 [Setup]
@@ -49,8 +46,10 @@ UninstallFilesDir={localappdata}\Programs\codebase-memory-cli-setup
 DisableProgramGroupPage=yes
 DisableReadyPage=no
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible arm64
-ArchitecturesInstallIn64BitMode=x64compatible arm64
+; x64os: native x64 Windows only. ARM64 machines are refused, with no
+; emulation fallback, because no arm64 build is published.
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
 LicenseFile={#RepoRoot}\LICENSE
 OutputBaseFilename=codebase-memory-cli-{#AppVersion}-windows-setup
 UninstallDisplayName=Codebase Memory CLI
@@ -66,9 +65,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 ; Everything goes to {tmp}; install.ps1 does the real installation.
 #ifdef HaveAmd64
 Source: "{#StageDir}\codebase-memory-cli-windows-amd64.zip"; DestDir: "{tmp}"; Flags: deleteafterinstall
-#endif
-#ifdef HaveArm64
-Source: "{#StageDir}\codebase-memory-cli-windows-arm64.zip"; DestDir: "{tmp}"; Flags: deleteafterinstall
 #endif
 Source: "{#StageDir}\checksums.txt"; DestDir: "{tmp}"; Flags: deleteafterinstall
 Source: "{#StageDir}\install.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
@@ -92,32 +88,7 @@ Type: dirifempty; Name: "{app}"
 [Code]
 function MachineArch: String;
 begin
-  if IsArm64 then
-    Result := 'arm64'
-  else
-    Result := 'amd64';
-end;
-
-function BundleHasMachineArch: Boolean;
-begin
-#ifdef HaveAmd64
-  if not IsArm64 then begin Result := True; Exit; end;
-#endif
-#ifdef HaveArm64
-  if IsArm64 then begin Result := True; Exit; end;
-#endif
-  Result := False;
-end;
-
-function InitializeSetup: Boolean;
-begin
-  Result := BundleHasMachineArch;
-  if not Result then
-    SuppressibleMsgBox(
-      'This installer does not contain a build for this machine (' +
-      MachineArch + '). Download the installer built for both architectures, ' +
-      'or one that includes ' + MachineArch + '.',
-      mbCriticalError, MB_OK, IDOK);
+  Result := 'amd64';
 end;
 
 procedure RunInstallScript;

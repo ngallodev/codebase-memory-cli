@@ -115,17 +115,18 @@ for run_id, pr, sha, fileset, analysis, expected, note in rows("2026-09-pushes.t
 
 # The static contract steps police docs, test-infrastructure/ and lint config,
 # so every push runs them: in the contracts job or inside any test leg.
-CONTRACT_CARRIERS = {"contracts", "unix-x86", "unix-arm64",
-                     "windows"}
+CONTRACT_CARRIERS = {"contracts", "unix-x86", "windows"}
 uncovered = collections.Counter(d["tier"] for d in pushes.values()
                                 if not set(d["lanes"]) & CONTRACT_CARRIERS)
 for tier, count in sorted(uncovered.items()):
     failures.append(f"{count} {tier} push(es) run no contract step (neither the "
                     f"contracts lane nor a test leg)")
 
-# macOS lanes were retired from the pipeline; their historical failures stay in
-# the fixture as data, but no selector can select a lane that no longer exists.
-RETIRED_LANES = {"lsan-macos", "tsan-mac", "smoke-mac", "unix-macos14", "unix-macos-intel"}
+# macOS and arm64 lanes were retired from the pipeline; their historical
+# failures stay in the fixture as data, but no selector can select a lane that
+# no longer exists.
+RETIRED_LANES = {"lsan-macos", "tsan-mac", "smoke-mac", "unix-macos14", "unix-macos-intel",
+                 "unix-arm64", "tsan-arm"}
 
 caught = 0
 for run_id, attempt, pr, sha, lane, why in rows("2026-09-real-failures.tsv", 6):

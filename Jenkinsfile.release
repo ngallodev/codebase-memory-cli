@@ -13,7 +13,7 @@
 //
 // Target subset (canonical order): linux-amd64, linux-amd64-portable,
 // windows-amd64. NOT covered (see test-infrastructure/jenkins/README.md):
-// arm64 targets, ASan soak, attestations/cosign, CodeQL/security workflow,
+// ASan soak, attestations/cosign, CodeQL/security workflow,
 // release/tag/registry steps, Linux tests on older/arm runners.
 //
 // Agents: Linux stages run on the controller (label built-in); Windows stages
@@ -302,11 +302,11 @@ pipeline {
     environment {
         // Canonical-order subset and the counts it implies (verified against
         // stage-release-candidates.py, which derives them from the same
-        // per-platform form table): candidates 3+3+2 = 8; archives 3; runtime
+        // per-platform form table): one stripped candidate per target = 3; archives 3; runtime
         // files 3+3+4 = 10 (each archive ships three sidecars, Windows four).
         RELEASE_TARGETS = 'linux-amd64,linux-amd64-portable,windows-amd64'
         EXPECT_TARGETS = '3'
-        EXPECT_CANDIDATES = '8'
+        EXPECT_CANDIDATES = '3'
         EXPECT_ARCHIVES = '3'
         EXPECT_RUNTIME_FILES = '10'
         // dry-run.yml soak: 10 minutes per leg, default legs.
@@ -518,7 +518,6 @@ pipeline {
                                 VT_EXPECTED_SCAN_SET=release-candidate-scan/scan-set.tsv \
                                 VT_ASSOCIATIONS=release-candidate-scan/associations.tsv \
                                 VT_RESULTS_PATH=release-candidate-scan/vt-results.tsv \
-                                VT_ISOLATED_SIBLING_CANDIDATES=release-candidate-scan/candidates.tsv \
                                 VT_POLL_TIMEOUT_SECONDS=14400 \
                                 MIN_ENGINES=50 \
                                 scripts/ci/check-virustotal.sh
@@ -774,6 +773,6 @@ def summarize() {
     if (env.SELECTION_SUMMARY) { lines << "Selected: ${env.SELECTION_SUMMARY}" }
     if (skipped) { lines << "Not exercised by this run: ${skipped.join(', ')}" }
     if (env.CAVEATS) { env.CAVEATS.split('\n').each { lines << "Caveat: ${it}" } }
-    lines << 'Not covered at all: arm64 targets, ASan soak, attestations/cosign, CodeQL, registry and release steps.'
+    lines << 'Not covered at all: ASan soak, attestations/cosign, CodeQL, registry and release steps.'
     return lines.join('\n')
 }

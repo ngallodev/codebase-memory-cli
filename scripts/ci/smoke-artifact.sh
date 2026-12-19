@@ -5,7 +5,7 @@
 # packaging/archive-layout bug class could first appear in a release dry run.
 #
 # This driver reproduces the release flow end to end with local bytes:
-#   build → derive stripped/unstripped pair → default-select stripped →
+#   build → derive the stripped candidate → default-select stripped →
 #   byte-preserving package → extract →
 #   the SAME canonical wrapper the remote venue runs, in artifact mode
 #   (CBM_SMOKE_ARTIFACT_DIR), whose completeness checks make a broken or

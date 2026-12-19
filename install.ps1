@@ -9,7 +9,8 @@
 #                     When set, both are copied from there instead of being
 #                     downloaded; every later step is unchanged. Used by the
 #                     Windows setup.exe and for offline installs.
-#   CBM_ARCH          Override the detected architecture (amd64 or arm64)
+#   CBM_ARCH          Override the detected architecture (only amd64 is published;
+#                     arm64 stops with an unsupported error)
 
 $ErrorActionPreference = "Stop"
 
@@ -134,6 +135,13 @@ if ($env:CBM_ARCH) {
             $Arch = "amd64"
         }
     }
+}
+
+# No prebuilt arm64 binary is published, and the amd64 binary is not offered to
+# ARM64 machines under emulation either. Stop before anything is downloaded.
+if ($Arch -eq "arm64") {
+    Write-Host "error: unsupported platform: no prebuilt arm64 binary is published for Windows. Build from source: https://github.com/$Repo#build-from-source" -ForegroundColor Red
+    exit 1
 }
 
 Write-Host "codebase-memory-cli installer (Windows)"

@@ -32,14 +32,13 @@ fixtures = pathlib.Path(sys.argv[2])
 bash_executable = sys.argv[3]
 extractor = root / "scripts" / "ci" / "extract-release-archives.sh"
 
-UNIX = ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64",
-        "linux-amd64-portable", "linux-arm64-portable")
-WINDOWS = ("windows-amd64", "windows-arm64")
+UNIX = ("linux-amd64", "darwin-amd64", "darwin-arm64", "linux-amd64-portable")
+WINDOWS = ("windows-amd64",)
 ARCHIVES = tuple(f"codebase-memory-cli-{t}.tar.gz" for t in UNIX) + \
            tuple(f"codebase-memory-cli-{t}.zip" for t in WINDOWS)
 
 # Deliberately byte-IDENTICAL across every archive: the extractor must collapse
-# them to one scan object each, or the gate pays to scan the same bytes 8 times
+# them to one scan object each, or the gate pays to scan the same bytes 5 times
 # and the association count stops meaning "distinct bytes".
 SHARED_LICENSE = b"shared release license\n"
 SHARED_NOTICES = b"shared third-party notices\n"
@@ -148,8 +147,8 @@ def read_manifest(path, marker):
 # ── 1. The happy path: exact matrix in, exact bundle out ────────────────────
 good = build_matrix(fixtures / "good" / "archives")
 out = fixtures / "good" / "scan"
-result = run_extractor(good, out, "--expect-archives=8", "--expect-binaries=8",
-                       "--expect-runtime-files=26")
+result = run_extractor(good, out, "--expect-archives=5", "--expect-binaries=5",
+                       "--expect-runtime-files=16")
 if result.returncode != 0:
     fail(f"exact release matrix was rejected: {result.stdout[-600:]}{result.stderr[-600:]}")
 else:
@@ -161,9 +160,9 @@ else:
                                       "cbm-release-scan-associations-v3")
     set_meta, scan_set = read_manifest(out / "scan-set.tsv", "cbm-release-scan-set-v2")
 
-    # Every member of every archive is covered — 14 containers x 4 members, plus one extra member per Windows archive.
-    if len(assoc) != 34:
-        fail(f"association manifest must cover all 34 extracted members, got {len(assoc)}")
+    # Every member of every archive is covered — 4 Unix containers x 4 members, plus the Windows container's 5.
+    if len(assoc) != 21:
+        fail(f"association manifest must cover all 21 extracted members, got {len(assoc)}")
 
     # An archive container must never be scanned as if it were a member.
     if any(row["member"] in ARCHIVES for row in assoc):
@@ -176,14 +175,14 @@ else:
     licences = {row["scan_path"] for row in assoc
                 if row["member"] in ("LICENSE", "server/LICENSE")}
     if len(licences) != 1:
-        fail(f"14 byte-identical LICENSE members must map to ONE scan object, got {len(licences)}")
+        fail(f"5 byte-identical LICENSE members must map to ONE scan object, got {len(licences)}")
     # Each release archive contributes one distinct binary member.
     binaries = {row["scan_path"] for row in assoc if row["kind"] == "binary"}
-    if len(binaries) != 8:
-        fail(f"8 distinct binaries must stay 8 scan objects, got {len(binaries)}")
+    if len(binaries) != 5:
+        fail(f"5 distinct binaries must stay 5 scan objects, got {len(binaries)}")
     binary_members = [row for row in assoc if row["kind"] == "binary"]
-    if len(binary_members) != 8:
-        fail(f"8 binary members must all be associated, got {len(binary_members)}")
+    if len(binary_members) != 5:
+        fail(f"5 binary members must all be associated, got {len(binary_members)}")
 
     # The counts the gate reads back must agree with the rows.
     if assoc_meta.get("associations") != len(assoc):
@@ -217,47 +216,49 @@ for label, kwargs, expect in (
 short = fixtures / "short" / "archives"
 short.mkdir(parents=True)
 write_archive(short, ARCHIVES[0])
-result = run_extractor(short, fixtures / "short" / "scan", "--expect-archives=8")
+result = run_extractor(short, fixtures / "short" / "scan", "--expect-archives=5")
 if result.returncode == 0:
-    fail("extractor accepted a 1-archive matrix under --expect-archives=8")
+    fail("extractor accepted a 1-archive matrix under --expect-archives=5")
 
 # ── 3. --targets narrows the exact namespace to the Linux set ──────────────
-LINUX = ("linux-amd64", "linux-arm64", "linux-amd64-portable", "linux-arm64-portable")
+LINUX = ("linux-amd64", "linux-amd64-portable")
 LINUX_CSV = ",".join(LINUX)
 linux_dir = fixtures / "linux" / "archives"
 linux_dir.mkdir(parents=True)
 for archive in ARCHIVES:
     if target_of(archive).removeprefix("codebase-memory-cli-") in LINUX:
         write_archive(linux_dir, archive)
-linux_counts = ("--expect-archives=4", "--expect-binaries=4", "--expect-runtime-files=12")
+linux_counts = ("--expect-archives=2", "--expect-binaries=2", "--expect-runtime-files=6")
 result = run_extractor(linux_dir, fixtures / "linux" / "scan", f"--targets={LINUX_CSV}", *linux_counts)
 if result.returncode != 0:
     fail(f"exact linux-only matrix was rejected: {result.stdout[-600:]}{result.stderr[-600:]}")
 else:
     _, linux_assoc = read_manifest(fixtures / "linux" / "scan" / "associations.tsv",
                                    "cbm-release-scan-associations-v3")
-    if len(linux_assoc) != 16:
-        fail(f"linux-only matrix must associate 16 members, got {len(linux_assoc)}")
-# Default stays strict: four archives are not the eight-archive namespace.
+    if len(linux_assoc) != 8:
+        fail(f"linux-only matrix must associate 8 members, got {len(linux_assoc)}")
+# Default stays strict: two archives are not the default namespace.
 result = run_extractor(linux_dir, fixtures / "linux" / "default-scan", *linux_counts)
 if result.returncode == 0:
     fail("extractor accepted a linux-only matrix without --targets")
 # The linux set must refuse surplus darwin/windows archives.
 result = run_extractor(good, fixtures / "linux" / "surplus-scan", f"--targets={LINUX_CSV}")
 if result.returncode == 0:
-    fail("extractor accepted a full eight-archive matrix for the linux set")
+    fail("extractor accepted a full default matrix for the linux set")
 # A linux set missing a portable archive must be refused.
 partial = fixtures / "linux" / "partial"
 partial.mkdir(parents=True)
 for archive in ARCHIVES:
-    if target_of(archive).removeprefix("codebase-memory-cli-") in LINUX[:3]:
+    if target_of(archive).removeprefix("codebase-memory-cli-") in LINUX[:1]:
         write_archive(partial, archive)
 result = run_extractor(partial, fixtures / "linux" / "partial-scan", f"--targets={LINUX_CSV}")
 if result.returncode == 0:
-    fail("extractor accepted a linux set missing linux-arm64-portable")
+    fail("extractor accepted a linux set missing linux-amd64-portable")
 # Invalid target lists are rejected up front.
 for label, bad in (("empty", ""), ("unknown", "linux-amd64,plan9"),
-                   ("out-of-order", "linux-arm64,linux-amd64"),
+                   ("out-of-order", "linux-amd64-portable,linux-amd64"),
+                   ("retired-linux-arm64", "linux-arm64,linux-amd64-portable"),
+                   ("retired-windows-arm64", "linux-amd64,windows-arm64"),
                    ("duplicate", "linux-amd64,linux-amd64")):
     result = run_extractor(linux_dir, fixtures / "linux" / f"bad-{label}", f"--targets={bad}")
     if result.returncode == 0:
@@ -272,6 +273,6 @@ if failures:
     sys.exit(1)
 
 print("release archive extractor contract OK "
-      "(8-container CLI matrix, 34 member associations, dedup exact, "
-      "fail-closed on surplus/missing members and short matrices, 4-container linux set via --targets)")
+      "(5-container CLI matrix, 21 member associations, dedup exact, "
+      "fail-closed on surplus/missing members and short matrices, 2-container linux set via --targets)")
 PY

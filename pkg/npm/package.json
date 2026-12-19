@@ -31,7 +31,7 @@
     "node": ">=18"
   },
   "os": ["linux", "darwin", "win32"],
-  "cpu": ["x64", "arm64"],
+  "cpu": ["x64"],
   "files": [
     "bin.js",
     "install.js",

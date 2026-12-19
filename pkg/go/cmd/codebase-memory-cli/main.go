@@ -363,6 +363,9 @@ func archiveNamesForOS(platform, binaryName string) []string {
 func download(dest string) error {
 	platform := goos()
 	arch := goarch()
+	if arch == "arm64" {
+		return fmt.Errorf("unsupported platform: no prebuilt arm64 binary is published; build from source")
+	}
 	ext := "tar.gz"
 	if platform == "windows" {
 		ext = "zip"
