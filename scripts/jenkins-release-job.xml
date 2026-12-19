@@ -5,16 +5,49 @@
     <hudson.model.ParametersDefinitionProperty>
       <parameterDefinitions>
         <hudson.model.StringParameterDefinition>
+          <name>VERSION</name>
+          <defaultValue></defaultValue>
+          <description>v-prefixed semver (v0.12.0, v0.12.0-rc.1) as release.yml requires; empty builds a dev version like the dry run</description>
+          <trim>false</trim>
+        </hudson.model.StringParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>SCAN_VIRUSTOTAL</name>
+          <description>Submit candidates to VirusTotal and run the real gate (needs credential virustotal-api-key). False mirrors dry-run skip_virustotal: unscanned, stripped candidates</description>
+          <defaultValue>true</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.ChoiceParameterDefinition>
+          <name>SOAK_LEVEL</name>
+          <description>quick = the dry-run soak (10 min per leg); the ASan soak is not rehearsed</description>
+          <choices>
+            <string>quick</string>
+            <string>none</string>
+          </choices>
+        </hudson.model.ChoiceParameterDefinition>
+        <hudson.model.BooleanParameterDefinition>
+          <name>RUN_TESTS</name>
+          <description>Run the Linux test gate (same commands as Jenkinsfile) and scripts/test.sh under MSYS2 on Windows before building</description>
+          <defaultValue>false</defaultValue>
+        </hudson.model.BooleanParameterDefinition>
+        <hudson.model.StringParameterDefinition>
           <name>BRANCH</name>
+          <description>Branch the job checks out (read by the job SCM; keep in sync with scripts/jenkins-release-job.xml)</description>
           <defaultValue>main</defaultValue>
-          <description>Branch whose Jenkinsfile.release and sources are rehearsed. The remaining parameters (VERSION, SCAN_VIRUSTOTAL, SOAK_LEVEL, RUN_TESTS) come from Jenkinsfile.release after the first run.</description>
-          <trim>true</trim>
+          <trim>false</trim>
         </hudson.model.StringParameterDefinition>
       </parameterDefinitions>
     </hudson.model.ParametersDefinitionProperty>
     <org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty>
       <abortPrevious>false</abortPrevious>
     </org.jenkinsci.plugins.workflow.job.properties.DisableConcurrentBuildsJobProperty>
+    <jenkins.model.BuildDiscarderProperty>
+      <strategy class="hudson.tasks.LogRotator">
+        <daysToKeep>-1</daysToKeep>
+        <numToKeep>10</numToKeep>
+        <artifactDaysToKeep>-1</artifactDaysToKeep>
+        <artifactNumToKeep>3</artifactNumToKeep>
+        <removeLastBuild>false</removeLastBuild>
+      </strategy>
+    </jenkins.model.BuildDiscarderProperty>
   </properties>
   <definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition">
     <scm class="hudson.plugins.git.GitSCM">

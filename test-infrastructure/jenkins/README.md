@@ -58,6 +58,9 @@ rehearsal is long and should be started by hand. The job reads
 `Jenkinsfile.release` from the local clone, branch `BRANCH` (default `main`).
 Run it with "Build with Parameters".
 
+The checked-in job XML is `scripts/jenkins-release-job.xml`; the separate
+release-tooling job configuration is `scripts/jenkins-release-tooling-job.xml`.
+
 Controller prerequisites (the pipeline checks them and fails clearly, it never
 installs anything): gcc, g++, make, python3, jq, curl, file, zip, unzip, node 22
 and npm, a usable docker (the old-glibc check runs `debian:bullseye-slim`),
