@@ -8,7 +8,7 @@ cli="${JENKINS_CLI:-/tmp/codebase-memory-cli-jenkins-cli.jar}"
 job_dir="${JENKINS_HOME:-/var/lib/jenkins}/jobs/$job_name"
 config="$job_dir/config.xml"
 case "$job_name" in
-  codebase-memory-cli-release-tooling) job_template="$root/scripts/jenkins-local-job.xml" ;;
+  codebase-memory-cli-release-tooling) job_template="$root/scripts/jenkins-release-tooling-job.xml" ;;
   codebase-memory-cli-main) job_template="$root/scripts/jenkins-main-job.xml" ;;
   codebase-memory-cli-release-rehearsal) job_template="$root/scripts/jenkins-release-job.xml" ;;
   codebase-memory-cli-nightly) job_template="$root/scripts/jenkins-nightly-job.xml" ;;
