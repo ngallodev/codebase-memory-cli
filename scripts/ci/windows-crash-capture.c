@@ -21,6 +21,24 @@ typedef struct {
 static FILE *report;
 static HANDLE process;
 static DWORD pid;
+
+/* ASan on Windows commits its shadow memory through handled access violations,
+ * so first-chance exceptions are routine. Count them and keep the last few. */
+enum { RECENT = 32 };
+static struct {
+    DWORD code, tid;
+    DWORD64 address, op, target;
+} recent[RECENT];
+static unsigned long long first_chance;
+
+static void note_first_chance(const EXCEPTION_RECORD *r, DWORD tid) {
+    unsigned i = (unsigned)(first_chance++ % RECENT);
+    recent[i].code = r->ExceptionCode;
+    recent[i].tid = tid;
+    recent[i].address = (DWORD64)(uintptr_t)r->ExceptionAddress;
+    recent[i].op = r->NumberParameters >= 2 ? (DWORD64)r->ExceptionInformation[0] : 0;
+    recent[i].target = r->NumberParameters >= 2 ? (DWORD64)r->ExceptionInformation[1] : 0;
+}
 static WCHAR prefix[MAX_PATH * 4];
 
 static void path_for(WCHAR *out, size_t n, const WCHAR *suffix) {
@@ -200,6 +218,14 @@ static void capture_exception(const EXCEPTION_DEBUG_INFO *info, DWORD tid) {
         (unsigned long)code, tid, (unsigned long long)address, access, (unsigned long long)target);
     if (code == EXCEPTION_ACCESS_VIOLATION)
         query_region("target", target);
+    fprintf(report, "first-chance exceptions so far=%llu, most recent last:\n", first_chance);
+    for (unsigned long long k = first_chance > RECENT ? first_chance - RECENT : 0; k < first_chance;
+         ++k) {
+        unsigned i = (unsigned)(k % RECENT);
+        fprintf(report, "  code=0x%08lx thread=%lu address=0x%llx op=%llu target=0x%llx\n",
+                (unsigned long)recent[i].code, recent[i].tid, (unsigned long long)recent[i].address,
+                (unsigned long long)recent[i].op, (unsigned long long)recent[i].target);
+    }
 
     HANDLE fault_thread = OpenThread(THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT, FALSE, tid);
     CONTEXT c;
@@ -391,11 +417,7 @@ int wmain(int argc, WCHAR **argv) {
                     initial_breakpoint = 1;
                     status = DBG_CONTINUE;
                 } else {
-                    fprintf(stderr, "first-chance code=0x%08lx address=0x%llx thread=%lu\n",
-                            (unsigned long)ev.u.Exception.ExceptionRecord.ExceptionCode,
-                            (unsigned long long)(uintptr_t)
-                                ev.u.Exception.ExceptionRecord.ExceptionAddress,
-                            ev.dwThreadId);
+                    note_first_chance(&ev.u.Exception.ExceptionRecord, ev.dwThreadId);
                     status = DBG_EXCEPTION_NOT_HANDLED;
                 }
             } else {

@@ -58,7 +58,10 @@ pipeline {
                                 export TEMP="$(cygpath -m "$CBM_CI_TEMP_ROOT")"
                                 export TMP="$TEMP"
                                 export TMPDIR="$(cygpath -u "$CBM_CI_TEMP_ROOT")"
-                                CBM_TEST_PHASE=prepare scripts/test.sh CC=clang CXX=clang++
+                                # The build and ASan settings scripts/test.sh uses. Its contract
+                                # tests are skipped: the stash drops executable bits.
+                                export ASAN_OPTIONS=detect_stack_use_after_return=0
+                                make -j"$(nproc)" -f Makefile.cbm build/c/test-runner CC=clang CXX=clang++
                                 args=(--suites "$CBM_CRASH_SUITES" --minutes "$CBM_CRASH_MINUTES" --jobs "$CBM_CRASH_JOBS" --output "$TMPDIR/crash-repro")
                                 if [ "$CBM_CRASH_CAPTURE" = true ]; then args+=(--capture); fi
                                 scripts/ci/windows-crash-repro.sh "${args[@]}"
