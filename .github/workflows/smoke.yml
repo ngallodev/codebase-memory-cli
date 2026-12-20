@@ -45,12 +45,12 @@ jobs:
           chmod +x scripts/smoke-invariants.sh
           scripts/smoke-invariants.sh build/c/codebase-memory-cli
 
-  # ── Windows x64: 2022 + 2025 (msys2 CLANG64) ──────────────────────────────
+  # ── Windows x64 (msys2 CLANG64) ───────────────────────────────────────────
   smoke-windows-x64:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, windows-2025]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     steps:

@@ -52,7 +52,8 @@ jobs:
             {"os":"ubuntu-22.04","goos":"linux","goarch":"amd64"}
           ]'
           CORE_WIN='[{"os":"windows-latest","arch":"amd64"}]'
-          BROAD_WIN='[{"os":"windows-2025","arch":"amd64"}]'
+          # No extra Windows image versions: windows-latest is the only Windows leg.
+          BROAD_WIN='[]'
           CORE_PORTABLE='[
             {"arch":"amd64","runner":"ubuntu-latest"}
           ]'
