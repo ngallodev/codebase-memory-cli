@@ -58,10 +58,10 @@ if ((DRY_RUN)); then
 fi
 command -v timeout >/dev/null 2>&1 || { echo "GNU timeout is required (MSYS2 coreutils)" >&2; exit 2; }
 [[ -x "$RUNNER" ]] || { echo "built test runner not executable: $RUNNER" >&2; exit 2; }
-mkdir -p "$OUT" "$OUT/tmp" "$OUT/captures"
+mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 RUN_DIR="$OUT/run-$(date +%Y%m%d-%H%M%S)"
-mkdir -p "$RUN_DIR"
+mkdir -p "$RUN_DIR" "$RUN_DIR/captures" "$RUN_DIR/tmp"
 OUT="$RUN_DIR"
 cd "$ROOT"
 HELPER="$OUT/windows-crash-capture.exe"
