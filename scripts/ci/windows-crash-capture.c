@@ -352,7 +352,7 @@ int wmain(int argc, WCHAR **argv) {
             free(q);
             return 2;
         }
-        if (i > 4)
+        if (i > 6)
             wcscat(cmdline, L" ");
         wcscat(cmdline, q);
         free(q);
@@ -366,7 +366,7 @@ int wmain(int argc, WCHAR **argv) {
     if (!CreateProcessW(NULL, cmdline, NULL, NULL, FALSE,
                         DEBUG_ONLY_THIS_PROCESS | CREATE_UNICODE_ENVIRONMENT, NULL, NULL, &si,
                         &pi)) {
-        fwprintf(stderr, L"CreateProcessW failed: %lu\n", GetLastError());
+        fwprintf(stderr, L"CreateProcessW failed: %lu for: %ls\n", GetLastError(), cmdline);
         return 2;
     }
     process = pi.hProcess;

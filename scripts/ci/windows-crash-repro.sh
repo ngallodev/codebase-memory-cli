@@ -96,7 +96,12 @@ run_one() {
         local prefix="$OUT/captures/$id"
         timeout --signal=TERM --kill-after=3 "$((PER_TIMEOUT + 10))" env "${env_args[@]}" "$HELPER" --timeout-ms "$((PER_TIMEOUT * 1000))" --prefix "$prefix" -- "$RUNNER" "$suite" >"$log" 2>&1
         local helper_rc=$?
-        if [[ -f "$prefix.exit" ]]; then rc="$(<"$prefix.exit")"; else rc="$helper_rc"; fi
+        if [[ -f "$prefix.exit" ]]; then
+            rc="$(<"$prefix.exit")"
+        else
+            # The helper did not run the suite at all: a harness fault, not a test result.
+            rc="harness:$helper_rc"
+        fi
         if [[ -f "$prefix.txt" ]]; then
             evidence="$prefix.txt $prefix.dmp"
             : > "$prefix.crash"
@@ -130,7 +135,7 @@ PY
     end=$(date +%s)
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$iteration" "$suite" "$([[ $CAPTURE == 1 ]] && echo capture || echo plain)" "$rc" "$((end-begin))" "$log" "$evidence" > "$result.tmp"
     mv "$result.tmp" "$result"
-    if ((rc == 0)); then rm -rf "$tmpdir"; fi
+    if [[ "$rc" == 0 ]]; then rm -rf "$tmpdir"; fi
 }
 
 while :; do
@@ -146,6 +151,14 @@ while :; do
             fi
         fi
         wait "$pid" || :
+        if grep -q $'\tharness:' "${active[$pid]}" 2>/dev/null; then
+            harness_errors=$((harness_errors + 1))
+            if ((harness_errors == 1)); then
+                echo "harness error: the capture helper did not run the suite. Its output:" >&2
+                cut -f6 "${active[$pid]}" | xargs -r head -c 2000 >&2 || true
+            fi
+            launch_done=1
+        fi
         record_result "${active[$pid]}"
         unset 'active[$pid]'
     done
@@ -164,7 +177,7 @@ while :; do
     sleep 0.2
 done
 
-awk -F '\t' -v c="$crashes" 'NR>1 {n++; if ($4!=0) f++} END {printf "Summary: runs=%d failures=%d failure_rate=%.2f%% captured_crashes=%d\n", n, f, (n ? 100*f/n : 0), c}' "$RESULTS"
+awk -F '\t' -v c="$crashes" 'NR>1 {n++; if ($4!="0") f++} END {printf "Summary: runs=%d failures=%d failure_rate=%.2f%% captured_crashes=%d\n", n, f, (n ? 100*f/n : 0), c}' "$RESULTS"
 printf 'Evidence: %s\nResults: %s\n' "$OUT" "$RESULTS"
-awk -F '\t' 'NR>1 && $4!=0 {print "  failure: "$2" rc="$4" log="$6" evidence="$7}' "$RESULTS"
+awk -F '\t' 'NR>1 && $4!="0" {print "  failure: "$2" rc="$4" log="$6" evidence="$7}' "$RESULTS"
 ((harness_errors == 0)) || exit 1

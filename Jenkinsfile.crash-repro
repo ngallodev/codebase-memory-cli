@@ -78,10 +78,17 @@ pipeline {
                               [ -d "$run" ] || continue
                               cp "$run/results.tsv" evidence/ 2>/dev/null || true
                               cp "$run"/captures/*.txt evidence/ 2>/dev/null || true
-                              find "$run/captures" -name '*.dmp' 2>/dev/null | head -3 | while read -r d; do cp "$d" evidence/; done
+                              find "$run/captures" -name '*.dmp' 2>/dev/null | awk 'NR<=3' > dumps.txt || true
+                              while read -r d; do cp "$d" evidence/; done < dumps.txt
                               # Logs of runs that did not exit 0.
-                              awk -F '\\t' 'NR>1 && $4!=0 {print $6}' "$run/results.tsv" | head -20 | while read -r f; do cp "$f" evidence/ 2>/dev/null || true; done
+                              # awk stops by itself: a pipe into head would end it with SIGPIPE under pipefail.
+                              awk -F '\\t' 'NR>1 && $4!="0" && n++<20 {print $6}' "$run/results.tsv" > failed-logs.txt || true
+                              while read -r f; do cp "$f" evidence/ 2>/dev/null || true; done < failed-logs.txt
                             done
+                        ''' }
+                        // Always remove the temp root this run created, even if collecting failed.
+                        if (root) withEnv(["CBM_CI_TEMP_ROOT=${root}"]) { msh '''
+                            base="$(cygpath -u "$CBM_CI_TEMP_ROOT")"
                             case "$base" in */cbm-ci-tmp-*) rm -rf "$base" ;; esac
                         ''' }
                         archiveArtifacts artifacts: 'evidence/**', allowEmptyArchive: true
