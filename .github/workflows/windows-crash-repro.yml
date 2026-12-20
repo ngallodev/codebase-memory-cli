@@ -1,0 +1,76 @@
+# Investigation only: repeat Windows test suites to capture the intermittent
+# 0xC0000005 in a suite's first test. Runs on pushes to its own branch only and
+# publishes nothing. Remove it once the cause is known.
+name: Windows crash repro
+
+on:
+  push:
+    branches: ['investigate/windows-first-test-crash-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2025, windows-2025, windows-latest, windows-latest, windows-latest]
+        slot: [0]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: CLANG64
+          path-type: inherit
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-compiler-rt
+            mingw-w64-clang-x86_64-llvm-tools
+            mingw-w64-clang-x86_64-zlib
+            mingw-w64-clang-x86_64-python
+            make
+            git
+
+      - name: Pin the CLANG64 toolchain (LLVM 22.1.8, mingw-w64 r426)
+        shell: msys2 {0}
+        run: scripts/ci/msys2-pin-clang64-toolchain.sh
+
+      - name: Create protected per-user temp root
+        shell: pwsh
+        run: |
+          $root = & scripts/ci/new-protected-temp-root.ps1 `
+            -Prefix 'cbm-ci-tmp-' `
+            -ProtectDir (Join-Path $env:GITHUB_WORKSPACE "build\c")
+          "CBM_CI_TEMP_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build the test runner and repeat the suites
+        shell: msys2 {0}
+        run: |
+          export TEMP="$(cygpath -m "$CBM_CI_TEMP_ROOT")"
+          export TMP="$TEMP"
+          export TMPDIR="$(cygpath -u "$CBM_CI_TEMP_ROOT")"
+          export ASAN_OPTIONS=detect_stack_use_after_return=0
+          make -j"$(nproc)" -f Makefile.cbm build/c/test-runner CC=clang CXX=clang++
+          # Short suites start more processes per minute, so more first tests.
+          scripts/ci/windows-crash-repro.sh --capture --minutes 45 --jobs 4 --timeout 600 \
+            --suites "repro_lsp_ordered_local py_lsp_stress extraction_imports rust_lsp java_lsp" \
+            --output "$TMPDIR/crash-repro"
+          mkdir -p evidence
+          cp -r "$TMPDIR"/crash-repro/run-*/results.tsv "$TMPDIR"/crash-repro/run-*/captures evidence/ 2>/dev/null || true
+        env:
+          CBM_TEST_LEG: ${{ matrix.os }}-CLANG64
+          CBM_SKIP_PERF: '1'
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: crash-repro-${{ strategy.job-index }}
+          path: evidence
+          if-no-files-found: ignore
+          retention-days: 14
