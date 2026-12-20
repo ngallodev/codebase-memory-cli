@@ -79,7 +79,8 @@ jobs:
           # The Windows leg pins the msys2 environment + package arch to the
           # runner architecture (x86-64 -> CLANG64, mingw-w64-clang-x86_64-*).
           CORE_WIN='[{"os":"windows-latest","msystem":"CLANG64","pkg":"x86_64","lane":"windows"}]'
-          BROAD_WIN='[{"os":"windows-2025","msystem":"CLANG64","pkg":"x86_64"}]'
+          # No extra Windows image versions: windows-latest is the only Windows leg.
+          BROAD_WIN='[]'
           if [ "$BROAD" = "true" ]; then
             UNIX=$(jq -cn --argjson a "$CORE_UNIX" --argjson b "$BROAD_UNIX" '$a + $b')
             WIN=$(jq -cn --argjson a "$CORE_WIN" --argjson b "$BROAD_WIN" '$a + $b')
