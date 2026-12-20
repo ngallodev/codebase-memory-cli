@@ -1,0 +1,27 @@
+## Findings
+
+The common boundary is the first test call, not necessarily runner startup. `RUN_TEST` flushes the test name before calling its body ([test_framework.h:267](/lump/apps/.worktrees/cbm-drop-arm/tests/test_framework.h:267), [test_framework.h:274](/lump/apps/.worktrees/cbm-drop-arm/tests/test_framework.h:274)). The 2026-12-19 logs show both failed names and `pass=0`; the same four-job wave also passed `py_lsp` and many other suites (log lines 1546–1579). That narrows the fault location but does not identify its cause.
+
+1. **Mimalloc or Windows TLS initialization.** For: every process loads the same test image and reaches the same allocator/TLS startup; the Makefile documents a Windows test-only FLS change for this class of intermittent first-test crash ([Makefile.cbm:704](/lump/apps/.worktrees/cbm-drop-arm/Makefile.cbm:704), [Makefile.cbm:721](/lump/apps/.worktrees/cbm-drop-arm/Makefile.cbm:721)). Against: FLS is already enabled in this test build, and the crash persisted with the pinned toolchain per the supplied history. **Inference.** Confirm if LLDB stops in mimalloc init, TLS callbacks, or thread teardown; refute if the fault is in an unrelated test-body path. The release binary shares mimalloc initialization, but uses production allocator flags and does not use the test-only FLS setting ([Makefile.cbm:698](/lump/apps/.worktrees/cbm-drop-arm/Makefile.cbm:698), [Makefile.cbm:703](/lump/apps/.worktrees/cbm-drop-arm/Makefile.cbm:703)).
+
+2. **First-use allocation, parser, or thread-local state in a test body.** For: failures occur inside distinct first tests: a C# scan ([test_doc_mentions.c:6150](/lump/apps/.worktrees/cbm-drop-arm/tests/test_doc_mentions.c:6150)), Python extraction ([test_py_lsp_stress.c:52](/lump/apps/.worktrees/cbm-drop-arm/tests/test_py_lsp_stress.c:52)), and LSP work ([tests/repro/repro_lsp_ordered_local.c:113](/lump/apps/.worktrees/cbm-drop-arm/tests/repro/repro_lsp_ordered_local.c:113)). Against: those bodies do not share one obvious parser operation, and sibling suites passed. **Inference.** Confirm if fault stacks converge on an allocator, parser constructor, or TLS access; refute if stacks diverge into unrelated operations. Production uses parser and allocation paths, though its allocator binding differs.
+
+3. **Parallel load, memory commit, or address-layout interaction.** For: the real scheduler launches four independent suite processes ([run-tests-parallel.sh:418](/lump/apps/.worktrees/cbm-drop-arm/scripts/run-tests-parallel.sh:418)); failures are intermittent and report zero elapsed test seconds. Against: other suites passed in the same wave, and retries pass. **Inference.** Compare `--jobs 1` with `--jobs 4`; correlate debugger fault addresses/modules with process memory pressure. The release binary has no test-suite wave, though concurrent product processes could still create load.
+
+4. **Shared temp or cache state.** For: independent processes still share a host. Against: test startup creates a private HOME/cache and runtime directory ([test_main.c:144](/lump/apps/.worktrees/cbm-drop-arm/tests/test_main.c:144), [test_main.c:2380](/lump/apps/.worktrees/cbm-drop-arm/tests/test_main.c:2380)); the new script gives each run its own temp/runtime directory. **Inference.** Confirm if a backtrace points into filesystem/cache setup or if serial runs eliminate failures. Product cache paths are related, but these test isolation directories are test-only.
+
+The lock lists `llvm-tools` and the agent setup installs `coreutils`, but neither documents an LLDB package ([msys2-clang64-lock.txt:31](/lump/apps/.worktrees/cbm-drop-arm/scripts/ci/msys2-clang64-lock.txt:31), [windows-agent-setup.ps1:170](/lump/apps/.worktrees/cbm-drop-arm/test-infrastructure/jenkins/windows-agent-setup.ps1:170)). The script checks for `lldb` and does not install it.
+
+## Reproducer
+
+Added executable [windows-crash-repro.sh](/lump/apps/.worktrees/cbm-drop-arm/scripts/ci/windows-crash-repro.sh). It defaults to the seven named suites, 10 iterations, 4 concurrent processes, a 120-second per-run timeout, and a 900-second total limit. It records each run’s exit code and log path. `--debugger lldb` captures thread backtraces, registers, stop information, and loaded modules; running under a debugger may change or hide the failure, so use `--debugger none` for rate measurement. `--jobs 1` provides a serial comparison. Output and per-run temp/runtime directories go under the chosen output directory.
+
+Run in an MSYS2 CLANG64 shell with the existing runner:
+
+```bash
+scripts/ci/windows-crash-repro.sh --iterations 10 --jobs 4 --output /tmp/cbm-crash-rate --debugger none
+scripts/ci/windows-crash-repro.sh --iterations 10 --jobs 4 --output /tmp/cbm-crash-lldb --debugger lldb
+scripts/ci/windows-crash-repro.sh --iterations 10 --jobs 1 --output /tmp/cbm-crash-serial --debugger none
+```
+
+Checks run: `bash -n` passed; a one-iteration Linux dry run passed and printed all seven commands. No unit tests were run. Windows execution could not be tested here: this checkout has no `build/c/test-runner`, and this environment is not MSYS2 CLANG64. CBM structural discovery was blocked by an active daemon using a conflicting build; the required local Cognee dataset switch also failed with `Operation not permitted`, so I fell back to source search. No product code, tests, toolchain pin, or Git history was changed; the new script is the only worktree change.

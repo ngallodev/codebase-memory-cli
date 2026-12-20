@@ -1,0 +1,44 @@
+iteration	suite	mode	exit_code	seconds	log	evidence
+1	py_lsp_stress	capture	0	3	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-1-py_lsp_stress.log	-
+1	extraction_imports	capture	0	3	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-1-extraction_imports.log	-
+1	rust_lsp	capture	0	3	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-1-rust_lsp.log	-
+1	repro_lsp_ordered_local	capture	3221225477	3	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-1-repro_lsp_ordered_local.log	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/captures/iter-1-repro_lsp_ordered_local.txt /c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/captures/iter-1-repro_lsp_ordered_local.dmp /c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/captures/iter-1-repro_lsp_ordered_local.symbols.txt
+2	extraction_imports	capture	0	0	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-2-extraction_imports.log	-
+2	py_lsp_stress	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-2-py_lsp_stress.log	-
+2	repro_lsp_ordered_local	capture	3221225477	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-2-repro_lsp_ordered_local.log	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/captures/iter-2-repro_lsp_ordered_local.txt /c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/captures/iter-2-repro_lsp_ordered_local.dmp /c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/captures/iter-2-repro_lsp_ordered_local.symbols.txt
+1	java_lsp	capture	0	2	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-1-java_lsp.log	-
+3	repro_lsp_ordered_local	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-3-repro_lsp_ordered_local.log	-
+3	py_lsp_stress	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-3-py_lsp_stress.log	-
+2	java_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-2-java_lsp.log	-
+2	rust_lsp	capture	0	2	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-2-rust_lsp.log	-
+3	extraction_imports	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-3-extraction_imports.log	-
+3	java_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-3-java_lsp.log	-
+3	rust_lsp	capture	0	2	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-3-rust_lsp.log	-
+4	repro_lsp_ordered_local	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-4-repro_lsp_ordered_local.log	-
+4	py_lsp_stress	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-4-py_lsp_stress.log	-
+4	extraction_imports	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-4-extraction_imports.log	-
+4	java_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-4-java_lsp.log	-
+4	rust_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-4-rust_lsp.log	-
+5	repro_lsp_ordered_local	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-5-repro_lsp_ordered_local.log	-
+5	py_lsp_stress	capture	0	0	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-5-py_lsp_stress.log	-
+5	extraction_imports	capture	0	0	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-5-extraction_imports.log	-
+5	rust_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-5-rust_lsp.log	-
+6	repro_lsp_ordered_local	capture	0	0	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-6-repro_lsp_ordered_local.log	-
+6	py_lsp_stress	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-6-py_lsp_stress.log	-
+5	java_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-5-java_lsp.log	-
+6	extraction_imports	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-6-extraction_imports.log	-
+7	repro_lsp_ordered_local	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-7-repro_lsp_ordered_local.log	-
+6	java_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-6-java_lsp.log	-
+6	rust_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-6-rust_lsp.log	-
+7	py_lsp_stress	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-7-py_lsp_stress.log	-
+7	extraction_imports	capture	0	0	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-7-extraction_imports.log	-
+7	rust_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-7-rust_lsp.log	-
+7	java_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-7-java_lsp.log	-
+8	repro_lsp_ordered_local	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-8-repro_lsp_ordered_local.log	-
+8	extraction_imports	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-8-extraction_imports.log	-
+8	py_lsp_stress	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-8-py_lsp_stress.log	-
+8	rust_lsp	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-8-rust_lsp.log	-
+9	repro_lsp_ordered_local	capture	0	2	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-9-repro_lsp_ordered_local.log	-
+9	extraction_imports	capture	0	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-9-extraction_imports.log	-
+9	py_lsp_stress	capture	3221225477	1	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-9-py_lsp_stress.log	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/captures/iter-9-py_lsp_stress.txt /c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/captures/iter-9-py_lsp_stress.dmp /c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/captures/iter-9-py_lsp_stress.symbols.txt
+8	java_lsp	capture	0	2	/c/Users/runneradmin/cbm-ci-tmp-12d7b86995954a1f8164ee7de3593e2e/crash-repro/run-20261220-221417/iter-8-java_lsp.log	-

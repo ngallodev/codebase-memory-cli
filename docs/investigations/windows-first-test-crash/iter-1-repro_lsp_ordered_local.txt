@@ -1,0 +1,123 @@
+second-chance exception code=0xc0000005 thread=7336 address=0x7ffe12d1cb03 access=read target=0x3650c1a8258
+target address=0x3650c1a8258 base=0x3650c1a8000 size=0xdc8de01d000 state=0x2000 protect=0x0 type=0x20000
+first-chance exceptions so far=3518, most recent last:
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35dc2db6000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35dc2db7000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35dc2db8000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35dc2db9000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35dc2dba000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35dc2dbb000
+  code=0xc0000005 thread=7336 address=0x7ffe12d1cb03 op=0 target=0x3650c1a4018
+  code=0xc0000005 thread=7336 address=0x7ffe12d2098c op=0 target=0x3650c1a6000
+  code=0xc0000005 thread=7336 address=0x7ffe12d121d5 op=0 target=0x112eebb90e60
+  code=0xc0000005 thread=7336 address=0x7ffe12d121d5 op=0 target=0x112eeb7b7840
+  code=0xc0000005 thread=7336 address=0x7ffe12d16753 op=0 target=0x112eeba42aa0
+  code=0xc0000005 thread=7336 address=0x7ff61b4df8c7 op=0 target=0x1550ad00c56
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed710 op=1 target=0x35d4adb4020
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d4adb5000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d4adb6000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d4adb7000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d4adb8000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d4adb9000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d4adba000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d4adbb000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed710 op=1 target=0x35d82db4020
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d82db5000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d82db6000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d82db7000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d82db8000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d82db9000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d82dba000
+  code=0xc0000005 thread=7336 address=0x7ffe2c9ed73b op=1 target=0x35d82dbb000
+  code=0xc0000005 thread=7336 address=0x7ffe12d16753 op=0 target=0x112eebac1990
+  code=0xc0000005 thread=7336 address=0x7ffe12d121d5 op=0 target=0x112eebac00b8
+  code=0xc0000005 thread=7336 address=0x7ff61cb88e62 op=0 target=0x1550ad01e14
+  code=0xc0000005 thread=7336 address=0x7ffe12d1cb03 op=0 target=0x3650c1a8258
+registers RIP=0x7ffe12d1cb03 RSP=0x1557e9d00 RBP=0x1557e9d80 RAX=0x3650c1a8259 RBX=0x3650c1a8258 RCX=0x11af301412c0 RDX=0x11af301400de
+registers RSI=0x235e6028259 RDI=0x3650c1a8258 R8=0x10 R9=0x3650c1a8258 R10=0x11af301412cf R11=0x235e6028258 R12=0x0 R13=0xf2f2f2f2f2f8f8f8 R14=0x10001 R15=0x0 EFLAGS=0x10202
+segments CS=0033 DS=002b ES=002b FS=0053 GS=002b SS=002b
+debug-registers DR0=0x0 DR1=0x0 DR2=0x0 DR3=0x0 DR6=0x0 DR7=0x0 MXCSR=0x1f80
+x87-control CW=0x37f SW=0x0 TW=0x0 opcode=0x0 error-offset=0x0 data-offset=0x0
+x87[0]=0x00000000000000000000000000000000
+x87[1]=0x00000000000000000000000000000000
+x87[2]=0x00000000000000000000000000000000
+x87[3]=0x00000000000000000000000000000000
+x87[4]=0x00000000000000000000000000000000
+x87[5]=0x00000000000000000000000000000000
+x87[6]=0x00000000000000000000000000000000
+x87[7]=0x00000000000000000000000000000000
+XMM0=0x0000000100000014000011af30090000
+XMM1=0x00000000000000000000000000000000
+XMM2=0x00000000000000000000000000000000
+XMM3=0x00000000000000000000000000000000
+XMM4=0x00000000000000000000000000000000
+XMM5=0x00000000000000000000000000000000
+XMM6=0x00000000000000000000000000000000
+XMM7=0x00000000000000000000000000000000
+XMM8=0x00000000000000000000000000000000
+XMM9=0x00000000000000000000000000000000
+XMM10=0x00000000000000000000000000000000
+XMM11=0x00000000000000000000000000000000
+XMM12=0x00000000000000000000000000000000
+XMM13=0x00000000000000000000000000000000
+XMM14=0x00000000000000000000000000000000
+XMM15=0x00000000000000000000000000000000
+RIP address=0x7ffe12d1cb03 base=0x7ffe12d1c000 size=0x17000 state=0x1000 protect=0x20 type=0x1000000
+TEB=0x0
+TLS-pointer address=unavailable
+TLS-slots-array address=0x1480 kind=inline
+TLS-slots-first address=unavailable
+TLS-expansion-slots address=unavailable
+FLS-data address=unavailable
+modules count=27
+module test-runner.exe base=0x7ff619910000 size=0x27f63000 path=D:\a\codebase-memory-cli\codebase-memory-cli\build\c\test-runner.exe
+module ntdll.dll base=0x7ffe2f280000 size=0x264000 path=C:\Windows\SYSTEM32\ntdll.dll
+module KERNEL32.DLL base=0x7ffe2e6f0000 size=0xca000 path=C:\Windows\System32\KERNEL32.DLL
+module KERNELBASE.dll base=0x7ffe2c380000 size=0x3ec000 path=C:\Windows\System32\KERNELBASE.dll
+module apphelp.dll base=0x7ffe28280000 size=0x9f000 path=C:\Windows\SYSTEM32\apphelp.dll
+module WS2_32.dll base=0x7ffe2f1b0000 size=0x7e000 path=C:\Windows\System32\WS2_32.dll
+module ucrtbase.dll base=0x7ffe2c900000 size=0x14b000 path=C:\Windows\System32\ucrtbase.dll
+module RPCRT4.dll base=0x7ffe2dd70000 size=0x118000 path=C:\Windows\System32\RPCRT4.dll
+module SHELL32.dll base=0x7ffe2de90000 size=0x752000 path=C:\Windows\System32\SHELL32.dll
+module msvcp_win.dll base=0x7ffe2cbe0000 size=0xa3000 path=C:\Windows\System32\msvcp_win.dll
+module USER32.dll base=0x7ffe2d4d0000 size=0x1c5000 path=C:\Windows\System32\USER32.dll
+module win32u.dll base=0x7ffe2c8d0000 size=0x27000 path=C:\Windows\System32\win32u.dll
+module GDI32.dll base=0x7ffe2e610000 size=0x2b000 path=C:\Windows\System32\GDI32.dll
+module gdi32full.dll base=0x7ffe2cc90000 size=0x12d000 path=C:\Windows\System32\gdi32full.dll
+module wintypes.dll base=0x7ffe2cdd0000 size=0x16a000 path=C:\Windows\System32\wintypes.dll
+module combase.dll base=0x7ffe2e7c0000 size=0x387000 path=C:\Windows\System32\combase.dll
+module ADVAPI32.dll base=0x7ffe2d000000 size=0xb5000 path=C:\Windows\System32\ADVAPI32.dll
+module msvcrt.dll base=0x7ffe2e640000 size=0xa9000 path=C:\Windows\System32\msvcrt.dll
+module sechost.dll base=0x7ffe2eb80000 size=0xa7000 path=C:\Windows\System32\sechost.dll
+module libclang_rt.asan_dynamic-x86_64.dll base=0x7ffe12cd0000 size=0xa8c000 path=D:\a\_temp\msys64\clang64\bin\libclang_rt.asan_dynamic-x86_64.dll
+module bcrypt.dll base=0x7ffe2c260000 size=0x2a000 path=C:\Windows\SYSTEM32\bcrypt.dll
+module USERENV.dll base=0x7ffe2b690000 size=0x2b000 path=C:\Windows\SYSTEM32\USERENV.dll
+module libc++.dll base=0x7ffe12b70000 size=0x15e000 path=D:\a\_temp\msys64\clang64\bin\libc++.dll
+module CRYPTBASE.DLL base=0x7ffe2b830000 size=0xc000 path=C:\Windows\SYSTEM32\CRYPTBASE.DLL
+module bcryptPrimitives.dll base=0x7ffe2c810000 size=0xac000 path=C:\Windows\System32\bcryptPrimitives.dll
+module IMM32.DLL base=0x7ffe2d0c0000 size=0x31000 path=C:\Windows\System32\IMM32.DLL
+module ntmarta.dll base=0x7ffe2b190000 size=0x36000 path=C:\Windows\SYSTEM32\ntmarta.dll
+stack tid=7336
+  #00 libclang_rt.asan_dynamic-x86_64.dll+0x4cb03 (0x7ffe12d1cb03)
+  #01 test-runner.exe+0x3740612 (0x7ff61d050612)
+  #02 test-runner.exe+0x37591e1 (0x7ff61d0691e1)
+  #03 test-runner.exe+0x3279e7b (0x7ff61cb89e7b)
+  #04 test-runner.exe+0x3278fce (0x7ff61cb88fce)
+  #05 test-runner.exe+0x3275936 (0x7ff61cb85936)
+  #06 test-runner.exe+0xf7f695 (0x7ff61a88f695)
+  #07 test-runner.exe+0xf7bba9 (0x7ff61a88bba9)
+  #08 test-runner.exe+0x9be2 (0x7ff619919be2)
+  #09 test-runner.exe+0x10fb (0x7ff6199110fb)
+  #10 KERNEL32.DLL+0x2dd37 (0x7ffe2e71dd37)
+  #11 ntdll.dll+0x3f2dc (0x7ffe2f2bf2dc)
+stack tid=6664
+  #00 ntdll.dll+0x165f34 (0x7ffe2f3e5f34)
+  #01 ntdll.dll+0x84965 (0x7ffe2f304965)
+  #02 KERNEL32.DLL+0x2dd37 (0x7ffe2e71dd37)
+  #03 ntdll.dll+0x3f2dc (0x7ffe2f2bf2dc)
+stack tid=6900
+  #00 ntdll.dll+0x165f34 (0x7ffe2f3e5f34)
+  #01 ntdll.dll+0x84965 (0x7ffe2f304965)
+  #02 KERNEL32.DLL+0x2dd37 (0x7ffe2e71dd37)
+  #03 ntdll.dll+0x3f2dc (0x7ffe2f2bf2dc)
+raw-stack unavailable error=299
