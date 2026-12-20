@@ -27,6 +27,9 @@ pipeline {
         string(name: 'JOBS', defaultValue: '4', description: 'Suites running at once (CI uses 4)')
         booleanParam(name: 'CAPTURE', defaultValue: true, description: 'Record crash stacks and minidumps. Off measures the failure rate without a debugger attached')
     }
+    environment {
+        MSYS2_ROOT = 'C:\\msys64'
+    }
     stages {
         // The Windows agent cannot read the controller's local clone.
         stage('Source') {
@@ -43,9 +46,10 @@ pipeline {
                 script { ws('cbm-win-crash-repro') {
                     deleteDir()
                     unstash 'source'
+                    def root = ''
                     try {
                         msh 'scripts/ci/msys2-pin-clang64-toolchain.sh'
-                        def root = pwsh(returnStdout: true, script:
+                        root = pwsh(returnStdout: true, script:
                             "& scripts/ci/new-protected-temp-root.ps1 -Prefix 'cbm-ci-tmp-' -ProtectDir (Join-Path (Get-Location) 'build\\c')").trim()
                         withEnv(["CBM_CI_TEMP_ROOT=${root}", 'CBM_TEST_LEG=windows-latest-CLANG64', 'CBM_SKIP_PERF=1',
                                  "CBM_CRASH_SUITES=${params.SUITES}", "CBM_CRASH_MINUTES=${params.MINUTES}",
@@ -55,15 +59,19 @@ pipeline {
                                 export TMP="$TEMP"
                                 export TMPDIR="$(cygpath -u "$CBM_CI_TEMP_ROOT")"
                                 CBM_TEST_PHASE=prepare scripts/test.sh CC=clang CXX=clang++
-                                args=(--suites "$CBM_CRASH_SUITES" --minutes "$CBM_CRASH_MINUTES" --jobs "$CBM_CRASH_JOBS" --output build/crash-repro)
+                                args=(--suites "$CBM_CRASH_SUITES" --minutes "$CBM_CRASH_MINUTES" --jobs "$CBM_CRASH_JOBS" --output "$TMPDIR/crash-repro")
                                 if [ "$CBM_CRASH_CAPTURE" = true ]; then args+=(--capture); fi
                                 scripts/ci/windows-crash-repro.sh "${args[@]}"
                             '''
                         }
                     } finally {
-                        msh '''
+                        // Suites run in the protected temp root, not the workspace, whose
+                        // inherited ACL is too open for them. Keep the evidence, then
+                        // remove the root this run created.
+                        if (root) withEnv(["CBM_CI_TEMP_ROOT=${root}"]) { msh '''
                             mkdir -p evidence
-                            for run in build/crash-repro/run-*; do
+                            base="$(cygpath -u "$CBM_CI_TEMP_ROOT")"
+                            for run in "$base"/crash-repro/run-*; do
                               [ -d "$run" ] || continue
                               cp "$run/results.tsv" evidence/ 2>/dev/null || true
                               cp "$run"/captures/*.txt evidence/ 2>/dev/null || true
@@ -71,7 +79,8 @@ pipeline {
                               # Logs of runs that did not exit 0.
                               awk -F '\\t' 'NR>1 && $4!=0 {print $6}' "$run/results.tsv" | head -20 | while read -r f; do cp "$f" evidence/ 2>/dev/null || true; done
                             done
-                        '''
+                            case "$base" in */cbm-ci-tmp-*) rm -rf "$base" ;; esac
+                        ''' }
                         archiveArtifacts artifacts: 'evidence/**', allowEmptyArchive: true
                         deleteDir()
                     }
