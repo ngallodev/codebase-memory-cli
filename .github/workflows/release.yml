@@ -269,7 +269,9 @@ jobs:
       # SBOM content lives in the canonical scripts/ci entry, not inline YAML
       # (venue-parity contract): vendored versions are reviewable there.
       - name: Generate SBOM
-        run: python3 scripts/ci/generate-sbom.py "${{ inputs.version }}"
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/ci/generate-sbom.py "$VERSION"
 
       # actions/attest-sbom is deprecated. What it does now is emit
       # "::warning::actions/attest-sbom has been deprecated" and forward to

@@ -241,7 +241,7 @@ jobs:
           path: ${{ runner.temp }}/test-selection
 
       - name: Test
-        run: scripts/test.sh CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}
+        run: scripts/test.sh CC="$MATRIX_CC" CXX="$MATRIX_CXX"
         env:
           CBM_TEST_SHARD: ${{ matrix.shard }}
           CBM_TEST_LEG: ${{ matrix.os }}-${{ matrix.cc }}
@@ -249,6 +249,8 @@ jobs:
           CBM_TEST_SELECTION_DIR: ${{ inputs.test_selection != '' && runner.os == 'Linux' && runner.arch == 'X64' && format('{0}/test-selection', runner.temp) || inputs.test_selection != '' && inputs.test_selection_portable && format('{0}/test-selection/portable', runner.temp) || '' }}
           CCACHE_DIR: ${{ github.workspace }}/.ccache
           CCACHE_MAXSIZE: 2500M
+          MATRIX_CC: ${{ matrix.cc }}
+          MATRIX_CXX: ${{ matrix.cxx }}
 
       # Every shard of a leg builds the identical runner, so one shard's
       # cache carries the complete object set: shard 1 (or the unsharded
@@ -590,10 +592,12 @@ jobs:
           # The TSan leg lives in the canonical test entry (same file the
           # compose test-tsan service runs); env.sh supplies the verified
           # ccache masquerade.
-          scripts/test.sh --tsan CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}
+          scripts/test.sh --tsan CC="$MATRIX_CC" CXX="$MATRIX_CXX"
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
           CCACHE_MAXSIZE: 2500M
+          MATRIX_CC: ${{ matrix.cc }}
+          MATRIX_CXX: ${{ matrix.cxx }}
 
       - name: ccache stats
         if: always()

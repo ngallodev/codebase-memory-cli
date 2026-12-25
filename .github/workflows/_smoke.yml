@@ -113,9 +113,12 @@ jobs:
           name: binaries-${{ matrix.goos }}-${{ matrix.goarch }}
 
       - name: Extract release artifact
+        env:
+          MATRIX_GOOS: ${{ matrix.goos }}
+          MATRIX_GOARCH: ${{ matrix.goarch }}
         run: |
           mkdir -p "$RUNNER_TEMP/cbm-artifact"
-          tar -xzf codebase-memory-cli-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz \
+          tar -xzf "codebase-memory-cli-${MATRIX_GOOS}-${MATRIX_GOARCH}.tar.gz" \
             -C "$RUNNER_TEMP/cbm-artifact"
           chmod +x "$RUNNER_TEMP/cbm-artifact/codebase-memory-cli"
 
@@ -204,8 +207,10 @@ jobs:
 
       - name: Extract release artifact
         shell: msys2 {0}
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          ARCH=${{ matrix.arch }}
+          ARCH="$MATRIX_ARCH"
           ARTIFACT_DIR="$(cygpath -u "$RUNNER_TEMP")/cbm-artifact"
           mkdir -p "$ARTIFACT_DIR"
           unzip -o "codebase-memory-cli-windows-${ARCH}.zip" -d "$ARTIFACT_DIR"
@@ -301,9 +306,11 @@ jobs:
           name: binaries-linux-${{ matrix.arch }}-portable
 
       - name: Extract release artifact
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p "$RUNNER_TEMP/cbm-artifact"
-          tar -xzf codebase-memory-cli-linux-${{ matrix.arch }}-portable.tar.gz \
+          tar -xzf "codebase-memory-cli-linux-${MATRIX_ARCH}-portable.tar.gz" \
             -C "$RUNNER_TEMP/cbm-artifact"
           chmod +x "$RUNNER_TEMP/cbm-artifact/codebase-memory-cli"
 

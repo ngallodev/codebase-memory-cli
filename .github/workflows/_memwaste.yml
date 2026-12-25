@@ -60,7 +60,9 @@ jobs:
           scripts/memwaste.sh "$GITHUB_WORKSPACE" --top 40 --out "$RUNNER_TEMP/memwaste-event" \
             | tee "$RUNNER_TEMP/memwaste-event/report.txt"
       - name: Ratchet (report-only)
-        run: python3 scripts/memwaste-ratchet.py --out "$RUNNER_TEMP/memwaste-event" --venue ${{ inputs.mode }}-linux
+        env:
+          MEMWASTE_MODE: ${{ inputs.mode }}
+        run: python3 scripts/memwaste-ratchet.py --out "$RUNNER_TEMP/memwaste-event" --venue "${MEMWASTE_MODE}-linux"
       - name: Upload report
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

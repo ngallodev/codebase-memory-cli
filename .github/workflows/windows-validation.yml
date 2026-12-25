@@ -58,24 +58,28 @@ jobs:
         shell: msys2 {0}
         env:
           PYTHONUTF8: "1"
+          MATRIX_OS: ${{ matrix.os }}
+          FIXTURE_FILES: ${{ inputs.fixture_files }}
         run: |
           mkdir -p validation-evidence
           python scripts/evaluate-windows-validation.py \
             --binary build/c/codebase-memory-cli.exe \
-            --output "validation-evidence/windows-validation-${{ matrix.os }}.json" \
-            --concurrency-output "validation-evidence/concurrency-${{ matrix.os }}.json" \
-            --fixture-files "${{ inputs.fixture_files }}"
+            --output "validation-evidence/windows-validation-${MATRIX_OS}.json" \
+            --concurrency-output "validation-evidence/concurrency-${MATRIX_OS}.json" \
+            --fixture-files "$FIXTURE_FILES"
 
       - name: Package validation candidate
         if: always()
         shell: msys2 {0}
+        env:
+          MATRIX_OS: ${{ matrix.os }}
         run: |
           mkdir -p validation-package
           cp build/c/codebase-memory-cli.exe validation-package/ 2>/dev/null || true
           cp THIRD_PARTY.md validation-package/ 2>/dev/null || true
           cp README.md validation-package/ 2>/dev/null || true
           cp validation-evidence/*.json validation-package/ 2>/dev/null || true
-          (cd validation-package && zip -9 -r "../codebase-memory-cli-windows-x64-${{ matrix.os }}-validation.zip" .)
+          (cd validation-package && zip -9 -r "../codebase-memory-cli-windows-x64-${MATRIX_OS}-validation.zip" .)
 
       - name: Upload Windows validation candidate and evidence
         if: always()
