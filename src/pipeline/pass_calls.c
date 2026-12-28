@@ -1021,7 +1021,8 @@ static const cbm_gbuf_node_t *calls_field_target(cbm_pipeline_ctx_t *ctx, const 
                                                  const cbm_gbuf_node_t *target_node,
                                                  bool arrow_bound, cbm_resolution_t *res) {
     switch (cbm_call_onto_field_policy(lang, call->callee_name, target_node->label,
-                                       target_node->file_path)) {
+                                       target_node->file_path, source_node->qualified_name,
+                                       target_node->qualified_name)) {
     case CBM_FIELD_CALL_DROP:
         return NULL;
     case CBM_FIELD_CALL_AS_USAGE:
@@ -1542,7 +1543,7 @@ static CBMReturnTypeTable *build_return_type_table(const cbm_gbuf_t *gbuf) {
 
     for (int i = 0; i < method_count && rtt->count < CBM_RETURN_TYPE_TABLE_CAP; i++) {
         const cbm_gbuf_node_t *n = method_nodes[i];
-        /* A bounded table main's methods fill: never a node only typed rules reach. */
+        /* A bounded table for methods found by name: never a node only typed rules reach. */
         if (!n->qualified_name || !n->properties_json || !cbm_gbuf_node_name_lookup(n)) {
             continue;
         }

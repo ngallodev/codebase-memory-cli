@@ -44,8 +44,8 @@ static CBMFileResult *extract_kotlin(const char *source) {
 }
 
 static CBMFileResult *extract_kotlin_path(const char *source, const char *rel_path) {
-    return cbm_extract_file(source, (int)strlen(source), CBM_LANG_KOTLIN, "test", rel_path, 0,
-                            NULL, NULL);
+    return cbm_extract_file(source, (int)strlen(source), CBM_LANG_KOTLIN, "test", rel_path, 0, NULL,
+                            NULL);
 }
 
 /* Search resolved_calls for a match where caller contains callerSub
@@ -314,8 +314,34 @@ TEST(ktlsp_companion_object_call) {
                                       "}\n"
                                       "fun main() { val log = Logger.create() }\n");
     ASSERT_NOT_NULL(r);
-    /* Foo.bar() with bar in Companion */
-    ASSERT_GTE(require_resolved(r, "main", "create"), 0);
+    /* Foo.bar() with bar in an unnamed companion. The extractor makes no node
+     * for a member of an unnamed companion, so the file has no definition named
+     * `create` and the run emits no row: a row would reach no node of its own,
+     * and the call join may place it on another `create` of the project. Once
+     * the extractor makes a node for such a member, the file has a definition
+     * of that name and the row is emitted again
+     * (ktlsp_companion_member_name_defined_in_file is the side with one). */
+    ASSERT_EQ(count_resolved(r, "main", "create"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
+/* The other side of ktlsp_companion_object_call: the file defines the name
+ * `create` (a top-level function), so the run keeps its row for the
+ * companion's `create`. The rule cannot tell from a name whether a definition
+ * of that name is the companion member's own node (the extractor puts some
+ * companions' members elsewhere), so it keeps the row. Pinned here: the row is
+ * emitted. Not pinned: which node the call join gives it, the join's decision. */
+TEST(ktlsp_companion_member_name_defined_in_file) {
+    CBMFileResult *r = extract_kotlin("class Logger {\n"
+                                      "    companion object {\n"
+                                      "        fun create(): Logger = Logger()\n"
+                                      "    }\n"
+                                      "}\n"
+                                      "fun create(): Int = 0\n"
+                                      "fun main() { val log = Logger.create() }\n");
+    ASSERT_NOT_NULL(r);
+    ASSERT_GTE(require_resolved(r, "main", "Companion.create"), 0);
     cbm_free_result(r);
     PASS();
 }
@@ -336,9 +362,8 @@ TEST(ktlsp_object_singleton) {
 /* ── 7. Extension functions ────────────────────────────────── */
 
 TEST(ktlsp_extension_function) {
-    CBMFileResult *r =
-        extract_kotlin("fun String.shout(): String = this.uppercase() + \"!\"\n"
-                       "fun cheer(s: String): String = s.shout()\n");
+    CBMFileResult *r = extract_kotlin("fun String.shout(): String = this.uppercase() + \"!\"\n"
+                                      "fun cheer(s: String): String = s.shout()\n");
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "cheer", "shout"), 0);
     cbm_free_result(r);
@@ -597,8 +622,8 @@ TEST(ktlsp_stdlib_string_chain) {
 }
 
 TEST(ktlsp_stdlib_collection_pipe) {
-    CBMFileResult *r =
-        extract_kotlin("fun pipe(xs: List<Int>): Int = xs.filter { it > 0 }.map { it * 2 }.sum()\n");
+    CBMFileResult *r = extract_kotlin(
+        "fun pipe(xs: List<Int>): Int = xs.filter { it > 0 }.map { it * 2 }.sum()\n");
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "pipe", "filter"), 0);
     ASSERT_GTE(require_resolved(r, "pipe", "map"), 0);
@@ -647,7 +672,11 @@ TEST(ktlsp_factory_pattern) {
                                       "    db.query()\n"
                                       "}\n");
     ASSERT_NOT_NULL(r);
-    ASSERT_GTE(require_resolved(r, "main", "create"), 0);
+    /* `create` is a member of an unnamed companion: no node, so no row (see
+     * ktlsp_companion_object_call; the row returns once the extractor makes a
+     * node for it). The call is still typed: `db.query()` resolves through
+     * `create`'s return type. */
+    ASSERT_EQ(count_resolved(r, "main", "create"), 0);
     ASSERT_GTE(require_resolved(r, "main", "query"), 0);
     cbm_free_result(r);
     PASS();
@@ -701,8 +730,7 @@ TEST(ktlsp_only_imports) {
 }
 
 TEST(ktlsp_kts_script) {
-    CBMFileResult *r =
-        extract_kotlin_path("println(\"hello from script\")\n", "build.gradle.kts");
+    CBMFileResult *r = extract_kotlin_path("println(\"hello from script\")\n", "build.gradle.kts");
     ASSERT_NOT_NULL(r);
     cbm_free_result(r);
     PASS();
@@ -902,7 +930,7 @@ TEST(ktlsp_real_world_builder) {
     ASSERT_GTE(require_resolved(r, "build", "StringBuilder"), 0);
     /* append should resolve through the chained returns */
     int n_append = count_resolved(r, "build", "append");
-    ASSERT_TRUE(n_append >= 1);  /* tree-sitter only would get 0 */
+    ASSERT_TRUE(n_append >= 1); /* tree-sitter only would get 0 */
     cbm_free_result(r);
     PASS();
 }
@@ -961,10 +989,11 @@ TEST(ktlsp_long_chain) {
 
 TEST(ktlsp_operator_plus) {
     /* `a + b` desugars to `a.plus(b)` for any registered type. */
-    CBMFileResult *r = extract_kotlin("class Money(val cents: Int) {\n"
-                                      "    operator fun plus(o: Money): Money = Money(cents + o.cents)\n"
-                                      "}\n"
-                                      "fun add(a: Money, b: Money): Money = a + b\n");
+    CBMFileResult *r =
+        extract_kotlin("class Money(val cents: Int) {\n"
+                       "    operator fun plus(o: Money): Money = Money(cents + o.cents)\n"
+                       "}\n"
+                       "fun add(a: Money, b: Money): Money = a + b\n");
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "add", "plus"), 0);
     cbm_free_result(r);
@@ -983,10 +1012,11 @@ TEST(ktlsp_operator_compareTo) {
 }
 
 TEST(ktlsp_operator_in_contains) {
-    CBMFileResult *r = extract_kotlin("class Bag(val items: List<String>) {\n"
-                                      "    operator fun contains(s: String): Boolean = items.contains(s)\n"
-                                      "}\n"
-                                      "fun has(b: Bag): Boolean = \"x\" in b\n");
+    CBMFileResult *r =
+        extract_kotlin("class Bag(val items: List<String>) {\n"
+                       "    operator fun contains(s: String): Boolean = items.contains(s)\n"
+                       "}\n"
+                       "fun has(b: Bag): Boolean = \"x\" in b\n");
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "has", "contains"), 0);
     cbm_free_result(r);
@@ -1309,13 +1339,12 @@ TEST(ktlsp_inline_lambda_body_to_caller) {
      * caller. Our walker already attributes calls inside trailing lambdas
      * to the OUTER caller (we don't change enclosing_func_qn when entering
      * the lambda). This matches the LSP's effective output. */
-    CBMFileResult *r =
-        extract_kotlin("inline fun retry(block: () -> Unit) { block() }\n"
-                       "fun main() {\n"
-                       "    retry {\n"
-                       "        println(\"hi\")\n"
-                       "    }\n"
-                       "}\n");
+    CBMFileResult *r = extract_kotlin("inline fun retry(block: () -> Unit) { block() }\n"
+                                      "fun main() {\n"
+                                      "    retry {\n"
+                                      "        println(\"hi\")\n"
+                                      "    }\n"
+                                      "}\n");
     ASSERT_NOT_NULL(r);
     /* main → retry edge */
     ASSERT_GTE(require_resolved(r, "main", "retry"), 0);
@@ -1329,13 +1358,12 @@ TEST(ktlsp_inline_lambda_body_to_caller) {
 TEST(ktlsp_inline_run_block) {
     /* `run { ... }` is a stdlib inline function. Inside the block, calls
      * should be attributed to the enclosing function. */
-    CBMFileResult *r =
-        extract_kotlin("class Logger { fun log(msg: String) {} }\n"
-                       "fun setup(l: Logger) {\n"
-                       "    run {\n"
-                       "        l.log(\"started\")\n"
-                       "    }\n"
-                       "}\n");
+    CBMFileResult *r = extract_kotlin("class Logger { fun log(msg: String) {} }\n"
+                                      "fun setup(l: Logger) {\n"
+                                      "    run {\n"
+                                      "        l.log(\"started\")\n"
+                                      "    }\n"
+                                      "}\n");
     ASSERT_NOT_NULL(r);
     ASSERT_GTE(require_resolved(r, "setup", "log"), 0);
     cbm_free_result(r);
@@ -1363,10 +1391,9 @@ TEST(ktlsp_reified_doesnt_crash) {
      * arguments which the grammar accepts via the standard
      * `simple_user_type` syntax; we don't track T-substitution but we do
      * emit the function call edge. */
-    CBMFileResult *r = extract_kotlin(
-        "inline fun <reified T> classify(x: Any): Boolean = x is T\n"
-        "fun pickFirst(): Boolean = classify<String>(\"hi\")\n"
-        "fun pickSecond(): Boolean = classify<Int>(42)\n");
+    CBMFileResult *r = extract_kotlin("inline fun <reified T> classify(x: Any): Boolean = x is T\n"
+                                      "fun pickFirst(): Boolean = classify<String>(\"hi\")\n"
+                                      "fun pickSecond(): Boolean = classify<Int>(42)\n");
     ASSERT_NOT_NULL(r);
     /* The grammar may not produce a clean call_expression for explicit-
      * generic calls; accept either a direct hit OR no crash. The test
@@ -1407,11 +1434,10 @@ TEST(ktlsp_callable_ref_method) {
 TEST(ktlsp_callable_ref_class_literal) {
     /* `Foo::class` produces a KClass — should not emit a method-call edge
      * but should not crash. */
-    CBMFileResult *r =
-        extract_kotlin("class Service\n"
-                       "fun main() {\n"
-                       "    val k = Service::class\n"
-                       "}\n");
+    CBMFileResult *r = extract_kotlin("class Service\n"
+                                      "fun main() {\n"
+                                      "    val k = Service::class\n"
+                                      "}\n");
     ASSERT_NOT_NULL(r);
     /* Specifically NO call edge for `class` since it's a literal. */
     cbm_free_result(r);
@@ -1438,6 +1464,7 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_string_method_dispatch);
     RUN_TEST(ktlsp_list_method_dispatch);
     RUN_TEST(ktlsp_companion_object_call);
+    RUN_TEST(ktlsp_companion_member_name_defined_in_file);
     RUN_TEST(ktlsp_object_singleton);
     RUN_TEST(ktlsp_extension_function);
     RUN_TEST(ktlsp_extension_method_on_list);
