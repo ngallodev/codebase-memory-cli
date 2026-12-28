@@ -354,7 +354,7 @@ char *cbm_def_props_buf(const CBMDefinition *def, char *stack, size_t *size);
 
 /* Add a file's own doc (Go package comment, Rust inner docs) to its File node
  * as "docstring". */
-void cbm_def_file_doc(const cbm_gbuf_node_t *file_node, const char *doc);
+void cbm_def_file_doc(cbm_gbuf_t *gb, const cbm_gbuf_node_t *file_node, const char *doc);
 
 /* A definition's decorator route (def->route_path, e.g. an ASP.NET [HttpGet("x")]
  * action): upsert its Route node and the definition -> Route HANDLES edge. Both

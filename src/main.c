@@ -2431,10 +2431,11 @@ static char *main_local_cli_daemon_execute(const char *tool_name, const char *ar
         }
     }
     free(response);
+    (void)cbm_daemon_runtime_client_close(bootstrap.client, MAIN_CLOSE_TIMEOUT_MS);
     if (!result) {
         (void)fprintf(stderr, "error: daemon-backed CLI execution failed\n");
     }
-    (void)cbm_daemon_runtime_client_close(bootstrap.client, MAIN_CLOSE_TIMEOUT_MS);
+    cbm_daemon_ipc_endpoint_free(endpoint);
     return result;
 }
 
