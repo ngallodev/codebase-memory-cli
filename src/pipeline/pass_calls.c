@@ -822,6 +822,9 @@ static bool emit_http_async_edge(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
         if (!method && res && res->qualified_name) {
             method = cbm_service_pattern_http_method(res->qualified_name);
         }
+        if (!method) {
+            method = call->http_method;
+        }
     }
     const char *broker =
         (svc == CBM_SVC_ASYNC) ? cbm_service_pattern_broker(res->qualified_name) : NULL;
@@ -1509,6 +1512,14 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
     if (cbm_go_suppress_bare_init_bind(lang == CBM_LANG_GO, call->is_method, call->callee_name,
                                        res.strategy, target_node->label)) {
         return 0;
+    }
+    /* Go's go/build model forbids non-_test.go files from calling definitions
+     * declared in _test.go files (#2037). A route registration whose verb
+     * collided with a _test.go helper still gets its Route node. MUST match
+     * pass_parallel.c exactly. */
+    if (cbm_go_suppress_non_test_to_test(lang, rel, target_node->file_path, res.strategy)) {
+        return calls_emit_route_call(ctx, call, source_node, module_qn, result, imp_keys, imp_vals,
+                                     imp_count, route_mount, lang, evidence);
     }
     evidence->candidate_qn = target_node->qualified_name;
     evidence->calls_emitted |=
