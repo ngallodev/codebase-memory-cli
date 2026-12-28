@@ -101,6 +101,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # SMOKE_REQUIRE_WRAPPERS=1 needs a Go toolchain for the Go wrapper.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -113,9 +115,12 @@ jobs:
           name: binaries-${{ matrix.goos }}-${{ matrix.goarch }}
 
       - name: Extract release artifact
+        env:
+          MATRIX_GOOS: ${{ matrix.goos }}
+          MATRIX_GOARCH: ${{ matrix.goarch }}
         run: |
           mkdir -p "$RUNNER_TEMP/cbm-artifact"
-          tar -xzf codebase-memory-cli-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz \
+          tar -xzf "codebase-memory-cli-${MATRIX_GOOS}-${MATRIX_GOARCH}.tar.gz" \
             -C "$RUNNER_TEMP/cbm-artifact"
           chmod +x "$RUNNER_TEMP/cbm-artifact/codebase-memory-cli"
 
@@ -176,6 +181,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # SMOKE_REQUIRE_WRAPPERS=1 needs a Go toolchain for the Go wrapper; the
       # MSYS2 shell below inherits it (path-type: inherit).
@@ -204,8 +211,10 @@ jobs:
 
       - name: Extract release artifact
         shell: msys2 {0}
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          ARCH=${{ matrix.arch }}
+          ARCH="$MATRIX_ARCH"
           ARTIFACT_DIR="$(cygpath -u "$RUNNER_TEMP")/cbm-artifact"
           mkdir -p "$ARTIFACT_DIR"
           unzip -o "codebase-memory-cli-windows-${ARCH}.zip" -d "$ARTIFACT_DIR"
@@ -289,6 +298,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # SMOKE_REQUIRE_WRAPPERS=1 needs a Go toolchain for the Go wrapper.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -301,9 +312,11 @@ jobs:
           name: binaries-linux-${{ matrix.arch }}-portable
 
       - name: Extract release artifact
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p "$RUNNER_TEMP/cbm-artifact"
-          tar -xzf codebase-memory-cli-linux-${{ matrix.arch }}-portable.tar.gz \
+          tar -xzf "codebase-memory-cli-linux-${MATRIX_ARCH}-portable.tar.gz" \
             -C "$RUNNER_TEMP/cbm-artifact"
           chmod +x "$RUNNER_TEMP/cbm-artifact/codebase-memory-cli"
 

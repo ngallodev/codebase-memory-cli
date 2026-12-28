@@ -41,6 +41,8 @@ jobs:
       unix: ${{ steps.set.outputs.unix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Compute matrices
         id: set
         env:
@@ -62,13 +64,19 @@ jobs:
     timeout-minutes: 560
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install deps (Linux)
         if: startsWith(matrix.os, 'ubuntu')
         timeout-minutes: 10
         run: bash scripts/ci/apt-sources-guard.sh || exit 100; APT_RETRIES=3; [ -f /etc/apt/apt-mirrors.txt ] && APT_RETRIES=0; sudo apt-get -o Acquire::Retries=$APT_RETRIES -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 --error-on=any update && sudo apt-get -o Acquire::Retries=$APT_RETRIES -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y zlib1g-dev python3 git
       - name: Build
         if: ${{ !inputs.use_release_artifacts }}
-        run: scripts/build.sh ${{ inputs.version && format('--version {0}', inputs.version) || '' }} CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}
+        env:
+          VERSION: ${{ inputs.version }}
+          MATRIX_CC: ${{ matrix.cc }}
+          MATRIX_CXX: ${{ matrix.cxx }}
+        run: scripts/build.sh ${VERSION:+--version "$VERSION"} CC="$MATRIX_CC" CXX="$MATRIX_CXX"
       - name: Download selected release container
         if: ${{ inputs.use_release_artifacts }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -77,9 +85,12 @@ jobs:
           path: ${{ runner.temp }}/cbm-selected-container
       - name: Extract selected release executable
         if: ${{ inputs.use_release_artifacts }}
+        env:
+          MATRIX_GOOS: ${{ matrix.goos }}
+          MATRIX_GOARCH: ${{ matrix.goarch }}
         run: |
           mkdir -p "$RUNNER_TEMP/cbm-selected-artifact"
-          tar -xzf "$RUNNER_TEMP/cbm-selected-container/codebase-memory-cli-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" \
+          tar -xzf "$RUNNER_TEMP/cbm-selected-container/codebase-memory-cli-${MATRIX_GOOS}-${MATRIX_GOARCH}.tar.gz" \
             -C "$RUNNER_TEMP/cbm-selected-artifact" codebase-memory-cli
           chmod +x "$RUNNER_TEMP/cbm-selected-artifact/codebase-memory-cli"
           "$RUNNER_TEMP/cbm-selected-artifact/codebase-memory-cli" --version
@@ -90,10 +101,12 @@ jobs:
         env:
           SELECTED_BINARY: ${{ runner.temp }}/cbm-selected-artifact/codebase-memory-cli
           USE_RELEASE_ARTIFACTS: ${{ inputs.use_release_artifacts }}
+          SOAK_LEGS: ${{ inputs.legs }}
+          SOAK_DURATION_MINUTES: ${{ inputs.duration_minutes }}
         run: |
           binary=build/c/codebase-memory-cli
           test "$USE_RELEASE_ARTIFACTS" != true || binary="$SELECTED_BINARY"
-          scripts/soak-legs.sh --legs "${{ inputs.legs }}" "$binary" ${{ inputs.duration_minutes }}
+          scripts/soak-legs.sh --legs "$SOAK_LEGS" "$binary" "$SOAK_DURATION_MINUTES"
       - name: Upload metrics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -117,6 +130,8 @@ jobs:
     timeout-minutes: 560
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
@@ -146,7 +161,9 @@ jobs:
       - name: Build
         if: ${{ !inputs.use_release_artifacts }}
         shell: msys2 {0}
-        run: scripts/build.sh ${{ inputs.version && format('--version {0}', inputs.version) || '' }} CC=clang CXX=clang++
+        env:
+          VERSION: ${{ inputs.version }}
+        run: scripts/build.sh ${VERSION:+--version "$VERSION"} CC=clang CXX=clang++
       - name: Download selected release container
         if: ${{ inputs.use_release_artifacts }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -166,15 +183,19 @@ jobs:
       # protected-TEMP provisioning is venue text. soak-legs.sh resolves .exe.
       - name: Soak legs (${{ inputs.legs }}, ${{ inputs.duration_minutes }} min each)
         shell: msys2 {0}
+        env:
+          SOAK_LEGS: ${{ inputs.legs }}
+          SOAK_DURATION_MINUTES: ${{ inputs.duration_minutes }}
+          USE_RELEASE_ARTIFACTS: ${{ inputs.use_release_artifacts }}
         run: |
           export TEMP="$(cygpath -m "$CBM_CI_TEMP_ROOT")"
           export TMP="$TEMP"
           export TMPDIR="$(cygpath -u "$CBM_CI_TEMP_ROOT")"
           binary=build/c/codebase-memory-cli
-          if [ "${{ inputs.use_release_artifacts }}" = true ]; then
+          if [ "$USE_RELEASE_ARTIFACTS" = true ]; then
             binary="$(cygpath -u "$RUNNER_TEMP")/cbm-selected-artifact/codebase-memory-cli.exe"
           fi
-          scripts/soak-legs.sh --legs "${{ inputs.legs }}" "$binary" ${{ inputs.duration_minutes }}
+          scripts/soak-legs.sh --legs "$SOAK_LEGS" "$binary" "$SOAK_DURATION_MINUTES"
       - name: Upload metrics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -205,6 +226,8 @@ jobs:
     timeout-minutes: 560
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install soak dependencies
         timeout-minutes: 10
         run: bash scripts/ci/apt-sources-guard.sh || exit 100; APT_RETRIES=3; [ -f /etc/apt/apt-mirrors.txt ] && APT_RETRIES=0; sudo apt-get -o Acquire::Retries=$APT_RETRIES -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 --error-on=any update && sudo apt-get -o Acquire::Retries=$APT_RETRIES -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y python3 git
@@ -214,17 +237,22 @@ jobs:
           name: binaries-linux-${{ matrix.arch }}-portable
           path: ${{ runner.temp }}/cbm-selected-container
       - name: Extract selected portable executable
+        env:
+          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p "$RUNNER_TEMP/cbm-selected-artifact"
-          tar -xzf "$RUNNER_TEMP/cbm-selected-container/codebase-memory-cli-linux-${{ matrix.arch }}-portable.tar.gz" \
+          tar -xzf "$RUNNER_TEMP/cbm-selected-container/codebase-memory-cli-linux-${MATRIX_ARCH}-portable.tar.gz" \
             -C "$RUNNER_TEMP/cbm-selected-artifact" codebase-memory-cli
           chmod +x "$RUNNER_TEMP/cbm-selected-artifact/codebase-memory-cli"
           "$RUNNER_TEMP/cbm-selected-artifact/codebase-memory-cli" --version
       - name: Soak selected portable legs (${{ inputs.legs }}, ${{ inputs.duration_minutes }} min each)
+        env:
+          SOAK_LEGS: ${{ inputs.legs }}
+          SOAK_DURATION_MINUTES: ${{ inputs.duration_minutes }}
         run: |
-          scripts/soak-legs.sh --legs "${{ inputs.legs }}" \
+          scripts/soak-legs.sh --legs "$SOAK_LEGS" \
             "$RUNNER_TEMP/cbm-selected-artifact/codebase-memory-cli" \
-            ${{ inputs.duration_minutes }}
+            "$SOAK_DURATION_MINUTES"
       - name: Upload metrics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -258,14 +286,20 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install deps (Linux)
         if: startsWith(matrix.os, 'ubuntu')
         timeout-minutes: 10
         run: bash scripts/ci/apt-sources-guard.sh || exit 100; APT_RETRIES=3; [ -f /etc/apt/apt-mirrors.txt ] && APT_RETRIES=0; sudo apt-get -o Acquire::Retries=$APT_RETRIES -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 --error-on=any update && sudo apt-get -o Acquire::Retries=$APT_RETRIES -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y zlib1g-dev python3 git
       - name: Build (ASan)
+        env:
+          VERSION: ${{ inputs.version }}
+          MATRIX_CC: ${{ matrix.cc }}
+          MATRIX_CXX: ${{ matrix.cxx }}
         run: |
           SANITIZE="-fsanitize=address,undefined -fno-omit-frame-pointer"
-          scripts/build.sh ${{ inputs.version && format('--version {0}', inputs.version) || '' }} CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} EXTRA_CFLAGS="$SANITIZE" EXTRA_LDFLAGS="$SANITIZE"
+          scripts/build.sh ${VERSION:+--version "$VERSION"} CC="$MATRIX_CC" CXX="$MATRIX_CXX" EXTRA_CFLAGS="$SANITIZE" EXTRA_LDFLAGS="$SANITIZE"
       - name: ASan soak (15 min)
         env:
           ASAN_OPTIONS: "detect_leaks=1:halt_on_error=0:log_path=soak-results/asan"
@@ -290,6 +324,8 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
@@ -307,9 +343,11 @@ jobs:
         run: scripts/ci/msys2-pin-clang64-toolchain.sh
       - name: Build (ASan)
         shell: msys2 {0}
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           SANITIZE="-fsanitize=address,undefined -fno-omit-frame-pointer"
-          scripts/build.sh ${{ inputs.version && format('--version {0}', inputs.version) || '' }} CC=clang CXX=clang++ EXTRA_CFLAGS="$SANITIZE" EXTRA_LDFLAGS="$SANITIZE"
+          scripts/build.sh ${VERSION:+--version "$VERSION"} CC=clang CXX=clang++ EXTRA_CFLAGS="$SANITIZE" EXTRA_LDFLAGS="$SANITIZE"
       - name: ASan soak (15 min, no leak detection)
         shell: msys2 {0}
         env:

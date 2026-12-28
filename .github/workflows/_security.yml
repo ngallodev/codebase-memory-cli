@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: "Layer 1: Static allow-list audit"
         run: |
           bash tests/test_security_audit_subprocess_calls.sh
@@ -37,6 +39,8 @@ jobs:
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install ScanCode Toolkit
         run: |
           CBM_CI_VENV="$RUNNER_TEMP/cbm-ci-venv" scripts/ci/install-python-tools.sh
