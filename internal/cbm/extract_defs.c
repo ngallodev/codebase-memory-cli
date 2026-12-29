@@ -8822,6 +8822,69 @@ static void tf_names_node(tf_names_t *b, TSNode node, const char *source) {
     }
 }
 
+/* A type parameter's name when the grammar gives it no `name` field: its
+ * first type_identifier or identifier child. An unnamed parameter with a
+ * default (`template <class = Foo>`) has none: that child is the default
+ * type, which read as the name made Box<Bar> substitute Bar for Foo. */
+TSNode cbm_type_param_child_name(TSNode param) {
+    if (!ts_node_is_null(ts_node_child_by_field_name(param, TS_FIELD("default_type")))) {
+        return (TSNode){0};
+    }
+    uint32_t n = ts_node_named_child_count(param);
+    for (uint32_t i = 0; i < n; i++) {
+        TSNode ch = ts_node_named_child(param, i);
+        const char *k = ts_node_type(ch);
+        if (strcmp(k, "type_identifier") == 0 || strcmp(k, "identifier") == 0) {
+            return ch;
+        }
+    }
+    return (TSNode){0};
+}
+
+/* A template parameter list's names in declaration order, '|'-joined, or NULL.
+ * A parameter of a kind in `param_kinds` is named by its `name` field (or
+ * cbm_type_param_child_name); any other parameter, or an unnamed one, is
+ * `unnamed`, so positions stay aligned with explicit arguments
+ * (`f<3, Foo>()` binds Foo to the second name). */
+static const char *cpp_type_param_list_names(CBMArena *a, TSNode list, const char *source,
+                                             const char **param_kinds, const char *unnamed) {
+    tf_names_t b = {.a = a};
+    uint32_t n = ts_node_is_null(list) ? 0 : ts_node_named_child_count(list);
+    for (uint32_t i = 0; i < n; i++) {
+        TSNode param = ts_node_named_child(list, i);
+        if (ts_node_is_extra(param)) {
+            continue;
+        }
+        bool typed = cbm_kind_in_set(param, param_kinds);
+        TSNode name = typed ? ts_node_child_by_field_name(param, TS_FIELD("name")) : (TSNode){0};
+        if (typed && ts_node_is_null(name)) {
+            name = cbm_type_param_child_name(param);
+        }
+        if (!ts_node_is_null(name)) {
+            tf_names_node(&b, name, source);
+        } else if (unnamed) {
+            tf_names_add(&b, unnamed, strlen(unnamed));
+        }
+    }
+    return b.len ? b.buf : NULL;
+}
+
+/* C/C++: the parameter names of the template header directly around a def
+ * (`template <class TARGET> TARGET &Cast()`), "?" for a non-type or unnamed
+ * one; NULL outside a template. */
+static const char *cpp_template_param_names(CBMArena *a, TSNode node, const char *source) {
+    static const char *param_kinds[] = {"type_parameter_declaration",
+                                        "optional_type_parameter_declaration",
+                                        "variadic_type_parameter_declaration", NULL};
+    TSNode decl =
+        strcmp(ts_node_type(node), "template_declaration") == 0 ? node : ts_node_parent(node);
+    if (ts_node_is_null(decl) || strcmp(ts_node_type(decl), "template_declaration") != 0) {
+        return NULL;
+    }
+    TSNode params = ts_node_child_by_field_name(decl, TS_FIELD("parameters"));
+    return cpp_type_param_list_names(a, params, source, param_kinds, "?");
+}
+
 enum { TF_BIND_DEPTH = 64 }; /* statement and pattern nesting the binders follow */
 
 /* Go: `[K comparable, V any]` declares K and V (every `name` of every
@@ -9347,6 +9410,29 @@ static const char **js_constructor_option_props(CBMLanguage lang, TSNode node) {
     return option_props;
 }
 
+/* OCaml: a value_definition written `let rec` gets CBM_PROP_OCAML_REC on its
+ * node (extra_props), so a self-call in its body binds the definition itself.
+ * Only a definition with no other extra property is marked. */
+static void ocaml_mark_rec(CBMArena *a, CBMDefinition *def, TSNode node) {
+    if (def->extra_props || strcmp(ts_node_type(node), "value_definition") != 0) {
+        return;
+    }
+    uint32_t n = ts_node_child_count(node);
+    for (uint32_t i = 0; i < n; i++) {
+        if (strcmp(ts_node_type(ts_node_child(node, i)), "rec") != 0) {
+            continue;
+        }
+        const char **kv = (const char **)cbm_arena_alloc(a, CBM_SZ_3 * sizeof(char *));
+        if (kv) {
+            kv[0] = CBM_PROP_OCAML_REC;
+            kv[SKIP_ONE] = CBM_OCAML_REC_TRUE;
+            kv[PAIR_LEN] = NULL;
+            def->extra_props = kv;
+        }
+        return;
+    }
+}
+
 static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec) {
     CBMArena *a = ctx->arena;
 
@@ -9484,7 +9570,7 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
         (ctx->language == CBM_LANG_CPP || ctx->language == CBM_LANG_CUDA ||
          ctx->language == CBM_LANG_TYPESCRIPT || ctx->language == CBM_LANG_TSX ||
          ctx->language == CBM_LANG_ARKTS || ctx->language == CBM_LANG_NIX ||
-         ctx->language == CBM_LANG_PYTHON)) {
+         ctx->language == CBM_LANG_PYTHON || ctx->language == CBM_LANG_OCAML)) {
         def.qualified_name = cbm_arena_sprintf(a, "%s.%s", ctx->enclosing_class_qn, qn_name);
     }
     def.label = "Function";
@@ -9655,6 +9741,10 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
         def_set_type_params(a, &def, java_type_param_names(a, node, ctx->source));
     } else if (ctx->language == CBM_LANG_KOTLIN) {
         def_set_type_params(a, &def, kotlin_type_param_names(a, node, ctx->source));
+    } else if (ctx->language == CBM_LANG_OCAML) {
+        ocaml_mark_rec(a, &def, node);
+    } else if (ctx->language == CBM_LANG_CPP || ctx->language == CBM_LANG_CUDA) {
+        def_set_type_params(a, &def, cpp_template_param_names(a, node, ctx->source));
     }
 
     // Rust: cfg-gated twins (#[cfg(windows)] fn f / #[cfg(not(windows))] fn f)
@@ -12279,6 +12369,8 @@ static void push_method_def_named(CBMExtractCtx *ctx, TSNode child, TSNode class
         def_set_type_params(a, &def, java_type_param_names(a, child, ctx->source));
     } else if (ctx->language == CBM_LANG_KOTLIN) {
         def_set_type_params(a, &def, kotlin_type_param_names(a, child, ctx->source));
+    } else if (ctx->language == CBM_LANG_CPP || ctx->language == CBM_LANG_CUDA) {
+        def_set_type_params(a, &def, cpp_template_param_names(a, child, ctx->source));
     }
     const char *client_path = NULL;
     const char *client_method = NULL;
@@ -12327,9 +12419,8 @@ static void push_method_def_named(CBMExtractCtx *ctx, TSNode child, TSNode class
  * field or variable inside #if/#ifdef/#else/#elif (cbm_conditional_block_types:
  * C, C++, CUDA, Objective-C, C#, ...) is still a member of its class, and its
  * #else twin is a variant of the same member (graph_buffer.c, "Definition
- * variants"). One tree cursor: linear in the body's width, no recursion. */
-enum { MEMBER_CONDITIONAL_DEPTH_MAX = 16 };
-
+ * variants"). One tree cursor: linear in the body's width, no recursion and
+ * no conditional depth cap (#2388). */
 typedef struct {
     TSTreeCursor cursor;
     const char **conditional;
@@ -12368,14 +12459,13 @@ static bool member_iter_advance(member_iter_t *it) {
 static bool member_iter_next(member_iter_t *it, TSNode *out) {
     for (bool have = member_iter_advance(it); have; have = member_iter_advance(it)) {
         TSNode node = ts_tree_cursor_current_node(&it->cursor);
-        while (it->conditional && it->depth < MEMBER_CONDITIONAL_DEPTH_MAX &&
-               cbm_kind_in_set(node, it->conditional) &&
+        while (it->conditional && cbm_kind_in_set(node, it->conditional) &&
                ts_tree_cursor_goto_first_child(&it->cursor)) {
             it->depth++;
             node = ts_tree_cursor_current_node(&it->cursor);
         }
         if (it->conditional && cbm_kind_in_set(node, it->conditional)) {
-            continue; /* an empty (or too deeply nested) block holds no member */
+            continue; /* an empty conditional block holds no member */
         }
         if (it->named && !ts_node_is_named(node)) {
             continue;
@@ -12393,9 +12483,10 @@ static bool member_iter_next(member_iter_t *it, TSNode *out) {
  * than 16 methods never silently drops the rest (#2388). */
 static void extract_objc_impl_methods(CBMExtractCtx *ctx, TSNode impl_node, const char *class_qn,
                                       const CBMLangSpec *spec) {
-    TSNode inline_pending[MEMBER_CONDITIONAL_DEPTH_MAX];
+    enum { OBJC_IMPL_INLINE_CAP = 16 };
+    TSNode inline_pending[OBJC_IMPL_INLINE_CAP];
     TSNode *pending = inline_pending;
-    int cap = MEMBER_CONDITIONAL_DEPTH_MAX;
+    int cap = OBJC_IMPL_INLINE_CAP;
     int count = 0;
     bool alloc_failed = false;
     pending[count++] = impl_node;
@@ -12538,6 +12629,11 @@ static void extract_class_methods(CBMExtractCtx *ctx, TSNode class_node, const c
                 continue;
             }
             method_node = def;
+        }
+        uint32_t template_parts = ts_node_named_child_count(child);
+        if ((ctx->language == CBM_LANG_CPP || ctx->language == CBM_LANG_CUDA) &&
+            strcmp(ts_node_type(child), "template_declaration") == 0 && template_parts > 0) {
+            method_node = ts_node_named_child(child, template_parts - 1);
         }
 
         // TS/JS class-field arrow functions: `handleClick = () => {...}` is a
@@ -13878,6 +13974,53 @@ static const char *go_value_type_text(CBMArena *a, TSNode spec, const char *sour
     return text && pointer ? cbm_arena_sprintf(a, "*%s", text) : text;
 }
 
+/* Go var/const specs. A single `var x = 1` / any `const (...)` group holds its
+ * specs as direct children, but a parenthesized `var ( a = 1; b = 2 )` nests
+ * them under a `var_spec_list` (tree-sitter-go has no const_spec_list).
+ * `repeated` carries the previous spec's type: in a const block a spec with
+ * neither type nor value repeats it (`A Kind = iota; B; C`). */
+static void extract_go_spec(CBMExtractCtx *ctx, TSNode spec, CBMArena *a, const char **repeated) {
+    const char *sk = ts_node_type(spec);
+    if (strcmp(sk, "var_spec") != 0 && strcmp(sk, "const_spec") != 0) {
+        return;
+    }
+    bool bare = strcmp(sk, "const_spec") == 0 &&
+                ts_node_is_null(ts_node_child_by_field_name(spec, TS_FIELD("type"))) &&
+                ts_node_is_null(ts_node_child_by_field_name(spec, TS_FIELD("value")));
+    const char *vtype = bare ? *repeated : go_value_type_text(a, spec, ctx->source);
+    *repeated = vtype;
+    TSNode vname = ts_node_child_by_field_name(spec, TS_FIELD("name"));
+    if (ts_node_is_null(vname)) {
+        return;
+    }
+    int before = ctx->result->defs.count;
+    push_var_def(ctx, cbm_node_text(a, vname, ctx->source), spec);
+    /* The value's type reaches other files (pkg.V.Method()),
+     * never the graph (CBMDefTypeFacts.value_type). */
+    CBMDefTypeFacts *facts = vtype && ctx->result->defs.count == before + 1
+                                 ? def_type_facts(a, &ctx->result->defs.items[before])
+                                 : NULL;
+    if (facts) {
+        facts->value_type = vtype;
+    }
+}
+
+static void extract_go_vars(CBMExtractCtx *ctx, TSNode node, CBMArena *a) {
+    const char *repeated = NULL;
+    uint32_t n = ts_node_named_child_count(node);
+    for (uint32_t i = 0; i < n; i++) {
+        TSNode child = ts_node_named_child(node, i);
+        if (strcmp(ts_node_type(child), "var_spec_list") != 0) {
+            extract_go_spec(ctx, child, a, &repeated);
+            continue;
+        }
+        uint32_t ln = ts_node_named_child_count(child);
+        for (uint32_t j = 0; j < ln; j++) {
+            extract_go_spec(ctx, ts_node_named_child(child, j), a, &repeated);
+        }
+    }
+}
+
 static void extract_vars_mainstream(CBMExtractCtx *ctx, TSNode node, CBMArena *a,
                                     const char *kind) {
     (void)kind;
@@ -13904,38 +14047,9 @@ static void extract_vars_mainstream(CBMExtractCtx *ctx, TSNode node, CBMArena *a
         }
         break;
     }
-    case CBM_LANG_GO: {
-        uint32_t n = ts_node_named_child_count(node);
-        /* In a const block a spec with neither type nor value repeats the
-         * previous spec's (`A Kind = iota; B; C`). */
-        const char *repeated = NULL;
-        for (uint32_t i = 0; i < n; i++) {
-            TSNode child = ts_node_named_child(node, i);
-            const char *ck = ts_node_type(child);
-            if (strcmp(ck, "var_spec") == 0 || strcmp(ck, "const_spec") == 0) {
-                bool bare = strcmp(ck, "const_spec") == 0 &&
-                            ts_node_is_null(ts_node_child_by_field_name(child, TS_FIELD("type"))) &&
-                            ts_node_is_null(ts_node_child_by_field_name(child, TS_FIELD("value")));
-                const char *vtype = bare ? repeated : go_value_type_text(a, child, ctx->source);
-                repeated = vtype;
-                TSNode vname = ts_node_child_by_field_name(child, TS_FIELD("name"));
-                if (!ts_node_is_null(vname)) {
-                    int before = ctx->result->defs.count;
-                    push_var_def(ctx, cbm_node_text(a, vname, ctx->source), child);
-                    /* The value's type reaches other files (pkg.V.Method()),
-                     * never the graph (CBMDefTypeFacts.value_type). */
-                    CBMDefTypeFacts *facts =
-                        vtype && ctx->result->defs.count == before + 1
-                            ? def_type_facts(a, &ctx->result->defs.items[before])
-                            : NULL;
-                    if (facts) {
-                        facts->value_type = vtype;
-                    }
-                }
-            }
-        }
+    case CBM_LANG_GO:
+        extract_go_vars(ctx, node, a);
         break;
-    }
     case CBM_LANG_JAVASCRIPT:
     case CBM_LANG_TYPESCRIPT:
     case CBM_LANG_TSX:
@@ -16282,6 +16396,9 @@ static const char *compute_class_qn(CBMExtractCtx *ctx, TSNode node, const char 
     }
     if (ts_node_is_null(name_node) && ctx->language == CBM_LANG_OBJECTSCRIPT_UDL) {
         name_node = cbm_find_child_by_kind(node, "class_name");
+    }
+    if (ts_node_is_null(name_node)) {
+        name_node = cbm_ocaml_module_binding_name(ctx->language, node);
     }
     if (!ts_node_is_null(name_node)) {
         char *cname = cbm_node_text(ctx->arena, name_node, ctx->source);

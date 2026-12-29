@@ -244,6 +244,7 @@ TSNode cbm_resolve_func_name(TSNode node, CBMLanguage lang);
 // (call-scope) extractor computes the SAME class-qualified enclosing QN as the
 // def extractor — drift dropped the class qualifier from in-body calls (#554/#621).
 char *cbm_cpp_out_of_line_parent_class(CBMArena *a, TSNode node, const char *source);
+TSNode cbm_type_param_child_name(TSNode param);
 
 TSNode cbm_cpp_class_template_scope(TSNode scope, const char *source);
 
@@ -327,6 +328,8 @@ bool cbm_is_call_site(CBMLanguage lang, TSNode node, const char **call_types);
  * turning their children into class methods. Shared by definition and unified
  * walks so TS/TSX scope attribution cannot drift. */
 bool cbm_is_namespace_scope_kind(CBMLanguage lang, const char *kind);
+/* OCaml module_binding: its module_name child (null node otherwise). */
+TSNode cbm_ocaml_module_binding_name(CBMLanguage lang, TSNode node);
 
 // Free the calling thread's cbm_kind_in_set bitset cache (call at thread/process
 // teardown so the thread-local cache is not reported as a leak).

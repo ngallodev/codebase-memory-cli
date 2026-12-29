@@ -3575,8 +3575,8 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * pass_calls.c; the service fallbacks below still see the call. */
         bool php_vendor_call = cbm_pipeline_php_vendor_call(php_vendor, result, call) ||
                                (lsp && !lsp_target && cbm_pipeline_lsp_external_receiver(lsp));
-        bool rust_external = lsp && cbm_pipeline_rust_external_target(
-                                        lang, lsp->strategy, lsp->callee_qn, rc->project_name);
+        bool rust_external = cbm_pipeline_rust_call_external(
+            lang, lsp, rc->project_name, call->callee_name, imp_keys, imp_count);
         /* Typed Swift calls must not scan the global name bucket first. */
         const char *candidates[CBM_SZ_256];
         int count = 0;
@@ -3599,8 +3599,8 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
             } else {
                 /* Python LEGB fallback first (MUST match pass_calls.c). */
                 res = cbm_pipeline_resolve_bound_call(
-                    rc->registry, call, module_qn, imp_keys, imp_vals, imp_count, lang,
-                    &result->imports, cbm_pipeline_caller_is_test(source_node, rel, lang));
+                    rc->registry, rc->main_gbuf, call, module_qn, imp_keys, imp_vals, imp_count,
+                    lang, &result->imports, cbm_pipeline_caller_is_test(source_node, rel, lang));
             }
         }
         /* `p->open(fd)`: the registry does not split a callee on the arrow.
@@ -3636,8 +3636,11 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * `...T...Run`), with no type evidence. The sequential resolver has no
          * such step, so for Go it produced parallel-only edges (par/seq CALLS
          * diverged), and the Go selector guard could not see them as the weak
-         * pick they are. SCIP precision of Go field_type_hint: 0.016. */
-        if (lang != CBM_LANG_GO) {
+         * pick they are. SCIP precision of Go field_type_hint: 0.016. Not for
+         * OCaml either: `IO.flush` / `Branch.v` is a module path, never a typed
+         * receiver, and with module-scoped QNs the hint matched the module name
+         * in another file's QN (seq/par diverged on irmin). */
+        if (lang != CBM_LANG_GO && lang != CBM_LANG_OCAML) {
             try_field_type_hint(rc, &res, call->callee_name, source_node->id);
         }
         /* Cross-language veto — the same predicate as pass_calls.c, applied
