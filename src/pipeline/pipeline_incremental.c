@@ -1452,9 +1452,7 @@ static void registry_visitor(const cbm_gbuf_node_t *node, void *userdata) {
         }
     }
     /* Same per-file bound as the full index (pass_definitions.c). */
-    size_t prefix_len = lang == CBM_LANG_PYTHON
-                            ? cbm_pipeline_fqn_symbol_prefix_len(seed->project, node->file_path)
-                            : 0;
+    size_t prefix_len = cbm_pipeline_fqn_symbol_prefix_len(seed->project, node->file_path);
     /* The full index's verdict (pass_definitions.c): the extractor's (stored
      * as is_test) OR its file rule on the node's file and the language the
      * full index extracted it with OR the test-double path rule. */
@@ -2095,8 +2093,12 @@ static int run_extract_resolve(cbm_pipeline_ctx_t *ctx, cbm_file_info_t *changed
                 closure->def_modules = def_modules;
                 closure->def_module_count = def_modules ? ci : 0;
                 def_modules = NULL;
-                atomic_store(&ctx->test_declarations_failed, 1);
-                rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
+                if (fresh_count == CBM_PXC_DEFS_OVER_BUDGET) {
+                    rc = CBM_PIPELINE_ABORT_OVER_BUDGET;
+                } else {
+                    atomic_store(&ctx->test_declarations_failed, 1);
+                    rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
+                }
                 goto cross_resolve_cleanup;
             }
             if ((fresh_defs || fresh_count == 0) && def_starts &&
@@ -2166,8 +2168,12 @@ static int run_extract_resolve(cbm_pipeline_ctx_t *ctx, cbm_file_info_t *changed
                     def_modules, &all_def_count, NULL, &cross_registries.packages);
             }
             if (!all_defs || all_def_count <= 0) {
-                atomic_store(&ctx->test_declarations_failed, 1);
-                rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
+                if (all_def_count == CBM_PXC_DEFS_OVER_BUDGET) {
+                    rc = CBM_PIPELINE_ABORT_OVER_BUDGET;
+                } else {
+                    atomic_store(&ctx->test_declarations_failed, 1);
+                    rc = CBM_PIPELINE_ABORT_PRESERVE_DB;
+                }
                 goto cross_resolve_cleanup;
             }
             module_def_index = cbm_pxc_build_module_def_index(all_defs, all_def_count);
@@ -2500,10 +2506,12 @@ static int closure_probe_surfaces(cbm_pipeline_t *p, const char *project,
             /* Extract left pipeline NULL so file errors are not recorded twice.
              * Surface rows only borrow it for the background worker policy. */
             probe_ctx.pipeline = p;
-            rc = def_count < 0 ? CBM_PIPELINE_ABORT_PRESERVE_DB
-                               : cbm_lsp_surface_build_rows(&probe_ctx, project, cache, probe_files,
-                                                            probe_count, defs, def_starts, out_rows,
-                                                            out_count);
+            rc = def_count < 0
+                     ? (def_count == CBM_PXC_DEFS_OVER_BUDGET ? CBM_PIPELINE_ABORT_OVER_BUDGET
+                                                              : CBM_PIPELINE_ABORT_PRESERVE_DB)
+                     : cbm_lsp_surface_build_rows(&probe_ctx, project, cache, probe_files,
+                                                  probe_count, defs, def_starts, out_rows,
+                                                  out_count);
             probe_ctx.pipeline = NULL;
         } else {
             rc = -1;

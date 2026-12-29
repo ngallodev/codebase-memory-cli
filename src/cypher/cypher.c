@@ -5857,7 +5857,8 @@ static void ret_sink_init(ret_sink_t *s, cbm_query_t *q, int max_rows, result_bu
         s->kind = RET_SINK_SIMPLE;
         s->cap = max_rows;
         s->cap_is_engine_budget = true;
-        if (ret->limit >= 0 && ret->order_key_count == 0 && ret->skip <= 0) {
+        if (ret->limit >= 0 && ret->limit <= max_rows && ret->order_key_count == 0 &&
+            ret->skip <= 0) {
             s->cap = ret->limit; /* DISTINCT: the cap counts distinct rows (#1364) */
             s->cap_is_engine_budget = false;
         }

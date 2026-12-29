@@ -509,6 +509,7 @@ bool cbm_perl_suppress_generic_match(bool is_perl, bool is_method, const char *c
  * must be identical in both, or the sequential and parallel resolvers diverge.
  * Pure; unit-tested in test_registry.c. */
 bool cbm_suppress_weak_member_match(bool enabled, bool is_method, const char *strategy);
+bool cbm_fsharp_suppress_dotnet_member(bool enabled, const char *callee_name, const char *strategy);
 
 /* True if `name` is a method of a Python builtin type (str/bytes/list/dict/set/
  * file) or a builtin function seen as an attribute call. A language fact, kept
@@ -677,6 +678,8 @@ bool cbm_call_never_names_data(CBMLanguage lang);
 
 /* Get the label of a qualified name, or NULL if not found. */
 const char *cbm_registry_label_of(const cbm_registry_t *r, const char *qn);
+bool cbm_registry_scope_judgeable(const cbm_registry_t *r, const char *scope, size_t len,
+                                  const char *candidate_qn);
 
 /* A read, a write or a plain value reference never denotes a call: when `qn`
  * is a Method whose class body also declares a same-named field (the extractor

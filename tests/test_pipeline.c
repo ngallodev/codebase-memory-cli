@@ -3750,6 +3750,169 @@ TEST(pipeline_js_route_not_bound_to_python_builtin_incremental) {
     PASS();
 }
 
+/* #3125: a Svelte component's markup reaches only what its own <script>
+ * declares or imports. Card's `{stray}` names nothing Card has, so it must not
+ * bind Other.svelte's `stray` by name; `{model}` (a `$props()` destructuring)
+ * binds Card's own `model`, never Other's, and the imported `{title}` stays a
+ * reference that never binds Other.svelte's `title`. A component in
+ * routes/index.svelte keeps its own `{accent}`: its definitions are named
+ * without the `index` segment its module carries. The same on the sequential
+ * and the parallel route. */
+static const char SVM_CARD[] = "<script lang=\"ts\">\n"
+                               "  import { title } from './labels';\n"
+                               "  let { model } = $props();\n"
+                               "</script>\n"
+                               "<p>{model}{title}{stray}</p>\n";
+static const char SVM_OTHER[] = "<script lang=\"ts\">\n"
+                                "  let model = 1;\n"
+                                "  let stray = 2;\n"
+                                "  let title = 'other';\n"
+                                "</script>\n"
+                                "<p>{model}{stray}{title}</p>\n";
+static const char SVM_LABELS[] = "export const title = 'T';\n";
+static const char SVM_INDEX[] = "<script>\n"
+                                "  export let accent = 'red';\n"
+                                "</script>\n"
+                                "<p>{accent}</p>\n";
+
+typedef struct {
+    int run_rc;
+    int own_model;    /* Card -[USAGE]-> Card.svelte's model */
+    int other_model;  /* Card -[USAGE]-> Other.svelte's model */
+    int other_stray;  /* Card -[USAGE]-> Other.svelte's stray */
+    int other_title;  /* Card -[USAGE]-> Other.svelte's title */
+    int index_accent; /* routes/index.svelte -[USAGE]-> its own accent */
+} SvelteMarkupNames;
+
+/* USAGE edges from a node of `src_file` to a node named `name` in `tgt_file`. */
+static int svm_usage_count(cbm_store_t *s, const char *project, const char *src_file,
+                           const char *name, const char *tgt_file) {
+    cbm_node_t *tgts = NULL;
+    int tc = 0;
+    if (cbm_store_find_nodes_by_name(s, project, name, &tgts, &tc) != CBM_STORE_OK) {
+        return -1;
+    }
+    int count = 0;
+    for (int i = 0; i < tc; i++) {
+        if (!tgts[i].file_path || strcmp(tgts[i].file_path, tgt_file) != 0) {
+            continue;
+        }
+        cbm_edge_t *edges = NULL;
+        int ec = 0;
+        if (cbm_store_find_edges_by_target_type(s, tgts[i].id, "USAGE", &edges, &ec) !=
+            CBM_STORE_OK) {
+            continue;
+        }
+        for (int j = 0; j < ec; j++) {
+            cbm_node_t src = {0};
+            if (cbm_store_find_node_by_id(s, edges[j].source_id, &src) == CBM_STORE_OK) {
+                count += src.file_path && strcmp(src.file_path, src_file) == 0;
+                cbm_node_free_fields(&src);
+            }
+        }
+        cbm_store_free_edges(edges, ec);
+    }
+    cbm_store_free_nodes(tgts, tc);
+    return count;
+}
+
+static int write_svm_fixture(const char *dir, int pad) {
+    static const struct {
+        const char *name;
+        const char *body;
+    } files[] = {{"Card.svelte", SVM_CARD},
+                 {"Other.svelte", SVM_OTHER},
+                 {"labels.ts", SVM_LABELS},
+                 {"routes/index.svelte", SVM_INDEX}};
+    char path[512];
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", dir, files[i].name);
+        if (th_write_file(path, files[i].body) != 0) {
+            return -1;
+        }
+    }
+    for (int i = 0; i < pad; i++) {
+        char source[128];
+        snprintf(path, sizeof(path), "%s/svm_pad_%02d.ts", dir, i);
+        snprintf(source, sizeof(source), "export function svmPad%02d() { return %d; }\n", i, i);
+        if (th_write_file(path, source) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* pad > MIN_FILES_FOR_PARALLEL selects the parallel route. */
+static SvelteMarkupNames run_svelte_markup_names_case(bool parallel, int pad) {
+    SvelteMarkupNames o = {.run_rc = -1,
+                           .own_model = -1,
+                           .other_model = -1,
+                           .other_stray = -1,
+                           .other_title = -1,
+                           .index_accent = -1};
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_svm_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        return o;
+    }
+    if (write_svm_fixture(tmp, pad) == 0) {
+        XlangEnvSave save = xlang_env_select(parallel);
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/svm.db", tmp);
+        cbm_pipeline_t *pipeline = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        if (pipeline) {
+            o.run_rc = cbm_pipeline_run(pipeline);
+            const char *project = cbm_pipeline_project_name(pipeline);
+            cbm_store_t *store = cbm_store_open_path(db_path);
+            if (store && project) {
+                o.own_model =
+                    svm_usage_count(store, project, "Card.svelte", "model", "Card.svelte");
+                o.other_model =
+                    svm_usage_count(store, project, "Card.svelte", "model", "Other.svelte");
+                o.other_stray =
+                    svm_usage_count(store, project, "Card.svelte", "stray", "Other.svelte");
+                o.other_title =
+                    svm_usage_count(store, project, "Card.svelte", "title", "Other.svelte");
+                o.index_accent = svm_usage_count(store, project, "routes/index.svelte", "accent",
+                                                 "routes/index.svelte");
+            }
+            if (store) {
+                cbm_store_close(store);
+            }
+            cbm_pipeline_free(pipeline);
+        }
+        xlang_env_restore(&save);
+    }
+    th_rmtree(tmp);
+    return o;
+}
+
+TEST(pipeline_svelte_markup_usage_reaches_own_names_sequential_issue3125) {
+    SvelteMarkupNames o = run_svelte_markup_names_case(false, 0);
+    ASSERT_EQ(o.run_rc, 0);
+    ASSERT_GTE(o.own_model, 1);
+    ASSERT_EQ(o.other_model, 0);
+    ASSERT_EQ(o.other_stray, 0);
+    /* No edge to labels.ts's `title` is expected: a .svelte file binds no USAGE
+     * to a const it imports from a .ts file on main either (a separate gap). */
+    ASSERT_EQ(o.other_title, 0);
+    ASSERT_GTE(o.index_accent, 1);
+    PASS();
+}
+
+TEST(pipeline_svelte_markup_usage_reaches_own_names_parallel_issue3125) {
+    SvelteMarkupNames o = run_svelte_markup_names_case(true, 60);
+    ASSERT_EQ(o.run_rc, 0);
+    ASSERT_GTE(o.own_model, 1);
+    ASSERT_EQ(o.other_model, 0);
+    ASSERT_EQ(o.other_stray, 0);
+    /* No edge to labels.ts's `title` is expected: a .svelte file binds no USAGE
+     * to a const it imports from a .ts file on main either (a separate gap). */
+    ASSERT_EQ(o.other_title, 0);
+    ASSERT_GTE(o.index_accent, 1);
+    PASS();
+}
+
 /* FD1: a method defined in another file than its type must get its
  * DEFINES_METHOD edge on every venue. The sequential definitions pass linked
  * the edge while it was still registering files, so a method whose type lived
@@ -14169,6 +14332,103 @@ static int go_calls_between(cbm_store_t *s, const char *project, const char *cal
         cbm_store_free_edges(edges, edge_count);
     }
     return hits;
+}
+
+/* #3319: an F# member call named like a standard .NET member (`n.ToString()`,
+ * `xs.Add(1)`) binds no project type's member by a short-name guess, on both
+ * resolvers: the predicate sits in pass_calls.c AND pass_parallel.c. A project
+ * member with its own name (`b.Describe()`) still binds the same way, so the
+ * zeros are the predicate's; the auto-property is named by its property. */
+static void write_fsharp_dotnet_member_fixture(const char *tmp, int pad_files) {
+    write_temp_file(tmp, "Types.fs",
+                    "module Types\n\n"
+                    "type Bag() =\n"
+                    "    override this.ToString() = \"Bag\"\n"
+                    "    member this.Add(x: int) = x\n"
+                    "    member this.Describe() = \"bag\"\n"
+                    "    member val Count = 0 with get, set\n");
+    write_temp_file(tmp, "Use.fs",
+                    "module Use\n\n"
+                    "let show (n: int) = n.ToString()\n"
+                    "let push (xs: System.Collections.Generic.List<int>) = xs.Add(1)\n"
+                    "let describe (b: Types.Bag) = b.Describe()\n");
+    for (int i = 0; i < pad_files; i++) {
+        char name[64];
+        char body[128];
+        snprintf(name, sizeof(name), "pad/Filler%d.fs", i);
+        snprintf(body, sizeof(body), "module Filler%d\n\nlet filler%d () = %d\n", i, i, i);
+        write_temp_file(tmp, name, body);
+    }
+}
+
+static int assert_fsharp_dotnet_member_edges(cbm_store_t *s, const char *project) {
+    /* The targets exist, so a zero below is the predicate's refusal. */
+    static const char *const targets[] = {"ToString", "Add", "Describe", "Count"};
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        cbm_node_t *nodes = NULL;
+        int nc = 0;
+        cbm_store_find_nodes_by_name(s, project, targets[i], &nodes, &nc);
+        cbm_store_free_nodes(nodes, nc);
+        ASSERT_EQ(nc, 1);
+    }
+    cbm_node_t *val_nodes = NULL;
+    int val_count = 0;
+    cbm_store_find_nodes_by_name(s, project, "val", &val_nodes, &val_count);
+    cbm_store_free_nodes(val_nodes, val_count);
+    ASSERT_EQ(val_count, 0);
+    ASSERT_EQ(go_calls_between(s, project, ".Use.show", ".Bag.ToString", NULL), 0);
+    ASSERT_EQ(go_calls_between(s, project, ".Use.push", ".Bag.Add", NULL), 0);
+    /* CONTROL: the same guess binds a member with a project name. */
+    ASSERT_GTE(go_calls_between(s, project, ".Use.describe", ".Bag.Describe", NULL), 1);
+    return 0;
+}
+
+static int run_fsharp_dotnet_member_check(int pad_files) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_fs_dotnet_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    write_fsharp_dotnet_member_fixture(tmp, pad_files);
+    char *old_workers = pad_files > 0 ? getenv("CBM_WORKERS") : NULL;
+    char *saved = old_workers ? strdup(old_workers) : NULL;
+    if (pad_files > 0) {
+        cbm_setenv("CBM_WORKERS", "4", 1);
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/fs_dotnet.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    int run_rc = cbm_pipeline_run(p);
+    cbm_store_t *s = run_rc == 0 ? cbm_store_open_path(db_path) : NULL;
+    int check_rc =
+        (s != NULL) ? assert_fsharp_dotnet_member_edges(s, cbm_pipeline_project_name(p)) : 1;
+    if (s) {
+        cbm_store_close(s);
+    }
+    cbm_pipeline_free(p);
+    if (pad_files > 0) {
+        if (saved) {
+            cbm_setenv("CBM_WORKERS", saved, 1);
+            free(saved);
+        } else {
+            cbm_unsetenv("CBM_WORKERS");
+        }
+    }
+    th_rmtree(tmp);
+    ASSERT_EQ(run_rc, 0);
+    ASSERT_EQ(check_rc, 0);
+    return 0;
+}
+
+TEST(pipeline_fsharp_dotnet_member_guess_refused) {
+    ASSERT_EQ(run_fsharp_dotnet_member_check(0), 0);
+    PASS();
+}
+
+TEST(pipeline_fsharp_dotnet_member_guess_refused_parallel) {
+    ASSERT_EQ(run_fsharp_dotnet_member_check(52), 0);
+    PASS();
 }
 
 TEST(pipeline_go_method_caller_keeps_lsp_join) {
@@ -26890,6 +27150,475 @@ TEST(python_type_checking_typed_field_issue1277_parallel) {
     return check_python_type_checking_typed_field_issue1277(true);
 }
 
+/* #2285: a class imported inside a def types its constructor result there, so
+ * `store = Store(); store.load_local(1)` resolves to Store.load_local exactly
+ * as with the module-level import (the control). The import stays a local of
+ * its def: a sibling def without it gets no edge, an unrelated class with the
+ * same method name gets none, and a local import that shadows a module-level
+ * name keeps the module-level class out of that def only. */
+static int check_python_function_local_import_issue2285(bool parallel) {
+    const char *store = "class Store:\n"
+                        "    def load_top(self, key):\n"
+                        "        return key\n\n"
+                        "    def load_local(self, key):\n"
+                        "        return key\n\n"
+                        "    def load_local_try(self, key):\n"
+                        "        return key\n";
+    const char *other = "class Other:\n"
+                        "    def load_local(self, key):\n"
+                        "        return key\n";
+    const char *top = "from store import Store\n\n"
+                      "def use_top():\n"
+                      "    store = Store()\n"
+                      "    return store.load_top(1)\n";
+    const char *local = "def use_local():\n"
+                        "    from store import Store\n\n"
+                        "    store = Store()\n"
+                        "    return store.load_local(1)\n\n"
+                        "def use_local_try():\n"
+                        "    try:\n"
+                        "        from store import Store\n\n"
+                        "        store = Store()\n"
+                        "        items = store.load_local_try(1)\n"
+                        "    except Exception:\n"
+                        "        return None\n"
+                        "    return items\n\n"
+                        "def no_local_import():\n"
+                        "    store = Store()\n"
+                        "    return store.load_local(1)\n";
+    const char *shadow = "from other import Other\n\n"
+                         "def module_level():\n"
+                         "    return Other().load_local(1)\n\n"
+                         "def shadowed():\n"
+                         "    from store import Store as Other\n"
+                         "    return Other().load_local(1)\n";
+    if (setup_usages_repo("store.py", store, "other.py", other) != 0) {
+        FAIL("failed to create temp dir");
+    }
+    const char *names[] = {"top.py", "local.py", "shadow.py"};
+    const char *bodies[] = {top, local, shadow};
+    char path[512];
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof(path), "%s/%s", g_usages_tmpdir, names[i]);
+        if (th_write_file(path, bodies[i]) != 0) {
+            teardown_usages_repo();
+            FAIL("failed to write fixture");
+        }
+    }
+    if (parallel) {
+        for (int i = 0; i < 50; i++) {
+            snprintf(path, sizeof(path), "%s/fl_pad_%02d.py", g_usages_tmpdir, i);
+            if (th_write_file(path, "fl_padding = 0\n") != 0) {
+                teardown_usages_repo();
+                FAIL("failed to write parallel-selection fixture");
+            }
+        }
+    }
+
+    const char *old_workers = getenv("CBM_WORKERS");
+    char *saved_workers = old_workers ? strdup(old_workers) : NULL;
+    const char *old_single = getenv("CBM_INDEX_SINGLE_THREAD");
+    char *saved_single = old_single ? strdup(old_single) : NULL;
+    if ((old_workers && !saved_workers) || (old_single && !saved_single)) {
+        free(saved_workers);
+        free(saved_single);
+        teardown_usages_repo();
+        FAIL("failed to save pipeline environment");
+    }
+    int pin_workers_rc = parallel ? cbm_setenv("CBM_WORKERS", "4", 1) : 0;
+    int pin_single_rc = parallel ? cbm_unsetenv("CBM_INDEX_SINGLE_THREAD") : 0;
+
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/test_2285.db", g_usages_tmpdir);
+    cbm_pipeline_t *p = pin_workers_rc == 0 && pin_single_rc == 0
+                            ? cbm_pipeline_new(g_usages_tmpdir, db_path, CBM_MODE_FULL)
+                            : NULL;
+    int run_rc = p ? cbm_pipeline_run(p) : -1;
+    cbm_store_t *s = run_rc == 0 ? cbm_store_open_path(db_path) : NULL;
+    bool store_opened = s != NULL;
+    int top_ok = -1, local_ok = -1, try_ok = -1, unrelated = -1, leaked = -1;
+    int module_ok = -1, shadow_kept = -1, shadow_ctor = -1;
+    if (s) {
+        const char *project = cbm_pipeline_project_name(p);
+        top_ok = count_lsp_calls(s, project, "top.use_top", "store.Store.load_top");
+        local_ok = count_lsp_calls(s, project, "local.use_local", "store.Store.load_local");
+        try_ok = count_lsp_calls(s, project, "local.use_local_try", "store.Store.load_local_try");
+        unrelated = count_calls_with(s, project, "local.use_local", "other.Other.load_local", NULL);
+        leaked =
+            count_calls_with(s, project, "local.no_local_import", "store.Store.load_local", NULL);
+        module_ok = count_lsp_calls(s, project, "shadow.module_level", "other.Other.load_local");
+        shadow_kept =
+            count_calls_with(s, project, "shadow.shadowed", "other.Other.load_local", NULL);
+        shadow_ctor = count_calls_with(s, project, "shadow.shadowed", "other.Other", NULL);
+        cbm_store_close(s);
+    }
+
+    cbm_pipeline_free(p);
+    int restore_workers_rc =
+        saved_workers ? cbm_setenv("CBM_WORKERS", saved_workers, 1) : cbm_unsetenv("CBM_WORKERS");
+    int restore_single_rc = saved_single ? cbm_setenv("CBM_INDEX_SINGLE_THREAD", saved_single, 1)
+                                         : cbm_unsetenv("CBM_INDEX_SINGLE_THREAD");
+    free(saved_workers);
+    free(saved_single);
+    teardown_usages_repo();
+
+    ASSERT_EQ(pin_workers_rc, 0);
+    ASSERT_EQ(pin_single_rc, 0);
+    ASSERT_EQ(restore_workers_rc, 0);
+    ASSERT_EQ(restore_single_rc, 0);
+    ASSERT_EQ(run_rc, 0);
+    ASSERT_TRUE(store_opened);
+    ASSERT_EQ(top_ok, 1);      /* control: module-level import */
+    ASSERT_EQ(local_ok, 1);    /* import inside the def */
+    ASSERT_EQ(try_ok, 1);      /* import inside a try block of the def */
+    ASSERT_EQ(unrelated, 0);   /* same method name, unrelated class */
+    ASSERT_EQ(leaked, 0);      /* a sibling def does not see the import */
+    ASSERT_EQ(module_ok, 1);   /* control: module-level binding */
+    ASSERT_EQ(shadow_kept, 0); /* the local import shadows it in its own def */
+    /* Fail closed holds for member calls only: the bare constructor call still
+     * binds the module-level class through the file-wide import map. */
+    ASSERT_EQ(shadow_ctor, 1);
+    PASS();
+}
+
+TEST(python_function_local_import_issue2285) {
+    return check_python_function_local_import_issue2285(false);
+}
+
+TEST(python_function_local_import_issue2285_parallel) {
+    return check_python_function_local_import_issue2285(true);
+}
+
+/* One indexed fixture of the #2285 def-import tests: files[i] = {path, body}. */
+typedef struct {
+    char tmp[256];
+    py_workers_pin_t pin;
+    cbm_pipeline_t *p;
+    cbm_store_t *s;
+    int run_rc;
+} py_def_import_run_t;
+
+static void py_def_import_open(py_def_import_run_t *r, const char *const (*files)[2], int n,
+                               bool parallel) {
+    memset(r, 0, sizeof(*r));
+    r->run_rc = -1;
+    snprintf(r->tmp, sizeof(r->tmp), "/tmp/cbm_py_2285_XXXXXX");
+    if (!cbm_mkdtemp(r->tmp)) {
+        r->tmp[0] = '\0';
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        write_temp_file(r->tmp, files[i][0], files[i][1]);
+    }
+    py_write_padding(r->tmp, "defimp_pad", parallel);
+    r->pin = py_pin_workers(parallel);
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/defimp.db", r->tmp);
+    r->p = r->pin.rc == 0 ? cbm_pipeline_new(r->tmp, db_path, CBM_MODE_FULL) : NULL;
+    r->run_rc = r->p ? cbm_pipeline_run(r->p) : -1;
+    r->s = r->run_rc == 0 ? cbm_store_open_path(db_path) : NULL;
+}
+
+/* Closes everything; returns the unpin rc. */
+static int py_def_import_close(py_def_import_run_t *r, bool parallel) {
+    if (r->s) {
+        cbm_store_close(r->s);
+    }
+    cbm_pipeline_free(r->p);
+    int rc = py_unpin_workers(parallel, &r->pin);
+    if (r->tmp[0]) {
+        th_rmtree(r->tmp);
+    }
+    return rc;
+}
+
+/* #2285 review: a def's own import of a project name the LSP cannot type (a
+ * decorated function) keeps the name-based fallback. The import never enters
+ * the file-wide import map, which the external-import guard must not read as
+ * "this import resolved outside the project". */
+static int check_python_def_import_name_fallback_issue2285(bool parallel) {
+    static const char *const files[][2] = {
+        {"pkg/__init__.py", ""},
+        {"pkg/outcomes.py", "def _with_exception(t):\n"
+                            "    def decorate(func):\n"
+                            "        func.Exception = t\n"
+                            "        return func\n"
+                            "    return decorate\n\n"
+                            "@_with_exception(RuntimeError)\n"
+                            "def fail(reason=\"\"):\n"
+                            "    raise RuntimeError(reason)\n"},
+        {"pkg/compat.py", "def getfuncargnames(function):\n"
+                          "    try:\n"
+                          "        return function.__code__.co_varnames\n"
+                          "    except AttributeError:\n"
+                          "        from pkg.outcomes import fail\n"
+                          "        fail(\"no code object\")\n"},
+    };
+    py_def_import_run_t r;
+    py_def_import_open(&r, files, 3, parallel);
+    int fallback = -1;
+    if (r.s) {
+        fallback = count_calls_with(r.s, cbm_pipeline_project_name(r.p),
+                                    "pkg.compat.getfuncargnames", "pkg.outcomes.fail", NULL);
+    }
+    bool opened = r.s != NULL;
+    int unpin_rc = py_def_import_close(&r, parallel);
+    ASSERT_EQ(unpin_rc, 0);
+    ASSERT_EQ(r.run_rc, 0);
+    ASSERT_TRUE(opened);
+    ASSERT_EQ(fallback, 1); /* decorated: no LSP type, the name fallback binds it */
+    PASS();
+}
+
+TEST(python_def_import_name_fallback_issue2285) {
+    return check_python_def_import_name_fallback_issue2285(false);
+}
+
+TEST(python_def_import_name_fallback_issue2285_parallel) {
+    return check_python_def_import_name_fallback_issue2285(true);
+}
+
+/* #2285 review: a re-exported name (`from pkg.forms import CharField`, which
+ * pkg/forms/__init__.py re-exports) binds its definition in every def that
+ * imports it, after the module or an earlier def already replayed the same
+ * import. A same-named class elsewhere never gets the call. */
+static int check_python_def_import_reexport_issue2285(bool parallel) {
+    static const char char_field[] = "class CharField:\n"
+                                     "    def __init__(self, max_length):\n"
+                                     "        self.max_length = max_length\n\n"
+                                     "    def clean(self, value):\n"
+                                     "        return value\n";
+    static const char *const files[][2] = {
+        {"pkg/__init__.py", ""},
+        {"pkg/models/__init__.py", ""},
+        {"pkg/forms/fields.py", char_field},
+        {"pkg/models/fields.py", char_field},
+        {"pkg/forms/__init__.py", "from pkg.forms.fields import CharField\n"},
+        {"pkg/use.py", "from pkg.forms import CharField\n\n"
+                       "def reimported_in_def():\n"
+                       "    from pkg.forms import CharField\n"
+                       "    field = CharField(20)\n"
+                       "    return field.clean(2)\n"},
+        {"pkg/use3.py", "def first_def():\n"
+                        "    from pkg.forms import CharField\n"
+                        "    return CharField(40).clean(4)\n\n"
+                        "def second_def():\n"
+                        "    from pkg.forms import CharField\n"
+                        "    return CharField(50).clean(5)\n"},
+    };
+    py_def_import_run_t r;
+    py_def_import_open(&r, files, 7, parallel);
+    int re_init = -1, re_clean = -1, re_wrong = -1, first = -1, second = -1, second_wrong = -1;
+    if (r.s) {
+        const char *project = cbm_pipeline_project_name(r.p);
+        re_init = count_lsp_calls(r.s, project, "pkg.use.reimported_in_def",
+                                  "pkg.forms.fields.CharField.__init__");
+        re_clean = count_lsp_calls(r.s, project, "pkg.use.reimported_in_def",
+                                   "pkg.forms.fields.CharField.clean");
+        re_wrong = count_calls_with(r.s, project, "pkg.use.reimported_in_def",
+                                    "pkg.models.fields.CharField", NULL);
+        first =
+            count_lsp_calls(r.s, project, "pkg.use3.first_def", "pkg.forms.fields.CharField.clean");
+        second = count_lsp_calls(r.s, project, "pkg.use3.second_def",
+                                 "pkg.forms.fields.CharField.clean");
+        second_wrong = count_calls_with(r.s, project, "pkg.use3.second_def",
+                                        "pkg.models.fields.CharField.clean", NULL);
+    }
+    bool opened = r.s != NULL;
+    int unpin_rc = py_def_import_close(&r, parallel);
+    ASSERT_EQ(unpin_rc, 0);
+    ASSERT_EQ(r.run_rc, 0);
+    ASSERT_TRUE(opened);
+    ASSERT_EQ(re_init, 1);  /* after the module-level import of the same name */
+    ASSERT_EQ(re_clean, 1); /* typed by the re-exported class */
+    ASSERT_EQ(re_wrong, 0); /* never the same-named class elsewhere */
+    ASSERT_EQ(first, 1);    /* the first def importing it */
+    ASSERT_EQ(second, 1);   /* a later def importing it again */
+    ASSERT_EQ(second_wrong, 0);
+    PASS();
+}
+
+TEST(python_def_import_reexport_issue2285) {
+    return check_python_def_import_reexport_issue2285(false);
+}
+
+TEST(python_def_import_reexport_issue2285_parallel) {
+    return check_python_def_import_reexport_issue2285(true);
+}
+
+/* #2285 review: `import p.config` inside a method, then
+ * `p.config.create_writer(...)`, keeps its one CALLS edge to the submodule's
+ * function: with the def import only, when the module also imports the root
+ * (`import p`) or a name from it (`from p import helper`), and in a src layout
+ * with a decorated method. The Python LSP does not type an unaliased dotted
+ * import here even at module level (the control), on main as on this branch,
+ * so the edge is a name-based one; this pins that the def's own import never
+ * drops the call. */
+static int check_python_def_dotted_import_issue2285(bool parallel) {
+    static const char *const files[][2] = {
+        {"p/__init__.py", "def helper():\n    return 0\n"},
+        {"p/config/__init__.py", "def create_writer(arg):\n    return arg\n"},
+        {"p/only_def.py", "class Debugger:\n"
+                          "    def init_pdb(self):\n"
+                          "        import p.config\n"
+                          "        return p.config.create_writer(1)\n"},
+        {"p/module_level.py", "import p.config\n\n"
+                              "class Debugger:\n"
+                              "    def init_pdb(self):\n"
+                              "        return p.config.create_writer(0)\n"},
+        {"p/root_import.py", "import p\n\n"
+                             "class Debugger:\n"
+                             "    def init_pdb(self):\n"
+                             "        import p.config\n"
+                             "        return p.config.create_writer(2)\n"},
+        {"p/from_root.py", "from p import helper\n\n"
+                           "class Debugger:\n"
+                           "    def init_pdb(self):\n"
+                           "        import p.config\n"
+                           "        return p.config.create_writer(3)\n"},
+        /* The reported shape: src layout, a decorated method, the module
+         * importing a name from the same submodule. */
+        {"src/q/__init__.py", ""},
+        {"src/q/config/__init__.py", "class Config:\n"
+                                     "    pass\n\n"
+                                     "def create_writer(arg):\n"
+                                     "    return arg\n"},
+        {"src/q/debugging.py", "from q.config import Config\n\n"
+                               "class Debugger:\n"
+                               "    @classmethod\n"
+                               "    def init_pdb(cls):\n"
+                               "        import q.config\n"
+                               "        return q.config.create_writer(4)\n"},
+    };
+    static const char *const callers[][2] = {
+        {"p.module_level.Debugger.init_pdb", "p.config.create_writer"},
+        {"p.only_def.Debugger.init_pdb", "p.config.create_writer"},
+        {"p.root_import.Debugger.init_pdb", "p.config.create_writer"},
+        {"p.from_root.Debugger.init_pdb", "p.config.create_writer"},
+        {"q.debugging.Debugger.init_pdb", "q.config.create_writer"},
+    };
+    py_def_import_run_t r;
+    py_def_import_open(&r, files, 9, parallel);
+    int edges[5] = {-1, -1, -1, -1, -1};
+    for (int i = 0; r.s && i < 5; i++) {
+        edges[i] = count_calls_with(r.s, cbm_pipeline_project_name(r.p), callers[i][0],
+                                    callers[i][1], NULL);
+    }
+    bool opened = r.s != NULL;
+    int unpin_rc = py_def_import_close(&r, parallel);
+    ASSERT_EQ(unpin_rc, 0);
+    ASSERT_EQ(r.run_rc, 0);
+    ASSERT_TRUE(opened);
+    ASSERT_EQ(edges[0], 1); /* control: module-level import p.config */
+    ASSERT_EQ(edges[1], 1); /* the def's import only */
+    ASSERT_EQ(edges[2], 1); /* the module also imports the root */
+    ASSERT_EQ(edges[3], 1); /* the module imports a name from the root */
+    ASSERT_EQ(edges[4], 1); /* src layout, decorated method */
+    PASS();
+}
+
+TEST(python_def_dotted_import_issue2285) {
+    return check_python_def_dotted_import_issue2285(false);
+}
+
+TEST(python_def_dotted_import_issue2285_parallel) {
+    return check_python_def_dotted_import_issue2285(true);
+}
+
+/* The target QN of the one INHERITS edge whose source QN ends in src_suffix:
+ * "" when there is none, "<several>" when there are more. Caller frees. */
+static char *py_inherits_target(cbm_store_t *s, const char *project, const char *src_suffix) {
+    cbm_edge_t *edges = NULL;
+    int edge_count = 0;
+    cbm_store_find_edges_by_type(s, project, "INHERITS", &edges, &edge_count);
+    char *found = NULL;
+    size_t ss = strlen(src_suffix);
+    for (int i = 0; i < edge_count; i++) {
+        cbm_node_t src = {0};
+        cbm_node_t tgt = {0};
+        if (cbm_store_find_node_by_id(s, edges[i].source_id, &src) == CBM_STORE_OK &&
+            cbm_store_find_node_by_id(s, edges[i].target_id, &tgt) == CBM_STORE_OK) {
+            size_t sl = strlen(src.qualified_name);
+            if (sl >= ss && strcmp(src.qualified_name + sl - ss, src_suffix) == 0) {
+                free(found);
+                found = strdup(found ? "<several>" : tgt.qualified_name);
+            }
+        }
+        cbm_node_free_fields(&src);
+        cbm_node_free_fields(&tgt);
+    }
+    if (edges)
+        cbm_store_free_edges(edges, edge_count);
+    return found ? found : strdup("");
+}
+
+/* #2285 review: sequential and parallel indexing resolve the base of a class
+ * nested in a def the same way. Neither driver's file-wide import map binds a
+ * def's own import, so the base name never resolves through it in one driver
+ * and by a name guess in the other. */
+TEST(python_def_import_nested_base_driver_parity_issue2285) {
+    static const char wrapper[] = "class Wrapper:\n"
+                                  "    def ping(self):\n"
+                                  "        return 1\n";
+    static const char *const files[][2] = {
+        {"pkg/__init__.py", ""},
+        {"pkg/base_a.py", wrapper},
+        {"pkg/base_b.py", wrapper},
+        {"pkg/def_only.py", "def build_one():\n"
+                            "    from pkg.base_b import Wrapper\n\n"
+                            "    class CustomOne(Wrapper):\n"
+                            "        pass\n"
+                            "    return CustomOne\n"},
+        {"pkg/both.py", "from pkg.base_a import Wrapper\n\n"
+                        "def build_two():\n"
+                        "    from pkg.base_b import Wrapper as Base\n\n"
+                        "    class CustomTwo(Base):\n"
+                        "        pass\n"
+                        "    return CustomTwo\n\n"
+                        "def build_three():\n"
+                        "    from pkg.base_b import Wrapper\n\n"
+                        "    class CustomThree(Wrapper):\n"
+                        "        pass\n"
+                        "    return CustomThree\n"},
+    };
+    static const char *const nested[] = {".CustomOne", ".CustomTwo", ".CustomThree"};
+    char *base[2][3] = {{NULL}};
+    int run_rc[2] = {-1, -1};
+    int unpin_rc[2] = {-1, -1};
+    for (int mode = 0; mode < 2; mode++) {
+        py_def_import_run_t r;
+        py_def_import_open(&r, files, 5, mode == 1);
+        run_rc[mode] = r.s ? r.run_rc : -1;
+        for (int i = 0; r.s && i < 3; i++) {
+            base[mode][i] = py_inherits_target(r.s, cbm_pipeline_project_name(r.p), nested[i]);
+        }
+        unpin_rc[mode] = py_def_import_close(&r, mode == 1);
+    }
+    bool agree = true;
+    for (int i = 0; i < 3; i++) {
+        /* The project name is the temp dir's, so compare from the package on. */
+        const char *seq = base[0][i] ? strstr(base[0][i], "pkg.") : NULL;
+        const char *par = base[1][i] ? strstr(base[1][i], "pkg.") : NULL;
+        if (!base[0][i] || !base[1][i] || (seq == NULL) != (par == NULL) ||
+            (seq && strcmp(seq, par) != 0)) {
+            printf("  %s: sequential=\"%s\" parallel=\"%s\"\n", nested[i] + 1,
+                   base[0][i] ? base[0][i] : "(not run)", base[1][i] ? base[1][i] : "(not run)");
+            agree = false;
+        }
+    }
+    for (int m = 0; m < 2; m++) {
+        for (int i = 0; i < 3; i++) {
+            free(base[m][i]);
+        }
+    }
+    ASSERT_EQ(run_rc[0], 0);
+    ASSERT_EQ(run_rc[1], 0);
+    ASSERT_EQ(unpin_rc[0], 0);
+    ASSERT_EQ(unpin_rc[1], 0);
+    ASSERT_TRUE(agree);
+    PASS();
+}
+
 /* A base class spelled through a root-binding import (`import pkg.mod.nodes`
  * binds `pkg`; `class X(pkg.mod.nodes.Context)`) is the same class as the
  * from-imported spelling. The Python LSP's inheritance view never resolved the
@@ -29160,6 +29889,87 @@ TEST(pipeline_ocaml_module_path_call_same_on_both_routes) {
     ASSERT_TRUE(par[0]);
     ASSERT_FALSE(par[1]);
     for (int i = 0; i < 4; i++) {
+        ASSERT_EQ(seq[i], par[i]);
+    }
+    PASS();
+}
+
+/* F#: `IO.Flush()` names a type, never a typed receiver: both routes resolve it
+ * alike. A.fs and B.fs each define `type IO` with a static Flush; A.fs's own
+ * call binds A.IO.Flush, and C.fs's (no IO of its own) gets the same answer on
+ * the sequential and the parallel route (the parallel-only field-type hint
+ * matched the type name in B.fs's QN: fantomas, 14 and 14 CALLS). A `let`
+ * helper inside a member keeps its definition, and the member's call to it is
+ * a CALLS edge. */
+static int fsq_edges(bool parallel, bool out[5]) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_fs_route_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        return -1;
+    }
+    write_temp_file(tmp, "A.fs",
+                    "module A\n\ntype IO() =\n    static member Flush() = ()\n\n"
+                    "let run () = IO.Flush()\n");
+    write_temp_file(tmp, "B.fs", "module B\n\ntype IO() =\n    static member Flush() = ()\n");
+    write_temp_file(tmp, "C.fs", "module C\n\nlet client () = IO.Flush()\n");
+    write_temp_file(tmp, "D.fs",
+                    "module D\n\ntype Daemon() =\n    member _.Configuration() : string =\n"
+                    "        let jsonString (value: string) : string = value + \"!\"\n"
+                    "        jsonString \"x\"\n");
+    for (int i = 0; i < 52; i++) {
+        char name[64];
+        char body[128];
+        snprintf(name, sizeof(name), "Filler%d.fs", i);
+        snprintf(body, sizeof(body), "module Filler%d\n\nlet filler%d () = %d\n", i, i, i);
+        write_temp_file(tmp, name, body);
+    }
+    char *old_workers = getenv("CBM_WORKERS");
+    char *saved = old_workers ? strdup(old_workers) : NULL;
+    cbm_setenv("CBM_WORKERS", parallel ? "4" : "1", 1);
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/fs.db", tmp);
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+    int rc = p ? cbm_pipeline_run(p) : -1;
+    cbm_store_t *s = rc == 0 ? cbm_store_open_path(db_path) : NULL;
+    if (s) {
+        const char *project = cbm_pipeline_project_name(p);
+        out[0] = pyn_edge(s, project, "A.run", "A.IO.Flush", "CALLS");
+        out[1] = pyn_edge(s, project, "A.run", "B.IO.Flush", "CALLS");
+        out[2] = pyn_edge(s, project, "C.client", "A.IO.Flush", "CALLS");
+        out[3] = pyn_edge(s, project, "C.client", "B.IO.Flush", "CALLS");
+        out[4] = pyn_edge(s, project, "D.Daemon.Configuration", "D.jsonString", "CALLS");
+        cbm_store_close(s);
+    }
+    if (p) {
+        cbm_pipeline_free(p);
+    }
+    if (saved) {
+        cbm_setenv("CBM_WORKERS", saved, 1);
+        free(saved);
+    } else {
+        cbm_unsetenv("CBM_WORKERS");
+    }
+    th_rmtree(tmp);
+    return s ? 0 : -1;
+}
+
+TEST(pipeline_fsharp_qualified_call_same_on_both_routes) {
+    bool seq[5] = {false, false, false, false, false};
+    bool par[5] = {false, false, false, false, false};
+    ASSERT_EQ(fsq_edges(false, seq), 0);
+    ASSERT_EQ(fsq_edges(true, par), 0);
+    if (memcmp(seq, par, sizeof(seq)) != 0 || !seq[4]) {
+        printf("  F# route diagnostic: seq %d%d%d%d%d par %d%d%d%d%d\n", seq[0], seq[1], seq[2],
+               seq[3], seq[4], par[0], par[1], par[2], par[3], par[4]);
+    }
+    ASSERT_TRUE(seq[0]);
+    ASSERT_FALSE(seq[1]);
+    ASSERT_TRUE(par[0]);
+    ASSERT_FALSE(par[1]);
+    /* The local helper keeps its definition and its caller. */
+    ASSERT_TRUE(seq[4]);
+    ASSERT_TRUE(par[4]);
+    for (int i = 0; i < 5; i++) {
         ASSERT_EQ(seq[i], par[i]);
     }
     PASS();
@@ -33589,6 +34399,423 @@ TEST(pipeline_csharp_modern) {
     PASS();
 }
 
+/* An edge of `type` from `<project>.<src>` to `<project>.<tgt>`. */
+static bool cs_arity_edge(cbm_store_t *s, const char *proj, const char *src, const char *tgt,
+                          const char *type) {
+    char src_qn[512];
+    char tgt_qn[512];
+    snprintf(src_qn, sizeof(src_qn), "%s.%s", proj, src);
+    snprintf(tgt_qn, sizeof(tgt_qn), "%s.%s", proj, tgt);
+    cbm_node_t a = {0};
+    cbm_node_t b = {0};
+    bool found = false;
+    if (cbm_store_find_node_by_qn(s, proj, src_qn, &a) == CBM_STORE_OK &&
+        cbm_store_find_node_by_qn(s, proj, tgt_qn, &b) == CBM_STORE_OK) {
+        cbm_edge_t *edges = NULL;
+        int n = 0;
+        cbm_store_find_edges_by_source_type(s, a.id, type, &edges, &n);
+        for (int i = 0; i < n && !found; i++) {
+            found = edges[i].target_id == b.id;
+        }
+        cbm_store_free_edges(edges, n);
+    }
+    cbm_node_free_fields(&a);
+    cbm_node_free_fields(&b);
+    return found;
+}
+
+/* `class Box` and `class Box<T>` in one file are two types. A generic type's QN
+ * carries its arity (Box`1); its members, its bases, the calls on it and its
+ * own calls follow. */
+TEST(pipeline_csharp_generic_arity_types_are_distinct) {
+    const char *files[] = {"Box.cs", "Derived.cs", "Svc.cs"};
+    const char *contents[] = {"namespace Demo\n"
+                              "{\n"
+                              "    public class Box\n"
+                              "    {\n"
+                              "        public void Put() { }\n"
+                              "        public void Shared() { }\n"
+                              "    }\n"
+                              "\n"
+                              "    public class Box<T> : Box\n"
+                              "    {\n"
+                              "        public void Take() { }\n"
+                              "        public new void Shared() { }\n"
+                              "    }\n"
+                              "\n"
+                              "    public class Use\n"
+                              "    {\n"
+                              "        public void Run(Box b, Box<int> g)\n"
+                              "        {\n"
+                              "            b.Put();\n"
+                              "            g.Take();\n"
+                              "            g.Shared();\n"
+                              "            b.Shared();\n"
+                              "        }\n"
+                              "    }\n"
+                              "}\n",
+
+                              "namespace Demo\n"
+                              "{\n"
+                              "    public class Derived : Box<string>\n"
+                              "    {\n"
+                              "    }\n"
+                              "\n"
+                              "    public class User2\n"
+                              "    {\n"
+                              "        public void Q(Derived d)\n"
+                              "        {\n"
+                              "            d.Take();\n"
+                              "            var made = new Box<int>();\n"
+                              "            made.Take();\n"
+                              "        }\n"
+                              "    }\n"
+                              "}\n",
+
+                              "namespace Demo\n"
+                              "{\n"
+                              "    public class Svc<TContext>\n"
+                              "    {\n"
+                              "        public void Mark() { Update(); }\n"
+                              "        private void Update() { }\n"
+                              "    }\n"
+                              "}\n"};
+
+    if (setup_lang_repo(files, contents, 3) != 0)
+        FAIL("tmpdir");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *proj = cbm_pipeline_project_name(p);
+
+    bool generic_inherits = cs_arity_edge(s, proj, "Box.Box`1", "Box.Box", "INHERITS");
+    bool derived_inherits = cs_arity_edge(s, proj, "Derived.Derived", "Box.Box`1", "INHERITS");
+    bool shared_overrides =
+        cs_arity_edge(s, proj, "Box.Box`1.Shared", "Box.Box.Shared", "OVERRIDE");
+    bool take = cs_arity_edge(s, proj, "Box.Use.Run", "Box.Box`1.Take", "CALLS");
+    bool generic_shared = cs_arity_edge(s, proj, "Box.Use.Run", "Box.Box`1.Shared", "CALLS");
+    bool plain_shared = cs_arity_edge(s, proj, "Box.Use.Run", "Box.Box.Shared", "CALLS");
+    bool made_take = cs_arity_edge(s, proj, "Derived.User2.Q", "Box.Box`1.Take", "CALLS");
+    bool self_call = cs_arity_edge(s, proj, "Svc.Svc`1.Mark", "Svc.Svc`1.Update", "CALLS");
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+
+    ASSERT_TRUE(generic_inherits);
+    ASSERT_TRUE(derived_inherits);
+    ASSERT_TRUE(shared_overrides);
+    ASSERT_TRUE(take);
+    ASSERT_TRUE(generic_shared);
+    ASSERT_TRUE(plain_shared);
+    ASSERT_TRUE(made_take);
+    ASSERT_TRUE(self_call);
+    PASS();
+}
+
+/* A type nested in a generic type carries the outer arity in its QN, and its
+ * own when it is generic itself: `Outer<T>.Inner<U>` is Outer`1.Inner`1 and
+ * `Outer<T>.Plain` is Outer`1.Plain. The definition walk names the nodes, the
+ * scope walk names the callers of the calls made inside them: both must agree,
+ * or those calls source to no node. */
+TEST(pipeline_csharp_generic_arity_nested_types_agree) {
+    const char *files[] = {"Nest.cs"};
+    const char *contents[] = {"namespace Demo\n"
+                              "{\n"
+                              "    public class Outer<T>\n"
+                              "    {\n"
+                              "        public class Inner<U>\n"
+                              "        {\n"
+                              "            public void M() { N(); }\n"
+                              "            private void N() { }\n"
+                              "        }\n"
+                              "\n"
+                              "        public class Plain\n"
+                              "        {\n"
+                              "            public void P() { Q(); }\n"
+                              "            private void Q() { }\n"
+                              "        }\n"
+                              "    }\n"
+                              "}\n"};
+
+    if (setup_lang_repo(files, contents, 1) != 0)
+        FAIL("tmpdir");
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *proj = cbm_pipeline_project_name(p);
+
+    char inner_qn[512];
+    snprintf(inner_qn, sizeof(inner_qn), "%s.Nest.Outer`1.Inner`1", proj);
+    cbm_node_t inner = {0};
+    bool inner_node = cbm_store_find_node_by_qn(s, proj, inner_qn, &inner) == CBM_STORE_OK &&
+                      inner.label && strcmp(inner.label, "Class") == 0;
+    cbm_node_free_fields(&inner);
+    bool inner_call =
+        cs_arity_edge(s, proj, "Nest.Outer`1.Inner`1.M", "Nest.Outer`1.Inner`1.N", "CALLS");
+    bool plain_call =
+        cs_arity_edge(s, proj, "Nest.Outer`1.Plain.P", "Nest.Outer`1.Plain.Q", "CALLS");
+
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+
+    ASSERT_TRUE(inner_node);
+    ASSERT_TRUE(inner_call);
+    ASSERT_TRUE(plain_call);
+    PASS();
+}
+
+/* Reads one fact set out of an indexed C# fixture into `out`. */
+typedef void (*cs_route_probe_t)(cbm_store_t *s, const char *proj, bool *out);
+
+/* Index `files` on one route and let `probe` read the graph: the sequential
+ * route (one worker), or the parallel one (52 filler files, four workers), which
+ * resolve bases and calls on separate paths. */
+static int cs_index_on_route(const char *const *files, const char *const *contents, int n,
+                             bool parallel, cs_route_probe_t probe, bool *out) {
+    enum { CS_FILLERS = 52, CS_MAX_FILES = 4 };
+    static char names[CS_FILLERS][32];
+    static char bodies[CS_FILLERS][96];
+    const char *all_files[CS_FILLERS + CS_MAX_FILES];
+    const char *all_contents[CS_FILLERS + CS_MAX_FILES];
+    int count = 0;
+    for (int i = 0; i < n && i < CS_MAX_FILES; i++) {
+        all_files[count] = files[i];
+        all_contents[count] = contents[i];
+        count++;
+    }
+    for (int i = 0; parallel && i < CS_FILLERS; i++) {
+        snprintf(names[i], sizeof(names[i]), "Filler%d.cs", i);
+        snprintf(bodies[i], sizeof(bodies[i]),
+                 "namespace Demo\n{\n    public class Filler%d\n    {\n    }\n}\n", i);
+        all_files[count] = names[i];
+        all_contents[count] = bodies[i];
+        count++;
+    }
+    char *old_workers = getenv("CBM_WORKERS");
+    char *saved = old_workers ? strdup(old_workers) : NULL;
+    cbm_setenv("CBM_WORKERS", parallel ? "4" : "1", 1);
+    int rc = -1;
+    if (setup_lang_repo(all_files, all_contents, count) == 0) {
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        if (p && cbm_pipeline_run(p) == 0) {
+            cbm_store_t *s = cbm_store_open_path(db);
+            if (s) {
+                probe(s, cbm_pipeline_project_name(p), out);
+                cbm_store_close(s);
+                rc = 0;
+            }
+        }
+        if (p) {
+            cbm_pipeline_free(p);
+        }
+        teardown_lang_repo();
+    }
+    if (saved) {
+        cbm_setenv("CBM_WORKERS", saved, 1);
+        free(saved);
+    } else {
+        cbm_unsetenv("CBM_WORKERS");
+    }
+    return rc;
+}
+
+static void cs_probe_plain_base(cbm_store_t *s, const char *proj, bool *out) {
+    out[0] = cs_arity_edge(s, proj, "Orders.Orders", "Repo.Repo", "INHERITS");
+    out[1] = cs_arity_edge(s, proj, "Orders.Orders.Q", "Repo.Repo.Find", "CALLS");
+}
+
+/* The arity is part of a C# type's identity: `Orders : Repo<int>` with only a
+ * non-generic `class Repo` in the project names no project type, so Orders
+ * INHERITS nothing and no call binds through it, on both routes. */
+static int cs_plain_base_inherits(bool parallel, bool *out) {
+    const char *files[] = {"Repo.cs", "Orders.cs", "Other.cs"};
+    const char *contents[] = {
+        "namespace Demo\n{\n    public class Repo\n    {\n        public void Find() { }\n"
+        "    }\n}\n",
+        "namespace Demo\n{\n    public class Orders : Repo<int>\n    {\n"
+        "        public void Q() { Find(); }\n    }\n}\n",
+        "namespace Demo\n{\n    public class Other\n    {\n        public void Find() { }\n"
+        "    }\n}\n"};
+    return cs_index_on_route(files, contents, 3, parallel, cs_probe_plain_base, out);
+}
+
+TEST(pipeline_csharp_generic_base_never_binds_plain_project_type) {
+    bool seq[2] = {false, false};
+    bool par[2] = {false, false};
+    ASSERT_EQ(cs_plain_base_inherits(false, seq), 0);
+    ASSERT_EQ(cs_plain_base_inherits(true, par), 0);
+    if (seq[0] || seq[1] || par[0] || par[1]) {
+        printf("  C# Repo<int> bound Repo: seq inherits=%d call=%d; par inherits=%d call=%d\n",
+               seq[0], seq[1], par[0], par[1]);
+    }
+    ASSERT_FALSE(seq[0]);
+    ASSERT_FALSE(seq[1]);
+    ASSERT_FALSE(par[0]);
+    ASSERT_FALSE(par[1]);
+    PASS();
+}
+
+static void cs_probe_segment_arity(cbm_store_t *s, const char *proj, bool *out) {
+    out[0] = cs_arity_edge(s, proj, "Users.A", "Shapes.Outer`1.Inner", "INHERITS");
+    out[1] = cs_arity_edge(s, proj, "Users.B", "Shapes.Outer2`2.Inner`1", "INHERITS");
+    out[2] = cs_arity_edge(s, proj, "Users.C", "Shapes.Outer.Inner`1", "INHERITS");
+    out[3] = cs_arity_edge(s, proj, "Users.User.Run", "Shapes.Outer`1.Inner.M", "CALLS");
+    /* Never the generic Inner<T> of the non-generic Outer. */
+    out[4] = cs_arity_edge(s, proj, "Users.A", "Shapes.Outer.Inner`1", "INHERITS");
+    out[5] = cs_arity_edge(s, proj, "Users.User.Run", "Shapes.Outer.Inner`1.M", "CALLS");
+    /* An inherited call in A binds through its base: Outer`1.Inner's M. */
+    out[6] = cs_arity_edge(s, proj, "Users.A.Q", "Shapes.Outer`1.Inner.M", "CALLS");
+    out[7] = cs_arity_edge(s, proj, "Users.A.Q", "Shapes.Outer.Inner`1.M", "CALLS");
+}
+
+/* A type reference carries the arity per path segment: `Outer<int>.Inner` is
+ * Outer`1.Inner, `Outer2<int, string>.Inner<bool>` is Outer2`2.Inner`1, and
+ * `Demo.Outer.Inner<int>` is Outer.Inner`1, as bases and as a typed local, on
+ * both routes. `Outer<int>.Inner` never binds the generic Inner<T> nested in
+ * the non-generic Outer (a whole-name arity named it Outer.Inner`1). */
+TEST(pipeline_csharp_generic_arity_per_path_segment) {
+    const char *files[] = {"Shapes.cs", "Users.cs"};
+    const char *contents[] = {"namespace Demo\n"
+                              "{\n"
+                              "    public class Outer<T>\n"
+                              "    {\n"
+                              "        public class Inner { public void M() { } }\n"
+                              "    }\n"
+                              "\n"
+                              "    public class Outer\n"
+                              "    {\n"
+                              "        public class Inner<T> { public void M() { } }\n"
+                              "    }\n"
+                              "\n"
+                              "    public class Outer2<T, U>\n"
+                              "    {\n"
+                              "        public class Inner<V> { public void N() { } }\n"
+                              "    }\n"
+                              "}\n",
+
+                              "namespace Demo\n"
+                              "{\n"
+                              "    public class A : Outer<int>.Inner\n"
+                              "    {\n"
+                              "        public void Q() { M(); }\n"
+                              "    }\n"
+                              "\n"
+                              "    public class B : Outer2<int, string>.Inner<bool> { }\n"
+                              "\n"
+                              "    public class C : Demo.Outer.Inner<int> { }\n"
+                              "\n"
+                              "    public class User\n"
+                              "    {\n"
+                              "        public void Run()\n"
+                              "        {\n"
+                              "            Outer<int>.Inner x = new Outer<int>.Inner();\n"
+                              "            x.M();\n"
+                              "        }\n"
+                              "    }\n"
+                              "}\n"};
+    bool seq[8] = {false};
+    bool par[8] = {false};
+    ASSERT_EQ(cs_index_on_route(files, contents, 2, false, cs_probe_segment_arity, seq), 0);
+    ASSERT_EQ(cs_index_on_route(files, contents, 2, true, cs_probe_segment_arity, par), 0);
+    printf("  C# segment arity: seq %d%d%d%d%d not %d%d%d; par %d%d%d%d%d not %d%d%d\n", seq[0],
+           seq[1], seq[2], seq[3], seq[6], seq[4], seq[5], seq[7], par[0], par[1], par[2], par[3],
+           par[6], par[4], par[5], par[7]);
+    const int want[] = {0, 1, 2, 3, 6};
+    const int never[] = {4, 5, 7};
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        ASSERT_TRUE(seq[want[i]]);
+        ASSERT_TRUE(par[want[i]]);
+    }
+    for (size_t i = 0; i < sizeof(never) / sizeof(never[0]); i++) {
+        ASSERT_FALSE(seq[never[i]]);
+        ASSERT_FALSE(par[never[i]]);
+    }
+    PASS();
+}
+
+static void cs_probe_generic_base_calls(cbm_store_t *s, const char *proj, bool *out) {
+    out[0] = cs_arity_edge(s, proj, "Derived.BookService.MergeData",
+                           "Base.MetadataService`2.MergeData", "CALLS");
+    out[1] = cs_arity_edge(s, proj, "Derived.BookService.MergeData",
+                           "Base.MetadataService`2.Refresh", "CALLS");
+    out[2] =
+        cs_arity_edge(s, proj, "Derived.BookService.MergeData", "Other.Other.Refresh", "CALLS");
+}
+
+/* Calls through a generic base declared in another file: `base.MergeData()`
+ * and the inherited `Refresh()` in `BookService : MetadataService<Book, int>`
+ * bind MetadataService`2's methods, on both routes. The type walk resolves a
+ * base with its type arguments, arity first; stripped, it named the plain
+ * MetadataService, which is no type once the QN carries the arity, and both
+ * calls were lost. A second Refresh keeps the name from being unique. */
+TEST(pipeline_csharp_calls_through_generic_base_bind) {
+    const char *files[] = {"Base.cs", "Derived.cs", "Other.cs"};
+    const char *contents[] = {"namespace Demo\n"
+                              "{\n"
+                              "    public abstract class MetadataService<TItem, TId>\n"
+                              "    {\n"
+                              "        protected virtual void MergeData(TItem a, TItem b) { }\n"
+                              "        public void Refresh() { }\n"
+                              "    }\n"
+                              "}\n",
+
+                              "namespace Demo\n"
+                              "{\n"
+                              "    public class BookService : MetadataService<Book, int>\n"
+                              "    {\n"
+                              "        protected override void MergeData(Book a, Book b)\n"
+                              "        {\n"
+                              "            base.MergeData(a, b);\n"
+                              "            Refresh();\n"
+                              "        }\n"
+                              "    }\n"
+                              "\n"
+                              "    public class Book\n"
+                              "    {\n"
+                              "    }\n"
+                              "}\n",
+
+                              "namespace Demo\n"
+                              "{\n"
+                              "    public class Other\n"
+                              "    {\n"
+                              "        public void Refresh() { }\n"
+                              "    }\n"
+                              "}\n"};
+    bool seq[3] = {false, false, false};
+    bool par[3] = {false, false, false};
+    ASSERT_EQ(cs_index_on_route(files, contents, 3, false, cs_probe_generic_base_calls, seq), 0);
+    ASSERT_EQ(cs_index_on_route(files, contents, 3, true, cs_probe_generic_base_calls, par), 0);
+    if (!seq[0] || !seq[1] || seq[2] || !par[0] || !par[1] || par[2]) {
+        printf("  C# generic-base calls: seq base=%d inherited=%d wrong=%d; "
+               "par base=%d inherited=%d wrong=%d\n",
+               seq[0], seq[1], seq[2], par[0], par[1], par[2]);
+    }
+    ASSERT_TRUE(seq[0]);
+    ASSERT_TRUE(seq[1]);
+    ASSERT_FALSE(seq[2]);
+    ASSERT_TRUE(par[0]);
+    ASSERT_TRUE(par[1]);
+    ASSERT_FALSE(par[2]);
+    PASS();
+}
+
 /* C# local functions do not have graph nodes yet. Their calls must stay
  * attributed to the enclosing method, whose definition span contains the call
  * site, instead of falling back to the file node (#2964). */
@@ -35955,6 +37182,483 @@ TEST(registry_receiver_chain_ignores_bare_name_issue1893) {
     cbm_resolution_t r = cbm_registry_resolve(reg, "helper", "proj.other", NULL, NULL, 0);
     ASSERT_STR_EQ(r.qualified_name, "proj.pkg.helper");
     ASSERT_STR_EQ(r.strategy, "unique_name");
+
+    cbm_registry_free(reg);
+    PASS();
+}
+
+TEST(registry_receiver_chain_refuses_cpp_scope_missing_from_ancestry) {
+    cbm_registry_t *reg = cbm_registry_new();
+    cbm_registry_add(reg, "move", "proj.common.helper.duckdb.move", "Function", false);
+
+    cbm_resolution_t r = cbm_registry_resolve_call_lang(reg, "std::move", "proj.test.calls", NULL,
+                                                        NULL, 0, CBM_LANG_CPP);
+    ASSERT_NULL(r.qualified_name);
+
+    cbm_registry_add(reg, "move", "proj.common.other.duckdb.move", "Function", false);
+    r = cbm_registry_resolve_call_lang(reg, "std::move", "proj.test.calls", NULL, NULL, 0,
+                                       CBM_LANG_CPP);
+    ASSERT_NULL(r.qualified_name);
+
+    cbm_registry_add(reg, "Maximum", "proj.icu.duckdb_icu.NumericLimits.Maximum", "Function",
+                     false);
+    r = cbm_registry_resolve_call_lang(reg, "NumericLimits<uint64_t>::Maximum", "proj.core.math",
+                                       NULL, NULL, 0, CBM_LANG_CPP);
+    ASSERT_NULL(r.qualified_name);
+
+    cbm_registry_free(reg);
+    PASS();
+}
+
+TEST(registry_receiver_chain_keeps_cpp_scope_found_in_ancestry) {
+    cbm_registry_t *reg = cbm_registry_new();
+    cbm_registry_add_lang_in_module(reg, "move", "proj.common.helper.duckdb.move", "Function",
+                                    CBM_LANG_CPP, strlen("proj.common.helper"), false);
+    cbm_registry_add_lang_in_module(reg, "swap", "proj.util.std.swap", "Function", CBM_LANG_CPP,
+                                    strlen("proj.util"), false);
+    cbm_registry_add_lang_in_module(reg, "printf", "proj.io.printf", "Function", CBM_LANG_CPP,
+                                    strlen("proj.io"), false);
+
+    cbm_resolution_t r = cbm_registry_resolve_call_lang(reg, "duckdb::move", "proj.test.calls",
+                                                        NULL, NULL, 0, CBM_LANG_CPP);
+    ASSERT_STR_EQ(r.qualified_name, "proj.common.helper.duckdb.move");
+    r = cbm_registry_resolve_call_lang(reg, "std::swap", "proj.test.calls", NULL, NULL, 0,
+                                       CBM_LANG_CPP);
+    ASSERT_STR_EQ(r.qualified_name, "proj.util.std.swap");
+    r = cbm_registry_resolve_call_lang(reg, "::printf", "proj.test.calls", NULL, NULL, 0,
+                                       CBM_LANG_CPP);
+    ASSERT_STR_EQ(r.qualified_name, "proj.io.printf");
+
+    cbm_registry_add_lang_in_module(reg, "WithCapacity",
+                                    "proj.common.vector.duckdb.vector.WithCapacity", "Function",
+                                    CBM_LANG_CPP, strlen("proj.common.vector"), false);
+    cbm_registry_add_lang_in_module(reg, "TryToHugeint",
+                                    "proj.types.DecimalHelper<bignum_t>.TryToHugeint", "Function",
+                                    CBM_LANG_CPP, strlen("proj.types"), false);
+    r = cbm_registry_resolve_call_lang(reg, "vector<LogicalType>::WithCapacity", "proj.test.calls",
+                                       NULL, NULL, 0, CBM_LANG_CPP);
+    ASSERT_STR_EQ(r.qualified_name, "proj.common.vector.duckdb.vector.WithCapacity");
+    r = cbm_registry_resolve_call_lang(reg, "duckdb::DecimalHelper<duckdb::bignum_t>::TryToHugeint",
+                                       "proj.test.calls", NULL, NULL, 0, CBM_LANG_CPP);
+    ASSERT_STR_EQ(r.qualified_name, "proj.types.DecimalHelper<bignum_t>.TryToHugeint");
+
+    cbm_registry_free(reg);
+    PASS();
+}
+
+TEST(registry_receiver_chain_keeps_cpp_member_chains_and_template_parameters) {
+    cbm_registry_t *reg = cbm_registry_new();
+    cbm_registry_add(reg, "read_virt", "proj.thrift.TVirtualTransport.read_virt", "Function",
+                     false);
+    cbm_registry_add(reg, "Assign", "proj.agg.ArgMinMaxValueAssign.Assign", "Function", false);
+    cbm_registry_add(reg, "move", "proj.common.helper.duckdb.move", "Function", false);
+
+    cbm_resolution_t r = cbm_registry_resolve_call_lang(reg, "this->TTransport::read_virt",
+                                                        "proj.thrift", NULL, NULL, 0, CBM_LANG_CPP);
+    ASSERT_STR_EQ(r.qualified_name, "proj.thrift.TVirtualTransport.read_virt");
+    r = cbm_registry_resolve_call_lang(reg, "VAL_TYPE::Assign", "proj.agg", NULL, NULL, 0,
+                                       CBM_LANG_CPP);
+    ASSERT_STR_EQ(r.qualified_name, "proj.agg.ArgMinMaxValueAssign.Assign");
+    r = cbm_registry_resolve_call_lang(reg, "::std::move", "proj.test.calls", NULL, NULL, 0,
+                                       CBM_LANG_CPP);
+    ASSERT_NULL(r.qualified_name);
+
+    cbm_registry_free(reg);
+    PASS();
+}
+
+TEST(registry_receiver_chain_checks_std_scope_on_every_path) {
+    cbm_registry_t *reg = cbm_registry_new();
+    cbm_registry_add(reg, "swap", "proj.queue.swap", "Function", false);
+    cbm_registry_add(reg, "close_socket", "proj.http.close_socket", "Function", false);
+    cbm_registry_add(reg, "to_string", "proj.catch.Catch.to_string", "Function", false);
+    cbm_registry_add(reg, "to_string", "proj.util.to_string", "Function", false);
+    const char *keys[] = {"catch"};
+    const char *vals[] = {"proj.catch"};
+
+    cbm_resolution_t r =
+        cbm_registry_resolve_call_lang(reg, "std::swap", "proj.queue", NULL, NULL, 0, CBM_LANG_CPP);
+    ASSERT_NULL(r.qualified_name);
+    r = cbm_registry_resolve_call_lang(reg, "detail::close_socket", "proj.http", NULL, NULL, 0,
+                                       CBM_LANG_CPP);
+    ASSERT_STR_EQ(r.qualified_name, "proj.http.close_socket");
+    r = cbm_registry_resolve_call_lang(reg, "std::to_string", "proj.bench", keys, vals, 1,
+                                       CBM_LANG_CPP);
+    ASSERT_NULL(r.qualified_name);
+
+    cbm_registry_free(reg);
+    PASS();
+}
+
+TEST(registry_receiver_chain_std_scope_binds_only_matching_specializations) {
+    cbm_registry_t *reg = cbm_registry_new();
+    cbm_registry_add(reg, "min", "proj.common.std.numeric_limits<duckdb::CheckedInteger<T, E>>.min",
+                     "Function", false);
+    cbm_registry_add(reg, "epsilon",
+                     "proj.common.std.numeric_limits<duckdb::CheckedInteger<T, E>>.epsilon",
+                     "Function", false);
+
+    cbm_resolution_t r = cbm_registry_resolve_call_lang(reg, "std::min", "proj.test.calls", NULL,
+                                                        NULL, 0, CBM_LANG_CPP);
+    ASSERT_NULL(r.qualified_name);
+    r = cbm_registry_resolve_call_lang(reg, "std::numeric_limits<double>::epsilon",
+                                       "proj.test.calls", NULL, NULL, 0, CBM_LANG_CPP);
+    ASSERT_NULL(r.qualified_name);
+    r = cbm_registry_resolve_call_lang(reg, "std::numeric_limits<CheckedInteger<T, E>>::epsilon",
+                                       "proj.test.calls", NULL, NULL, 0, CBM_LANG_CPP);
+    ASSERT_STR_EQ(r.qualified_name,
+                  "proj.common.std.numeric_limits<duckdb::CheckedInteger<T, E>>.epsilon");
+
+    cbm_registry_free(reg);
+    PASS();
+}
+
+TEST(registry_receiver_chain_judges_a_scope_only_as_a_namespace_with_a_scoped_candidate) {
+    cbm_registry_t *reg = cbm_registry_new();
+    const struct {
+        const char *name;
+        const char *qn;
+        const char *label;
+        const char *module;
+    } defs[] = {
+        {"Visit", "proj.types.visitor.duckdb.TypeVisitor.Visit", "Method", "proj.types.visitor"},
+        {"Contains", "proj.catalog.deps.LogicalDependencyList.Contains", "Method",
+         "proj.catalog.deps"},
+        {"pad", "proj.other.lib.other.shared.pad", "Function", "proj.other.lib"},
+        {"fill_n", "proj.fmt.format.fill_n", "Function", "proj.fmt.format"},
+        {"binary_format", "proj.ff.fast_float.duckdb_fast_float.binary_format", "Class",
+         "proj.ff.fast_float"},
+        {"smallest", "proj.ff.fast_float.duckdb_fast_float.smallest", "Function",
+         "proj.ff.fast_float"},
+        {"GetEntryIndex", "proj.validity.mask.duckdb.TemplatedValidityMask.GetEntryIndex", "Method",
+         "proj.validity.mask"},
+    };
+    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
+        cbm_registry_add_lang_in_module(reg, defs[i].name, defs[i].qn, defs[i].label, CBM_LANG_CPP,
+                                        strlen(defs[i].module), false);
+    }
+    const struct {
+        const char *callee;
+        const char *expected;
+    } calls[] = {
+        {"duckdb::TypeVisitor::Contains", NULL},
+        {"shared::fill_n", "proj.fmt.format.fill_n"},
+        {"binary_format<double>::smallest", "proj.ff.fast_float.duckdb_fast_float.smallest"},
+        {"occupied_mask::GetEntryIndex",
+         "proj.validity.mask.duckdb.TemplatedValidityMask.GetEntryIndex"},
+        {"duckdb::TypeVisitor::Visit", "proj.types.visitor.duckdb.TypeVisitor.Visit"},
+        {"duckdb::TypeVisitor<int>::Visit", "proj.types.visitor.duckdb.TypeVisitor.Visit"},
+    };
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        cbm_resolution_t r = cbm_registry_resolve_call_lang(reg, calls[i].callee, "proj.app.main",
+                                                            NULL, NULL, 0, CBM_LANG_CPP);
+        if (calls[i].expected) {
+            ASSERT_STR_EQ(r.qualified_name, calls[i].expected);
+        } else {
+            ASSERT_NULL(r.qualified_name);
+        }
+    }
+
+    cbm_registry_free(reg);
+    PASS();
+}
+
+TEST(registry_cpp_same_file_single_candidate_keeps_a_scope_its_name_lost) {
+    cbm_registry_t *reg = cbm_registry_new();
+    const struct {
+        const char *name;
+        const char *qn;
+        const char *label;
+        const char *module;
+    } defs[] = {
+        {"Known", "proj.gtest.port.testing.internal.Known", "Function", "proj.gtest.port"},
+        {"MatcherBindSecond", "proj.gmock.gmock.testing.MatcherBindSecond", "Function",
+         "proj.gmock.gmock"},
+        {"isfinite", "proj.fmt.chrono.fmt.detail.isfinite", "Function", "proj.fmt.chrono"},
+        {"AssertHeld", "proj.gmock.gmock.testing.MutexBase.AssertHeld", "Method",
+         "proj.gmock.gmock"},
+        {"Kill", "proj.gtest.port.testing.posix.Kill", "Function", "proj.gtest.port"},
+        {"Abort", "proj.gtest.all.testing.DeathTestImpl.Abort", "Method", "proj.gtest.all"},
+    };
+    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
+        cbm_registry_add_lang_in_module(reg, defs[i].name, defs[i].qn, defs[i].label, CBM_LANG_CPP,
+                                        strlen(defs[i].module), false);
+    }
+    const struct {
+        const char *callee;
+        const char *module;
+        const char *expected;
+    } calls[] = {
+        {"internal::MatcherBindSecond", "proj.gmock.gmock",
+         "proj.gmock.gmock.testing.MatcherBindSecond"},
+        {"internal::MatcherBindSecond", "proj.app.main", NULL},
+        {"std::isfinite", "proj.fmt.chrono", NULL},
+        {"Other::AssertHeld", "proj.gmock.gmock", NULL},
+        {"posix::Abort", "proj.gtest.all", NULL},
+    };
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        cbm_resolution_t r = cbm_registry_resolve_call_lang(reg, calls[i].callee, calls[i].module,
+                                                            NULL, NULL, 0, CBM_LANG_CPP);
+        if (calls[i].expected) {
+            ASSERT_STR_EQ(r.qualified_name, calls[i].expected);
+        } else {
+            ASSERT_NULL(r.qualified_name);
+        }
+    }
+    cbm_registry_free(reg);
+    PASS();
+}
+
+/* The same-file trust holds for one candidate in the caller's own file only.
+ * A second candidate elsewhere keeps the lower-case scope judged, and so does
+ * a file in a subdirectory named like the caller's file stem (its QN continues
+ * the caller's module QN with a path segment). The caller's stem-paired header
+ * shares the module QN and stays trusted. */
+TEST(registry_cpp_same_file_trust_needs_one_candidate_in_the_callers_own_file) {
+    cbm_registry_t *reg = cbm_registry_new();
+    const struct {
+        const char *name;
+        const char *qn;
+        const char *module;
+    } defs[] = {
+        {"Known", "proj.base.port.testing.internal.Known", "proj.base.port"},
+        {"BindTwice", "proj.gmock.gmock.testing.BindTwice", "proj.gmock.gmock"},
+        {"BindTwice", "proj.other.lib.testing.BindTwice", "proj.other.lib"},
+        {"Join", "proj.src.util.strings.text.Join", "proj.src.util.strings"},
+        {"Split", "proj.src.util.text.Split", "proj.src.util"},
+    };
+    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
+        cbm_registry_add_lang_in_module(reg, defs[i].name, defs[i].qn, "Function", CBM_LANG_CPP,
+                                        strlen(defs[i].module), false);
+    }
+    const struct {
+        const char *callee;
+        const char *module;
+        const char *expected;
+    } calls[] = {
+        {"internal::BindTwice", "proj.gmock.gmock", NULL},
+        {"internal::Join", "proj.src.util", NULL},
+        {"internal::Split", "proj.src.util", "proj.src.util.text.Split"},
+    };
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        cbm_resolution_t r = cbm_registry_resolve_call_lang(reg, calls[i].callee, calls[i].module,
+                                                            NULL, NULL, 0, CBM_LANG_CPP);
+        if (calls[i].expected) {
+            ASSERT_STR_EQ(r.qualified_name, calls[i].expected);
+        } else {
+            ASSERT_NULL(r.qualified_name);
+        }
+    }
+    cbm_registry_free(reg);
+    PASS();
+}
+
+/* The same-file trust on both routes: Use calls internal::MatcherBindSecond,
+ * defined above it in the same file inside a namespace that a macro from a
+ * header opens, so the stored name lacks the written scope (a macro defined in
+ * the same file would be expanded), and `internal` is a namespace the project
+ * declares in another file. Indexed sequentially (three files) and in parallel
+ * (52 fillers, four workers). */
+static NamedEdgeObservation cpp_macro_inner_scope_edge(int fillers) {
+    NamedEdgeObservation seen = {.run_rc = -1, .edge_count = -1};
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_macro_inner_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        return seen;
+    }
+    bool written =
+        th_write_file(TH_PATH(tmp, "gm_port.h"), "#define GM_BEGIN_INTERNAL namespace internal {\n"
+                                                 "#define GM_END_INTERNAL }\n") == 0 &&
+        th_write_file(TH_PATH(tmp, "gm.cc"),
+                      "#include \"gm_port.h\"\n"
+                      "namespace testing {\n"
+                      "GM_BEGIN_INTERNAL\n"
+                      "int MatcherBindSecond(int x) { return x; }\n"
+                      "GM_END_INTERNAL\n"
+                      "int Use(int x) { return internal::MatcherBindSecond(x); }\n"
+                      "}\n") == 0 &&
+        th_write_file(TH_PATH(tmp, "port.cc"), "namespace testing {\n"
+                                               "namespace internal {\n"
+                                               "int Known() { return 0; }\n"
+                                               "}\n"
+                                               "}\n") == 0;
+    for (int i = 0; written && i < fillers; i++) {
+        char name[64];
+        char body[96];
+        snprintf(name, sizeof(name), "filler%d.cc", i);
+        snprintf(body, sizeof(body), "int filler%d() { return %d; }\n", i, i);
+        written = th_write_file(TH_PATH(tmp, name), body) == 0;
+    }
+    char *old_workers = getenv("CBM_WORKERS");
+    char *saved = old_workers ? strdup(old_workers) : NULL;
+    cbm_setenv("CBM_WORKERS", fillers > 0 ? "4" : "1", 1);
+    if (written) {
+        seen = observe_named_edge(tmp, "macro-inner.db", "CALLS", "Use", "MatcherBindSecond");
+    }
+    if (saved) {
+        cbm_setenv("CBM_WORKERS", saved, 1);
+        free(saved);
+    } else {
+        cbm_unsetenv("CBM_WORKERS");
+    }
+    th_rmtree(tmp);
+    return seen;
+}
+
+TEST(pipeline_cpp_same_file_trust_keeps_the_edge_on_both_routes) {
+    NamedEdgeObservation seq = cpp_macro_inner_scope_edge(0);
+    NamedEdgeObservation par = cpp_macro_inner_scope_edge(52);
+    ASSERT_EQ(seq.run_rc, 0);
+    ASSERT_EQ(par.run_rc, 0);
+    ASSERT_EQ(seq.edge_count, 1);
+    ASSERT_EQ(par.edge_count, 1);
+    PASS();
+}
+
+TEST(registry_receiver_chain_admits_std_inline_namespaces_and_namespaced_objects) {
+    cbm_registry_t *reg = cbm_registry_new();
+    const struct {
+        const char *name;
+        const char *qn;
+        const char *label;
+        const char *module;
+    } defs[] = {
+        {"fill_fn", "proj.cxx.algo.std.__1.fill_fn", "Function", "proj.cxx.algo"},
+        {"ranges_fn", "proj.cxx.rng.std.ranges.ranges_fn", "Function", "proj.cxx.rng"},
+        {"_Tree", "proj.cxx.tree.std.__1._Tree", "Class", "proj.cxx.tree"},
+        {"tree_fn", "proj.cxx.tree.std.__1._Tree.tree_fn", "Method", "proj.cxx.tree"},
+        {"AssertHeld", "proj.gtest.port.testing.MutexBase.AssertHeld", "Method", "proj.gtest.port"},
+        {"Touch", "proj.gtest.port.testing.sync.Touch", "Function", "proj.gtest.port"},
+        {"flush", "proj.io.writer.duckdb.Writer.flush", "Method", "proj.io.writer"},
+        {"Value", "proj.cxx.value.cxx.Value", "Class", "proj.cxx.value"},
+        {"Create", "proj.cxx.value.cxx.Value.Create", "Method", "proj.cxx.value"},
+        {"ToText", "proj.tools.cpp.LogicalType.ToText", "Method", "proj.tools.cpp"},
+    };
+    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
+        cbm_registry_add_lang_in_module(reg, defs[i].name, defs[i].qn, defs[i].label, CBM_LANG_CPP,
+                                        strlen(defs[i].module), false);
+    }
+    const struct {
+        const char *callee;
+        const char *expected;
+    } calls[] = {
+        {"std::fill_fn", "proj.cxx.algo.std.__1.fill_fn"},
+        {"std::__1::fill_fn", "proj.cxx.algo.std.__1.fill_fn"},
+        {"std::ranges_fn", NULL},
+        {"std::tree_fn", NULL},
+        {"sync::g_gmock_mutex.AssertHeld", "proj.gtest.port.testing.MutexBase.AssertHeld"},
+        {"sync::Other::AssertHeld", NULL},
+        {"std::cout.flush", NULL},
+        {"cxx::Value::Create(factory).ToText", NULL},
+        {"cxx::make_value(factory).ToText", NULL},
+    };
+    for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+        cbm_resolution_t r = cbm_registry_resolve_call_lang(reg, calls[i].callee, "proj.app.main",
+                                                            NULL, NULL, 0, CBM_LANG_CPP);
+        if (calls[i].expected) {
+            ASSERT_STR_EQ(r.qualified_name, calls[i].expected);
+        } else {
+            ASSERT_NULL(r.qualified_name);
+        }
+    }
+
+    cbm_registry_free(reg);
+    PASS();
+}
+
+TEST(pipeline_cpp_std_inline_namespace_and_namespaced_object_calls_keep_their_edges) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_std_inline_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    const char *files[][2] = {
+        {"algo.hpp", "namespace std {\n"
+                     "inline namespace __1 {\n"
+                     "inline int fill_fn(int x) { return x; }\n"
+                     "}\n"
+                     "}\n"},
+        {"port.hpp", "namespace testing {\n"
+                     "class MutexBase {\n"
+                     " public:\n"
+                     "  void AssertHeld() const {}\n"
+                     "};\n"
+                     "namespace sync {\n"
+                     "inline void Touch() {}\n"
+                     "}\n"
+                     "}\n"},
+        {"use.cpp", "#include \"algo.hpp\"\n"
+                    "#include \"port.hpp\"\n"
+                    "int run_fill(int x) { return std::fill_fn(x); }\n"
+                    "namespace testing {\n"
+                    "void Use() { sync::g_gmock_mutex.AssertHeld(); }\n"
+                    "}\n"},
+    };
+    bool written = true;
+    for (size_t i = 0; written && i < sizeof(files) / sizeof(files[0]); i++) {
+        written = th_write_file(TH_PATH(tmp, files[i][0]), files[i][1]) == 0;
+    }
+    NamedEdgeObservation inline_ns = {.run_rc = -1, .edge_count = -1};
+    NamedEdgeObservation object = {.run_rc = -1, .edge_count = -1};
+    if (written) {
+        inline_ns = observe_named_edge(tmp, "std-inline.db", "CALLS", "run_fill", "fill_fn");
+        object = observe_named_edge(tmp, "ns-object.db", "CALLS", "Use", "AssertHeld");
+    }
+    th_rmtree(tmp);
+    ASSERT_TRUE(written);
+    ASSERT_EQ(inline_ns.run_rc, 0);
+    ASSERT_EQ(inline_ns.edge_count, 1);
+    ASSERT_EQ(object.run_rc, 0);
+    ASSERT_EQ(object.edge_count, 1);
+    PASS();
+}
+
+TEST(pipeline_cpp_macro_hidden_namespace_call_keeps_its_edge) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_macro_ns_XXXXXX");
+    if (!cbm_mkdtemp(tmp)) {
+        FAIL("tmpdir");
+    }
+    const char *files[][2] = {
+        {"core.h", "#define FMT_BEGIN_SHARED namespace shared {\n"
+                   "#define FMT_END_SHARED }\n"},
+        {"format.cpp", "#include \"core.h\"\n"
+                       "FMT_BEGIN_SHARED\n"
+                       "int fill_n(int count) { return count; }\n"
+                       "FMT_END_SHARED\n"},
+        {"write.cpp", "#include \"core.h\"\n"
+                      "int write_padded(int count) { return shared::fill_n(count); }\n"},
+        {"other.cpp", "namespace other {\n"
+                      "namespace shared {\n"
+                      "int pad(int x) { return x; }\n"
+                      "}\n"
+                      "}\n"},
+    };
+    bool written = true;
+    for (size_t i = 0; written && i < sizeof(files) / sizeof(files[0]); i++) {
+        written = th_write_file(TH_PATH(tmp, files[i][0]), files[i][1]) == 0;
+    }
+    NamedEdgeObservation seen = {.run_rc = -1, .edge_count = -1};
+    if (written) {
+        seen = observe_named_edge(tmp, "macro-ns.db", "CALLS", "write_padded", "fill_n");
+    }
+    th_rmtree(tmp);
+    ASSERT_TRUE(written);
+    ASSERT_EQ(seen.run_rc, 0);
+    ASSERT_EQ(seen.edge_count, 1);
+    PASS();
+}
+
+TEST(registry_receiver_chain_keeps_keyword_scope_roots_outside_c_family) {
+    cbm_registry_t *reg = cbm_registry_new();
+    cbm_registry_add(reg, "helper", "proj.util.helper", "Function", false);
+
+    cbm_resolution_t r = cbm_registry_resolve_call_lang(reg, "self::helper", "proj.app", NULL, NULL,
+                                                        0, CBM_LANG_RUST);
+    ASSERT_STR_EQ(r.qualified_name, "proj.util.helper");
+    r = cbm_registry_resolve_call_lang(reg, "parent::helper", "proj.app", NULL, NULL, 0,
+                                       CBM_LANG_PHP);
+    ASSERT_STR_EQ(r.qualified_name, "proj.util.helper");
 
     cbm_registry_free(reg);
     PASS();
@@ -39401,6 +41105,147 @@ static unsigned char *read_file_bytes(const char *path, size_t *len_out) {
     return buf;
 }
 
+/* An archive's unrelated definitions must not size C#/JVM scratch copies.
+ * Keep the same matching defs and compare the real arena capacity, rather
+ * than relying on RSS or a machine being short of memory. */
+TEST(pipeline_cross_registry_ignores_unrelated_allocation_size) {
+    enum { NOISE = 50000, MATCHES = 3 };
+    CBMLSPDef *defs = calloc(NOISE + MATCHES, sizeof(*defs));
+    ASSERT_NOT_NULL(defs);
+    for (int i = 0; i < NOISE; i++) {
+        defs[i] = (CBMLSPDef){.lang = CBM_LANG_JSON,
+                              .qualified_name = "archive.entry",
+                              .short_name = "entry",
+                              .label = "Variable"};
+    }
+    const CBMLanguage langs[] = {CBM_LANG_CSHARP, CBM_LANG_JAVA};
+    size_t matching_only[2] = {0}, mixed[2] = {0};
+    bool valid = true;
+    for (int li = 0; li < 2; li++) {
+        /* A method before its type also exercises the stable type-first split. */
+        defs[NOISE] = (CBMLSPDef){.lang = langs[li],
+                                  .label = "Method",
+                                  .qualified_name = "example.Widget.run",
+                                  .short_name = "run",
+                                  .receiver_type = "example.Widget"};
+        defs[NOISE + 1] = (CBMLSPDef){.lang = langs[li],
+                                      .label = "Class",
+                                      .qualified_name = "example.Widget",
+                                      .short_name = "Widget"};
+        defs[NOISE + 2] = (CBMLSPDef){.lang = CBM_LANG_KOTLIN,
+                                      .label = "Class",
+                                      .qualified_name = "example.KWidget",
+                                      .short_name = "KWidget"};
+        for (int big = 0; big < 2; big++) {
+            CBMArena arena;
+            cbm_arena_init(&arena);
+            CBMLSPDef *slice = big ? defs : defs + NOISE;
+            int count = big ? NOISE + MATCHES : MATCHES;
+            CBMTypeRegistry *reg = li == 0 ? cbm_cs_build_cross_registry(&arena, slice, count)
+                                           : cbm_java_build_cross_registry(&arena, slice, count);
+            valid = valid && reg && cbm_registry_lookup_type(reg, "example.Widget");
+            if (li == 1) {
+                valid = valid && reg && cbm_registry_lookup_type(reg, "example.KWidget");
+            }
+            if (big) {
+                mixed[li] = cbm_arena_capacity(&arena);
+            } else {
+                matching_only[li] = cbm_arena_capacity(&arena);
+            }
+            cbm_arena_destroy(&arena);
+        }
+    }
+    free(defs);
+    ASSERT_TRUE(valid);
+    ASSERT_EQ(mixed[0], matching_only[0]);
+    ASSERT_EQ(mixed[1], matching_only[1]);
+    PASS();
+}
+
+TEST(pipeline_cross_collect_refuses_oversized_array_before_reading_defs) {
+    /* No backing definition array: an attempted copy would crash under ASan.
+     * Metadata alone proves the proposed array cannot fit the remaining budget. */
+    CBMFileResult result = {0};
+    result.defs.count = 1000000;
+    CBMFileResult *cache[] = {&result};
+    cbm_file_info_t files[] = {{.rel_path = "archive.json", .language = CBM_LANG_JSON}};
+    char *modules[] = {NULL};
+    int starts[] = {7, 9};
+    int count = 0;
+    CBMArena arena;
+    cbm_arena_init(&arena);
+    size_t saved = cbm_mem_budget();
+    cbm_mem_set_budget_for_tests(1024 * 1024);
+    cbm_mem_set_charged_for_tests(512 * 1024);
+    CBMLSPDef *defs =
+        cbm_pxc_collect_all_defs(NULL, &arena, cache, files, 1, "budget", modules, &count, starts);
+    cbm_mem_set_charged_for_tests(0);
+    cbm_mem_set_budget_for_tests(saved);
+    free(defs);
+    cbm_arena_destroy(&arena);
+    free(modules[0]);
+    ASSERT_NULL(defs);
+    ASSERT_EQ(count, CBM_PXC_DEFS_OVER_BUDGET);
+    ASSERT_EQ(starts[0], 0);
+    ASSERT_EQ(starts[1], 0);
+    PASS();
+}
+
+TEST(pipeline_cross_prepare_budget_preserves_serving_generation) {
+    if (!write_backpressure_fixture()) {
+        FAIL("failed to create fixture");
+    }
+    char db_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/cross-budget.db", g_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_tmpdir, db_path, CBM_MODE_FAST);
+    int first = p ? cbm_pipeline_run(p) : -1;
+    cbm_pipeline_free(p);
+    size_t before_len = 0;
+    unsigned char *before = read_file_bytes(db_path, &before_len);
+    bool written = true;
+    for (int i = 0; i < 64; i++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/f%02d.go", g_tmpdir, i);
+        FILE *f = fopen(path, "w");
+        if (!f) {
+            written = false;
+            break;
+        }
+        fprintf(f, "package main\n");
+        for (int j = 0; j < 256; j++) {
+            fprintf(f, "func F%02d_%03d() int { return %d }\n", i, j, j);
+        }
+        fclose(f);
+    }
+    /* Extraction sees charge below budget, so its backpressure gate cannot
+     * cause this refusal. The cross-def array exceeds the remaining 1 MiB. */
+    size_t saved = cbm_mem_budget();
+    cbm_mem_set_budget_for_tests(16 * 1024 * 1024);
+    cbm_mem_set_charged_for_tests(15 * 1024 * 1024);
+    cbm_pp_bp_nap_cycles_reset();
+    p = cbm_pipeline_new(g_tmpdir, db_path, CBM_MODE_FAST);
+    int second = p ? cbm_pipeline_run(p) : -1;
+    long cycles = cbm_pp_bp_nap_cycles();
+    cbm_mem_set_charged_for_tests(0);
+    cbm_mem_set_budget_for_tests(saved);
+    cbm_pipeline_free(p);
+    size_t after_len = 0;
+    unsigned char *after = read_file_bytes(db_path, &after_len);
+    bool same =
+        before && after && before_len == after_len && memcmp(before, after, before_len) == 0;
+    int stages = count_generation_stage_artifacts(g_tmpdir, "cross-budget.db");
+    free(before);
+    free(after);
+    teardown_test_repo();
+    ASSERT_EQ(first, 0);
+    ASSERT_TRUE(written);
+    ASSERT_EQ(second, CBM_PIPELINE_ABORT_OVER_BUDGET);
+    ASSERT_EQ(cycles, 0);
+    ASSERT_TRUE(same);
+    ASSERT_EQ(stages, 0);
+    PASS();
+}
+
 TEST(pipeline_backpressure_futile_nap_disengages) {
     /* 64 tiny files: > MIN_FILES_FOR_PARALLEL (50) so the parallel path (and its
      * back-pressure gate) actually runs; old-code cycles (~64) >> the bound. */
@@ -40017,7 +41862,7 @@ TEST(pipeline_lsp_surface_persisted_and_body_edit_invariant) {
 
 TEST(pipeline_lsp_surface_decode_preserves_array_order_and_nulls) {
     const char *json =
-        "{\"v\":10,\"lang\":0,\"py\":null,\"lsp\":["
+        "{\"v\":11,\"lang\":0,\"py\":null,\"lsp\":["
         "{\"qn\":\"first\",\"sn\":\"one\",\"lb\":\"Function\",\"rt\":null,\"spt\":[\"A\",null,"
         "\"C\"]},"
         "{\"qn\":\"second\",\"sn\":\"two\",\"lb\":\"Method\",\"rt\":\"Receiver\",\"spt\":[\"D\"]},"
@@ -44879,6 +46724,9 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_discovery_limit_returns_exact_violation_without_publishing);
     RUN_TEST(pipeline_late_source_limit_preserves_previous_generation);
     /* Extraction back-pressure */
+    RUN_TEST(pipeline_cross_registry_ignores_unrelated_allocation_size);
+    RUN_TEST(pipeline_cross_collect_refuses_oversized_array_before_reading_defs);
+    RUN_TEST(pipeline_cross_prepare_budget_preserves_serving_generation);
     RUN_TEST(pipeline_backpressure_futile_nap_disengages);
     RUN_TEST(pipeline_over_budget_after_futility_fails_whole_and_preserves_db);
     /* Sequential cross-LSP shared registry (ms-typescript quadratic) */
@@ -44938,6 +46786,8 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_js_route_not_bound_to_python_builtin_sequential);
     RUN_TEST(pipeline_js_route_not_bound_to_python_builtin_parallel);
     RUN_TEST(pipeline_js_route_not_bound_to_python_builtin_incremental);
+    RUN_TEST(pipeline_svelte_markup_usage_reaches_own_names_sequential_issue3125);
+    RUN_TEST(pipeline_svelte_markup_usage_reaches_own_names_parallel_issue3125);
     RUN_TEST(pipeline_sequential_lsp_lookup_work_grows_linearly);
     RUN_TEST(pipeline_jvm_tail_lookup_work_grows_linearly);
     RUN_TEST(pipeline_needs_engine_lookup_work_grows_linearly);
@@ -44990,6 +46840,8 @@ SUITE(pipeline_d) {
     RUN_TEST(pipeline_html_embedded_member_call_stays_unbound);
     RUN_TEST(pipeline_go_method_caller_keeps_lsp_join);
     RUN_TEST(pipeline_go_receiver_suppresses_weak_method_edge);
+    RUN_TEST(pipeline_fsharp_dotnet_member_guess_refused);
+    RUN_TEST(pipeline_fsharp_dotnet_member_guess_refused_parallel);
     RUN_TEST(pipeline_go_receiver_parallel_suppresses_weak_method_edge);
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed);
     RUN_TEST(pipeline_go_multi_return_receiver_is_typed_parallel);
@@ -45151,6 +47003,15 @@ SUITE(pipeline_b) {
     RUN_TEST(python_crossfile_typed_field_calls_issue1277_parallel);
     RUN_TEST(python_type_checking_typed_field_issue1277);
     RUN_TEST(python_type_checking_typed_field_issue1277_parallel);
+    RUN_TEST(python_function_local_import_issue2285);
+    RUN_TEST(python_function_local_import_issue2285_parallel);
+    RUN_TEST(python_def_import_name_fallback_issue2285);
+    RUN_TEST(python_def_import_name_fallback_issue2285_parallel);
+    RUN_TEST(python_def_import_reexport_issue2285);
+    RUN_TEST(python_def_import_reexport_issue2285_parallel);
+    RUN_TEST(python_def_dotted_import_issue2285);
+    RUN_TEST(python_def_dotted_import_issue2285_parallel);
+    RUN_TEST(python_def_import_nested_base_driver_parity_issue2285);
     RUN_TEST(python_dotted_base_inheritance);
     RUN_TEST(python_dotted_base_inheritance_parallel);
     RUN_TEST(pipeline_python_package_reexports_resolve_by_lsp);
@@ -45191,6 +47052,7 @@ SUITE(pipeline_b) {
     RUN_TEST(pipeline_ocaml_bare_call_binds_enclosing_module);
     RUN_TEST(pipeline_ocaml_bare_call_binds_enclosing_module_parallel);
     RUN_TEST(pipeline_ocaml_module_path_call_same_on_both_routes);
+    RUN_TEST(pipeline_fsharp_qualified_call_same_on_both_routes);
     RUN_TEST(pipeline_python_super_follows_c3_mro);
     RUN_TEST(pipeline_python_super_follows_c3_mro_parallel);
     RUN_TEST(pipeline_python_base_reads_binding_at_class_statement);
@@ -45253,6 +47115,11 @@ SUITE(pipeline_c) {
     RUN_TEST(pipeline_kotlin_project);
     RUN_TEST(pipeline_lua_anonymous_functions);
     RUN_TEST(pipeline_csharp_modern);
+    RUN_TEST(pipeline_csharp_generic_arity_types_are_distinct);
+    RUN_TEST(pipeline_csharp_generic_arity_nested_types_agree);
+    RUN_TEST(pipeline_csharp_generic_base_never_binds_plain_project_type);
+    RUN_TEST(pipeline_csharp_generic_arity_per_path_segment);
+    RUN_TEST(pipeline_csharp_calls_through_generic_base_bind);
     RUN_TEST(pipeline_base_with_constructor_inherits_sequential_issue2874);
     RUN_TEST(pipeline_base_with_constructor_inherits_parallel_issue2874);
     RUN_TEST(pipeline_rust_past_cap_import_root_sequential_issue2924);
@@ -45364,6 +47231,19 @@ SUITE(pipeline_c) {
     RUN_TEST(registry_receiver_chain_keyword_list_gated_to_csharp_issue2121);
     RUN_TEST(registry_receiver_chain_csharp_dynamic_variable_still_binds_issue2121);
     RUN_TEST(registry_receiver_chain_ignores_bare_name_issue1893);
+    RUN_TEST(registry_receiver_chain_refuses_cpp_scope_missing_from_ancestry);
+    RUN_TEST(registry_receiver_chain_keeps_cpp_scope_found_in_ancestry);
+    RUN_TEST(registry_receiver_chain_keeps_keyword_scope_roots_outside_c_family);
+    RUN_TEST(registry_receiver_chain_judges_a_scope_only_as_a_namespace_with_a_scoped_candidate);
+    RUN_TEST(pipeline_cpp_macro_hidden_namespace_call_keeps_its_edge);
+    RUN_TEST(registry_receiver_chain_admits_std_inline_namespaces_and_namespaced_objects);
+    RUN_TEST(registry_cpp_same_file_single_candidate_keeps_a_scope_its_name_lost);
+    RUN_TEST(registry_cpp_same_file_trust_needs_one_candidate_in_the_callers_own_file);
+    RUN_TEST(pipeline_cpp_same_file_trust_keeps_the_edge_on_both_routes);
+    RUN_TEST(pipeline_cpp_std_inline_namespace_and_namespaced_object_calls_keep_their_edges);
+    RUN_TEST(registry_receiver_chain_keeps_cpp_member_chains_and_template_parameters);
+    RUN_TEST(registry_receiver_chain_checks_std_scope_on_every_path);
+    RUN_TEST(registry_receiver_chain_std_scope_binds_only_matching_specializations);
     RUN_TEST(registry_fuzzy_confidence_single);
     RUN_TEST(registry_fuzzy_confidence_distance);
     RUN_TEST(registry_negative_import_rejects);

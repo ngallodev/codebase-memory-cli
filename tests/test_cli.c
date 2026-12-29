@@ -11268,13 +11268,15 @@ TEST(cli_opencode_prefers_existing_jsonc_config_discussion1560) {
  * genuinely foreign and must still be refused, extra keys or not. Without this
  * the change above would be a blanket loosening. */
 
-/* #1038: `uninstall --help` performed a REAL uninstall - it removed the binary
- * and every agent configuration. The top-level dispatcher matches the
- * subcommand at argv[1] and forwards the rest, so its own --help check never
- * saw argv[2], and nothing downstream looked.
- *
- * --help is the flag someone types precisely BECAUSE they are unsure what a
- * command does; it must never be the thing that destroys their install. */
+/* #3307: OpenCode reads a server from the top-level `mcp.<name>` and from
+ * `mcp.servers.<name>`, and newer releases let the servers entry win; releases
+ * before 1.18.24 reject a config that contains `mcp.servers` at all. So
+ * `mcp.servers` is touched only when an entry of ours is already there; in
+ * every other shape install must equal the top-level-only upsert byte for
+ * byte, which cbm_upsert_opencode_mcp_top_level_only_for_testing runs. */
+#define OC3307_BIN "/usr/local/bin/codebase-memory-mcp"
+#define OC3307_OLD "/opt/old/codebase-memory-mcp"
+
 TEST(cli_uninstall_help_does_not_uninstall_issue1038) {
     char tmpdir[256];
     snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-uninstall-help-XXXXXX");
@@ -20605,6 +20607,7 @@ SUITE(cli_b) {
     RUN_TEST(cli_antigravity_plan_uses_documented_global_files);
     RUN_TEST(cli_opencode_honors_custom_config);
     RUN_TEST(cli_opencode_prefers_existing_jsonc_config_discussion1560);
+
     RUN_TEST(cli_uninstall_help_does_not_uninstall_issue1038);
     RUN_TEST(cli_opencode_config_dir_detects_without_retargeting_global_json);
     RUN_TEST(cli_kiro_and_hermes_homes_are_honored);

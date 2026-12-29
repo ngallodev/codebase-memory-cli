@@ -4108,12 +4108,13 @@ static void cbm_warn_legacy_mcp_block(const char *path) {
 #define CODEX_MCP_BEGIN "# >>> codebase-memory-mcp MCP >>>"
 #define CODEX_MCP_END "# <<< codebase-memory-mcp MCP <<<"
 
-/* Remove the unmarked section emitted by releases before managed TOML blocks.
- * Managed configurations are left to config_toml_edit so marker validation
- * remains fail-closed. */
+/* Remove the unmarked section emitted by releases before managed TOML blocks,
+ * with the tool-approval tables Codex wrote below it (#2873). Managed
+ * configurations are left to config_toml_edit so marker validation remains
+ * fail-closed. */
 static int cbm_remove_codex_legacy_mcp(const char *config_path) {
-    return cbm_toml_remove_legacy_table(config_path, CODEX_CMM_TABLE, CODEX_MCP_BEGIN,
-                                        CODEX_MCP_END);
+    return cbm_toml_adopt_legacy_table(config_path, CODEX_CMM_TABLE, CODEX_MCP_BEGIN, CODEX_MCP_END,
+                                       0);
 }
 
 int cbm_remove_codex_mcp(const char *config_path) {
@@ -4287,13 +4288,12 @@ int cbm_remove_codex_hooks(const char *config_path) {
 /* ── OpenCode MCP config (JSON with "mcp" key) ───────────────── */
 
 int cbm_remove_opencode_mcp(const char *config_path) {
-    static const char *const path[] = {"mcp"};
-    return cbm_remove_json_mcp(config_path, path, 1U, CBM_JSON_MCP_LOCAL_ARRAY, NULL);
+    return cbm_remove_opencode_mcp_owned(NULL, config_path);
 }
 
 int cbm_remove_opencode_mcp_owned(const char *binary_path, const char *config_path) {
     static const char *const path[] = {"mcp"};
-    return cbm_remove_json_mcp(config_path, path, 1U, CBM_JSON_MCP_LOCAL_ARRAY, binary_path);
+    return cbm_remove_json_mcp(config_path, path, 1U, CBM_JSON_MCP_STANDARD, binary_path);
 }
 
 static int cbm_remove_cline_mcp_owned(const char *binary_path, const char *config_path) {
@@ -7608,14 +7608,18 @@ cbm_config_t *cbm_config_open(const char *cache_dir) {
         return NULL;
     }
 
-    char dbpath[CLI_BUF_1K];
-    snprintf(dbpath, sizeof(dbpath), "%s/" CBM_CONFIG_DB_FILENAME, cache_dir);
+    char dbpath[4096];
+    int dbpath_length = snprintf(dbpath, sizeof(dbpath), "%s/" CBM_CONFIG_DB_FILENAME, cache_dir);
+    if (dbpath_length < 0 || (size_t)dbpath_length >= sizeof(dbpath)) {
+        return NULL;
+    }
 
     /* Ensure directory exists */
     mkdirp(cache_dir, DIR_PERMS);
 
     sqlite3 *db = NULL;
-    if (sqlite3_open(dbpath, &db) != SQLITE_OK) {
+    if (cbm_runtime_settings_open_db(dbpath, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) !=
+        SQLITE_OK) {
         if (db) {
             sqlite3_close(db);
         }

@@ -332,6 +332,7 @@ bool cbm_legacy_command_path_probe_safe_for_testing(const char *command, bool wi
  * the result with cbm_free(CBM_MEM_CLASS_OTHER, ...). */
 char *cbm_build_copilot_hook_manifest_for_testing(const char *binary_path, bool include_posttool);
 void cbm_set_mcp_command_path_probe_counter_for_testing(int *counter);
+
 #endif
 
 /* ── Agent MCP config upsert (per agent) ──────────────────────── */
