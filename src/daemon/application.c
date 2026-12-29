@@ -239,7 +239,7 @@ static bool application_watch_job_subscribe_late_session_locked(
     cbm_daemon_application_session_t *session, cbm_daemon_application_watch_t *watch);
 static bool application_unique_recovery_file(char out[APPLICATION_PATH_CAP], const char *kind);
 static void *application_job_thread(void *opaque);
-static char *application_auto_index_args(cbm_daemon_application_t *application,
+static char *application_auto_index_args(cbm_daemon_application_t *application, bool mutex_held,
                                          const char *root_path);
 static cbm_daemon_application_job_t *application_job_subscribe_locked(
     cbm_daemon_application_t *application, const char *project_key, const char *root_path,
@@ -522,6 +522,7 @@ static int application_worker_start_default(void *context, const char *args_json
     char error[CBM_SZ_256] = {0};
     if (!cbm_index_policy_from_internal_args(args_json, &resource_policy, error, sizeof(error))) {
         cbm_log_error("daemon.index.policy", "error", error);
+
         *worker_out = NULL;
         return -1;
     }
@@ -534,8 +535,8 @@ static int application_worker_start_default(void *context, const char *args_json
     const char *root = yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(args_doc), "repo_path"));
     worker->project = application_index_project_key(root, args_json);
     yyjson_doc_free(args_doc);
-    int result = cbm_index_worker_start_with_policy_log(
-        args_json, memory_budget_bytes, &resource_policy, false, marker_file, quarantine_file,
+    int result = cbm_index_worker_start_with_storage_policy(
+        args_json, memory_budget_bytes, &resource_policy, NULL, false, marker_file, quarantine_file,
         application_worker_diagnostic, worker, duration_origin_ms, &worker->handle);
     if (result != 0) {
         application_worker_destroy_default(NULL, worker);
@@ -2252,7 +2253,7 @@ static void application_auto_index_retry_pending_locked(cbm_daemon_application_t
             application_refresh_watch_locked(session);
             continue;
         }
-        char *args = application_auto_index_args(application, root_path);
+        char *args = application_auto_index_args(application, true, root_path);
         if (!args) {
             continue;
         }
@@ -2684,7 +2685,8 @@ static void application_auto_index_cancel_join(cbm_daemon_application_t *applica
 }
 
 static bool application_index_args_add_policy(cbm_daemon_application_t *application,
-                                              yyjson_mut_doc *document, yyjson_mut_val *root) {
+                                              bool mutex_held, yyjson_mut_doc *document,
+                                              yyjson_mut_val *root) {
     cbm_config_t *owned_config = NULL;
     cbm_config_t *config = application ? application->config : NULL;
     if (!config) {
@@ -2707,7 +2709,7 @@ static bool application_index_args_add_policy(cbm_daemon_application_t *applicat
            cbm_index_operation_policy_add_to_args(document, root, &policy);
 }
 
-static char *application_auto_index_args(cbm_daemon_application_t *application,
+static char *application_auto_index_args(cbm_daemon_application_t *application, bool mutex_held,
                                          const char *root_path) {
     yyjson_mut_doc *document = yyjson_mut_doc_new(NULL);
     yyjson_mut_val *root = document ? yyjson_mut_obj(document) : NULL;
@@ -2717,7 +2719,7 @@ static char *application_auto_index_args(cbm_daemon_application_t *application,
     }
     yyjson_mut_doc_set_root(document, root);
     bool encoded = yyjson_mut_obj_add_strcpy(document, root, "repo_path", root_path) &&
-                   application_index_args_add_policy(application, document, root) &&
+                   application_index_args_add_policy(application, mutex_held, document, root) &&
                    yyjson_mut_obj_add_bool(document, root, "_cbm_background", true);
     char *args = encoded ? yyjson_mut_write(document, 0, NULL) : NULL;
     yyjson_mut_doc_free(document);
@@ -2741,7 +2743,7 @@ static char *application_index_args_with_policy(cbm_daemon_application_t *applic
     (void)yyjson_mut_obj_remove_key(root, "async");
     (void)yyjson_mut_obj_remove_key(root, "status");
     (void)yyjson_mut_obj_remove_key(root, "_cbm_index_policy");
-    if (!application_index_args_add_policy(application, document, root)) {
+    if (!application_index_args_add_policy(application, false, document, root)) {
         yyjson_mut_doc_free(document);
         return NULL;
     }
@@ -2792,7 +2794,7 @@ static void application_background_initialize_impl(cbm_daemon_application_sessio
                      files, "limit", limit);
     }
     bool args_required = auto_index_candidate && within_auto_index_limit;
-    char *args = args_required ? application_auto_index_args(application, root_path) : NULL;
+    char *args = args_required ? application_auto_index_args(application, false, root_path) : NULL;
     application_jobs_reap_completed(application);
     cbm_mutex_lock(&application->mutex);
     if (application->stopping || application_request_cancelled_locked(session)) {
@@ -4448,7 +4450,7 @@ static int application_background_index(cbm_daemon_application_t *application,
     }
     yyjson_mut_doc_set_root(document, root);
     bool encoded = yyjson_mut_obj_add_strcpy(document, root, "repo_path", canonical_root) &&
-                   application_index_args_add_policy(application, document, root) &&
+                   application_index_args_add_policy(application, false, document, root) &&
                    yyjson_mut_obj_add_bool(document, root, "_cbm_background", true);
     char *default_project = cbm_project_name_from_path(canonical_root);
     bool custom_project =

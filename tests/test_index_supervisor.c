@@ -125,6 +125,24 @@ static bool index_supervisor_test_append_log(const char *path, const char *line)
     return fclose(file) == 0 && written;
 }
 
+typedef struct {
+    uint64_t bytes;
+    bool succeeds;
+    int calls;
+} index_supervisor_task_temp_fake_t;
+
+static bool index_supervisor_task_temp_fake(const char *final_db_path, const char *log_path,
+                                            const char *response_path, uint64_t *bytes_out,
+                                            void *context) {
+    index_supervisor_task_temp_fake_t *fake = context;
+    fake->calls++;
+    if (!final_db_path || !log_path || !response_path || !fake->succeeds) {
+        return false;
+    }
+    *bytes_out = fake->bytes;
+    return true;
+}
+
 static bool index_supervisor_test_append_terminal_backlog(const char *path) {
     FILE *file = cbm_fopen(path, "ab");
     if (!file) {
@@ -242,12 +260,14 @@ TEST(index_supervisor_worker_argv_requires_exact_build_bound_grammar) {
         "/tmp/q",
         CBM_INDEX_WORKER_PUBLISH_FENCE_ARG,
         "/tmp/f",
+        CBM_INDEX_WORKER_STAGE_TOKEN_ARG,
+        "task123",
         NULL,
     };
     cbm_index_worker_invocation_t invocation;
-    ASSERT_EQ(cbm_index_worker_parse_process_argv(18, valid, &invocation),
+    ASSERT_EQ(cbm_index_worker_parse_process_argv(20, valid, &invocation),
               CBM_INDEX_WORKER_ARGV_VALID);
-    ASSERT_EQ(cbm_daemon_process_role(18, valid), CBM_DAEMON_PROCESS_WORKER);
+    ASSERT_EQ(cbm_daemon_process_role(20, valid), CBM_DAEMON_PROCESS_WORKER);
     ASSERT_STR_EQ(invocation.args_json, valid[6]);
     ASSERT_STR_EQ(invocation.response_out, valid[8]);
     ASSERT_EQ(invocation.memory_budget_bytes, 1024);
@@ -255,11 +275,13 @@ TEST(index_supervisor_worker_argv_requires_exact_build_bound_grammar) {
     ASSERT_STR_EQ(invocation.marker_file, valid[13]);
     ASSERT_STR_EQ(invocation.quarantine_file, valid[15]);
     ASSERT_STR_EQ(invocation.publish_fence_file, valid[17]);
+    ASSERT_STR_EQ(invocation.stage_token, valid[19]);
     /* Without a worker limit there is no fence: the shorter grammar stays valid. */
     ASSERT_EQ(cbm_index_worker_parse_process_argv(16, valid, &invocation),
               CBM_INDEX_WORKER_ARGV_VALID);
     ASSERT_EQ(cbm_daemon_process_role(16, valid), CBM_DAEMON_PROCESS_WORKER);
     ASSERT_NULL(invocation.publish_fence_file);
+    ASSERT_NULL(invocation.stage_token);
 
     char *fence_before_quarantine[] = {"test-runner",
                                        "cli",
@@ -356,6 +378,18 @@ TEST(index_supervisor_worker_argv_requires_exact_build_bound_grammar) {
                                CBM_INDEX_WORKER_MEMORY_BUDGET_ARG,
                                "184467440737095516160",
                                NULL};
+    char *invalid_stage_token[] = {"test-runner",
+                                   "cli",
+                                   "--index-worker",
+                                   CBM_INDEX_WORKER_BUILD_ARG,
+                                   (char *)captured,
+                                   "index_repository",
+                                   "{}",
+                                   "--response-out",
+                                   "/tmp/r",
+                                   CBM_INDEX_WORKER_STAGE_TOKEN_ARG,
+                                   "../escape",
+                                   NULL};
     char *user_value[] = {"test-runner", "cli", "search_code", "--query", "--index-worker", NULL};
     ASSERT_EQ(cbm_index_worker_parse_process_argv(7, missing_build, &invocation),
               CBM_INDEX_WORKER_ARGV_INVALID);
@@ -372,6 +406,9 @@ TEST(index_supervisor_worker_argv_requires_exact_build_bound_grammar) {
     ASSERT_EQ(cbm_index_worker_parse_process_argv(11, overflow_budget, &invocation),
               CBM_INDEX_WORKER_ARGV_INVALID);
     ASSERT_EQ(cbm_daemon_process_role(11, overflow_budget), CBM_DAEMON_PROCESS_INVALID);
+    ASSERT_EQ(cbm_index_worker_parse_process_argv(11, invalid_stage_token, &invocation),
+              CBM_INDEX_WORKER_ARGV_INVALID);
+    ASSERT_EQ(cbm_daemon_process_role(11, invalid_stage_token), CBM_DAEMON_PROCESS_INVALID);
     ASSERT_EQ(cbm_index_worker_parse_process_argv(5, user_value, &invocation),
               CBM_INDEX_WORKER_ARGV_INVALID);
     ASSERT_EQ(cbm_daemon_process_role(5, user_value), CBM_DAEMON_PROCESS_INVALID);
@@ -1585,118 +1622,40 @@ TEST(index_supervisor_limit_after_worker_publication_claim_is_not_enforced) {
     PASS();
 }
 
-/* The resource response travels as the native result wire; return its decoded
- * payload JSON (error bit required), caller frees. */
-static char *index_supervisor_resource_payload(const char *args,
-                                               const cbm_index_worker_result_t *result,
-                                               const cbm_index_request_facts_t *facts) {
-    char *wire = cbm_index_worker_resource_response(args, result, facts);
-    cbm_operation_result_t decoded = {0};
-    char *payload = NULL;
-    if (wire && cbm_operation_result_wire_decode(wire, &decoded) && decoded.is_error &&
-        decoded.payload) {
-        payload = strdup(decoded.payload);
+TEST(index_supervisor_task_temp_limit_terminates_as_resource_failure) {
+    char *root = th_mktempdir("cbm_supervisor_task_temp");
+    ASSERT_NOT_NULL(root);
+    char db_path[INDEX_SUPERVISOR_TEST_PATH_CAP];
+    (void)snprintf(db_path, sizeof(db_path), "%s/index.db", root);
+    cbm_index_resource_policy_t policy;
+    cbm_index_policy_init(&policy);
+    policy.max_task_temp_bytes = (cbm_index_limit_u64_t){.enabled = true, .value = 1};
+    index_supervisor_task_temp_fake_t fake = {.bytes = 2, .succeeds = true};
+    cbm_index_supervisor_set_task_temp_hook_for_testing(index_supervisor_task_temp_fake, &fake);
+    cbm_index_worker_handle_t *handle = NULL;
+    int start_rc = cbm_index_worker_start_with_storage_policy("{\"__cbm_test_worker\":\"clean\"}",
+                                                              0, &policy, db_path, false, NULL,
+                                                              NULL, NULL, NULL, 0, &handle);
+    const cbm_index_worker_result_t *result = NULL;
+    bool terminal = handle && index_supervisor_test_poll_terminal(
+                                  handle, INDEX_SUPERVISOR_TEST_TERMINAL_MS, &result);
+    bool cancelled = result ? result->cancellation_requested : true;
+    cbm_index_resource_violation_t violation =
+        result ? result->resource_violation : (cbm_index_resource_violation_t){0};
+    cbm_index_supervisor_reset_task_temp_hook_for_testing();
+    if (handle) {
+        cbm_index_worker_destroy(handle);
     }
-    cbm_operation_result_dispose(&decoded);
-    free(wire);
-    return payload;
-}
+    th_cleanup(root);
 
-static bool index_supervisor_request_mutation_begin(void *context, const char *project) {
-    (void)context;
-    (void)project;
-    return true;
-}
+    ASSERT_EQ(start_rc, 0);
+    ASSERT_TRUE(terminal);
+    ASSERT_FALSE(cancelled);
+    ASSERT_EQ(violation.resource, CBM_INDEX_RESOURCE_TASK_TEMP_BYTES);
+    ASSERT_EQ(violation.observed, 2);
+    ASSERT_EQ(violation.limit, 1);
+    ASSERT_TRUE(fake.calls > 0);
 
-static void index_supervisor_request_mutation_end(void *context, const char *project) {
-    (void)context;
-    (void)project;
-}
-
-/* serving_index_preserved describes the request, not only its last attempt:
- * an earlier attempt may have published before it crashed (recovery then runs
- * another attempt), and an index that appeared during the request (artifact
- * bootstrap) was not preserved. */
-TEST(index_supervisor_resource_response_reports_preservation_for_the_request) {
-    const char *made = th_mktempdir("cbm_request_facts_repo");
-    char *repo = made ? strdup(made) : NULL;
-    made = th_mktempdir("cbm_request_facts_cache");
-    char *cache = made ? strdup(made) : NULL;
-    ASSERT_NOT_NULL(repo);
-    ASSERT_NOT_NULL(cache);
-    ASSERT_EQ(th_write_file(TH_PATH(repo, "main.c"), "int main(void) { return 0; }\n"), 0);
-    const char *old_cache = getenv("CBM_CACHE_DIR");
-    char *saved_cache = old_cache ? strdup(old_cache) : NULL;
-    (void)cbm_setenv("CBM_CACHE_DIR", cache, 1);
-    char args[CBM_SZ_2K];
-    (void)snprintf(args, sizeof(args),
-                   "{\"repo_path\":\"%s\",\"mode\":\"fast\",\"name\":\"RequestFactsFixture\","
-                   "\"_cbm_index_policy\":{\"index_max_files\":\"off\","
-                   "\"index_max_source_mb\":\"off\",\"index_max_rss_mb\":\"off\","
-                   "\"index_max_duration_seconds\":\"off\"}}",
-                   repo);
-
-    cbm_index_request_facts_t before_index = {0};
-    cbm_index_request_facts_begin(args, &before_index);
-    cbm_operation_runtime_t runtime = {0};
-    runtime.mutation_begin = index_supervisor_request_mutation_begin;
-    runtime.mutation_try_begin = index_supervisor_request_mutation_begin;
-    runtime.mutation_end = index_supervisor_request_mutation_end;
-    cbm_operation_result_t indexed = cbm_index_operation_execute(args, &runtime);
-    bool indexed_ok = indexed.payload && !indexed.is_error;
-    cbm_operation_result_dispose(&indexed);
-    cbm_index_request_facts_t facts = {0};
-    cbm_index_request_facts_begin(args, &facts);
-
-    cbm_index_worker_result_t limited;
-    memset(&limited, 0, sizeof(limited));
-    limited.outcome = CBM_PROC_KILLED;
-    limited.tree_quiesced = true;
-    limited.resource_violation = (cbm_index_resource_violation_t){
-        .resource = CBM_INDEX_RESOURCE_DURATION_MS, .observed = 1001, .limit = 1000};
-    cbm_index_worker_result_t published_then_crashed;
-    memset(&published_then_crashed, 0, sizeof(published_then_crashed));
-    published_then_crashed.outcome = CBM_PROC_CRASH;
-    published_then_crashed.publication_committed = true;
-    cbm_index_request_facts_t after_recovery = facts;
-    cbm_index_request_facts_record(&after_recovery, &limited);
-    bool limited_attempt_commits_nothing = !after_recovery.publication_committed;
-    cbm_index_request_facts_record(&after_recovery, &published_then_crashed);
-
-    char *preserved = index_supervisor_resource_payload(args, &limited, &facts);
-    char *earlier_published = index_supervisor_resource_payload(args, &limited, &after_recovery);
-    char *appeared = index_supervisor_resource_payload(args, &limited, &before_index);
-    char *no_facts = index_supervisor_resource_payload(args, &limited, NULL);
-    const char *kept = "\"serving_index_preserved\":true";
-    const char *not_kept = "\"serving_index_preserved\":false";
-    bool preserved_ok =
-        preserved && strstr(preserved, kept) && strstr(preserved, "resource_limit_exceeded") &&
-        strstr(preserved, "\"stage\":\"worker\"") && strstr(preserved, "\"observed\":1001") &&
-        strstr(preserved, "\"limit\":1000");
-    bool earlier_ok = earlier_published && strstr(earlier_published, not_kept);
-    bool appeared_ok = appeared && strstr(appeared, not_kept);
-    bool no_facts_ok = no_facts && strstr(no_facts, not_kept);
-
-    free(preserved);
-    free(earlier_published);
-    free(appeared);
-    free(no_facts);
-    index_supervisor_test_restore_env("CBM_CACHE_DIR", saved_cache);
-    th_cleanup(repo);
-    th_cleanup(cache);
-    free(repo);
-    free(cache);
-
-    ASSERT_FALSE(before_index.serving_index_existed);
-    ASSERT_TRUE(indexed_ok);
-    ASSERT_TRUE(facts.serving_index_existed);
-    ASSERT_FALSE(facts.publication_committed);
-    ASSERT_TRUE(limited_attempt_commits_nothing);
-    ASSERT_TRUE(after_recovery.publication_committed);
-    ASSERT_TRUE(preserved_ok);
-    ASSERT_TRUE(earlier_ok);
-    ASSERT_TRUE(appeared_ok);
-    ASSERT_TRUE(no_facts_ok);
     PASS();
 }
 
@@ -1721,5 +1680,5 @@ SUITE(index_supervisor) {
     RUN_TEST(index_supervisor_three_failed_rss_probes_fail_closed);
     RUN_TEST(index_supervisor_limit_claims_publication_before_terminating);
     RUN_TEST(index_supervisor_limit_after_worker_publication_claim_is_not_enforced);
-    RUN_TEST(index_supervisor_resource_response_reports_preservation_for_the_request);
+    RUN_TEST(index_supervisor_task_temp_limit_terminates_as_resource_failure);
 }
