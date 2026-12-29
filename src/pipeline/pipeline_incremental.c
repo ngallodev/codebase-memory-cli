@@ -1416,7 +1416,10 @@ static bool incr_label_is_registry_symbol(const char *label) {
  * incremental re-resolve picks the same nodes a full reindex would -- including
  * a Python function's locals, which cbm_registry_add_lang keeps out of the
  * short-name index there too (nodes load ORDER BY id and a file's defs are
- * inserted parent first, so the enclosing function is seeded before its locals). */
+ * inserted parent first, so the enclosing function is seeded before its locals).
+ * One exception: no index-owner record (cbm_registry_note_stem_owner). Only
+ * the calling file's own definitions can stand under an index scope, and the
+ * incremental run re-parses every file it resolves. */
 /* Each symbol is seeded with its file's DETECTED language, exactly what the
  * full index recorded (pass_definitions.c / pass_parallel.c), so the cross-
  * language veto judges an incremental re-resolve the same way. Stored nodes carry no
@@ -2197,6 +2200,20 @@ static int run_extract_resolve(cbm_pipeline_ctx_t *ctx, cbm_file_info_t *changed
         cbm_log_info("pass.timing", "pass", "incr_resolve", "elapsed_ms",
                      itoa_buf((int)elapsed_ms(t)));
         cbm_pipeline_sync_next_id(ctx->gbuf, &shared_ids);
+        /* FastAPI Depends() edges of the re-parsed files, as both full builds
+         * emit them after resolve (pass_calls.c, pipeline.c). The repair
+         * purged every edge out of these files, so without this step an edit
+         * dropped their Depends edges until the next full build. Edges out of
+         * the other files are not touched, and those into the re-parsed files
+         * come back with the inbound snapshot (sources outside the repaired
+         * set only), so no edge is doubled; a Depends the edit removed is
+         * simply not emitted again. Non-Python files cost one language check. */
+        if (rc == 0) {
+            CBMFileResult **prior_cache = ctx->result_cache;
+            ctx->result_cache = cache;
+            cbm_pipeline_pass_fastapi_depends(ctx, changed_files, ci);
+            ctx->result_cache = prior_cache;
+        }
         free_incremental_result_cache(cache, ci);
         if (legacy_cross_arena_live) {
             free(all_defs); /* array returned by the existing collect helper */
@@ -3243,6 +3260,20 @@ static const char *closure_python_namespace_decline(const char *stored_json,
     return change > 0 ? "python_namespace_changed" : NULL;
 }
 
+/* A changed VB.NET file whose declared-type payload changed (a Field's or
+ * Property's declared type, an <Extension()> method's receiver type —
+ * review #3402): callers in other files bound through those types are not
+ * the file's dependents in the edge sense, so the repair cannot re-resolve
+ * them. Decline to a full rebuild; the honest signal beats a stale graph. */
+static bool closure_vb_types_decline(const char *rel_path, const char *stored_json,
+                                     const char *fresh_json) {
+    size_t n = strlen(rel_path);
+    if (n < 3 || strcasecmp(rel_path + n - 3, ".vb") != 0) {
+        return false;
+    }
+    return cbm_lsp_surface_vb_types_changed(stored_json, fresh_json) != 0;
+}
+
 static bool closure_is_swift_manifest(const char *path) {
     const char *slash = strrchr(path, '/');
     return strcmp(slash ? slash + SKIP_ONE : path, "Package.swift") == 0;
@@ -3891,6 +3922,9 @@ static int closure_try_plan(cbm_pipeline_t *p, cbm_store_t *store, const char *p
         } else if (!doc_scope_repairable(stored_row->defs_json, fresh_row->defs_json,
                                          removed_names)) {
             why = "doc_scope_changed";
+        } else if (closure_vb_types_decline(changed_paths[i], stored_row->defs_json,
+                                            fresh_row->defs_json)) {
+            why = "vb_declared_type_changed";
         } else {
             n_surface_changed++;
             dep_targets[dep_target_count++] = changed_paths[i];

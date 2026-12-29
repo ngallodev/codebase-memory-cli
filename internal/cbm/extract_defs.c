@@ -10,6 +10,7 @@
 #include "discover/test_conventions.h"
 #include "foundation/sha256.h"
 #include "foundation/mem_core.h" // cbm_realloc/cbm_free -- walk_defs stack
+#include <strings.h>             // strcasecmp (VB attribute names fold case)
 #include "extract_node_stack.h"
 #include "resolve_stats.h"
 #include "simhash/minhash.h"
@@ -244,6 +245,8 @@ static TSNode find_class_body(TSNode class_node, CBMLanguage lang);
 static void extract_enum_members(CBMExtractCtx *ctx, TSNode node, const char *class_qn);
 static void extract_record_accessors(CBMExtractCtx *ctx, TSNode node, const char *class_qn);
 static void extract_elixir_call(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *spec);
+static void vb_set_extension_props(CBMArena *a, TSNode decl, const char *source,
+                                   CBMDefinition *def);
 
 // --- Helpers ---
 
@@ -4666,6 +4669,37 @@ static bool node_text_is(TSNode n, const char *source, const char *word) {
            memcmp(source + ts_node_start_byte(n), word, len) == 0;
 }
 
+/* Case-insensitive node_text_is (VB keywords come in any case). */
+static bool node_text_is_ci(TSNode n, const char *source, const char *word) {
+    size_t len = strlen(word);
+    if (ts_node_end_byte(n) - ts_node_start_byte(n) != len) {
+        return false;
+    }
+    const char *text = source + ts_node_start_byte(n);
+    for (size_t i = 0; i < len; i++) {
+        if (tolower((unsigned char)text[i]) != tolower((unsigned char)word[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The declaration carries the VB `Partial Class` modifier (member_modifier
+ * children, any case). Extraction records it as the "partial" extra prop so
+ * the graph buffer unions base_classes only across parts of one partial
+ * type. */
+static bool class_is_partial(TSNode decl, const char *source) {
+    uint32_t n = ts_node_child_count(decl);
+    for (uint32_t i = 0; i < n; i++) {
+        TSNode m = ts_node_child(decl, i);
+        if (strcmp(ts_node_type(m), "member_modifier") == 0 &&
+            node_text_is_ci(m, source, "partial")) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Java / C# visibility is a keyword on the declaration, not the case of its
  * first letter. Exported = reachable from another package (Java) or assembly
  * (C#): `public`, or `protected` (C# `protected internal` too, but not
@@ -5937,6 +5971,8 @@ static const char **extract_base_classes(CBMArena *a, TSNode node, const char *s
                     if (paren) {
                         *paren = '\0';
                     }
+                    /* `Inherits [Base]`: escape brackets are lexical. */
+                    cbm_vb_strip_escape_brackets(base);
                     bases[base_count++] = base;
                 }
             }
@@ -9473,6 +9509,114 @@ static const char **js_constructor_option_props(CBMLanguage lang, TSNode node) {
     return option_props;
 }
 
+/* VB6: mark `def` with what it can take (CBM_PROP_VB6_MEMBER). */
+static void vb6_mark_member(CBMArena *a, CBMDefinition *def, const char *kind) {
+    if (def->extra_props) {
+        return;
+    }
+    const char **kv = (const char **)cbm_arena_alloc(a, CBM_SZ_3 * sizeof(char *));
+    if (kv) {
+        kv[0] = CBM_PROP_VB6_MEMBER;
+        kv[SKIP_ONE] = kind;
+        kv[PAIR_LEN] = NULL;
+        def->extra_props = kv;
+    }
+}
+
+/* VB6: whether the declared name or its `As` clause (`type`, an
+ * as_type_clause, may be null) says an intrinsic scalar: a type character
+ * (`x$`, `n&`) or Byte, Boolean, Integer, Long, LongLong, LongPtr, Single,
+ * Double, Currency, Decimal, Date or String (also `String * 32`). Nothing can
+ * be indexed on such a value. Variant (no clause), Object, a class and an
+ * array type can be (`Tabs(1)` on `Property Get Tabs() As TbsTabs` calls Tabs,
+ * then the collection's default member), so they are no scalar. */
+static bool vb6_declares_scalar(CBMArena *a, const char *name, TSNode type, const char *source) {
+    size_t nl = name ? strlen(name) : 0;
+    if (nl > 1 && strchr("$%&!#@^", name[nl - SKIP_ONE])) {
+        return true;
+    }
+    if (ts_node_is_null(type)) {
+        return false;
+    }
+    /* `As Byte()` is an array: the `()` sits beside the inner type node */
+    char *clause = cbm_node_text(a, type, source);
+    if (!clause || strchr(clause, '(')) {
+        return false;
+    }
+    TSNode inner = ts_node_child_by_field_name(type, TS_FIELD("type"));
+    char *text = ts_node_is_null(inner) ? clause : cbm_node_text(a, inner, source);
+    if (!text) {
+        return false;
+    }
+    static const char as_kw[] = "As ";
+    const size_t as_len = sizeof(as_kw) - SKIP_ONE;
+    if (strncasecmp(text, as_kw, as_len) == 0) {
+        text += as_len;
+    }
+    while (*text == ' ' || *text == '\t') {
+        text++;
+    }
+    /* `As VBA.String` names the same intrinsic type */
+    static const char vba_ns[] = "VBA.";
+    const size_t vba_len = sizeof(vba_ns) - SKIP_ONE;
+    if (strncasecmp(text, vba_ns, vba_len) == 0) {
+        text += vba_len;
+    }
+    static const char *const scalars[] = {"Byte",    "Boolean", "Integer", "Long",     "LongLong",
+                                          "LongPtr", "Single",  "Double",  "Currency", "Decimal",
+                                          "Date",    "String",  NULL};
+    for (const char *const *s = scalars; *s; s++) {
+        size_t sl = strlen(*s);
+        if (strncasecmp(text, *s, sl) == 0 &&
+            (text[sl] == '\0' || text[sl] == ' ' || text[sl] == '\t' || text[sl] == '*')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* VB6: a Property Get, Let or Set takes no arguments when it has no index and
+ * holds a scalar value: a Get's return type, a Let's value parameter (VB6
+ * requires it to be the Get's type), never a Set's object. Every definition
+ * of one property is marked alike; any other Property may take arguments
+ * (an index, or one its object or array result applies). Any other
+ * definition: none. */
+static void vb6_mark_property(CBMArena *a, CBMDefinition *def, TSNode node, const char *source) {
+    const char *nk = ts_node_type(node);
+    bool get = strcmp(nk, "property_get_declaration") == 0;
+    bool let = strcmp(nk, "property_let_declaration") == 0;
+    if (!get && !let && strcmp(nk, "property_set_declaration") != 0) {
+        return;
+    }
+    TSNode params = ts_node_child_by_field_name(node, TS_FIELD("parameters"));
+    uint32_t n = ts_node_is_null(params) ? 0 : ts_node_named_child_count(params);
+    int count = 0;
+    TSNode last = {0};
+    for (uint32_t i = 0; i < n; i++) {
+        TSNode p = ts_node_named_child(params, i);
+        if (strcmp(ts_node_type(p), "parameter") == 0) {
+            count++;
+            last = p;
+        }
+    }
+    int indexes = get ? count : count - SKIP_ONE;
+    bool scalar = false;
+    if (get) {
+        /* the name as written: def->name has lost its type character */
+        TSNode gn = ts_node_child_by_field_name(node, TS_FIELD("name"));
+        char *gname = ts_node_is_null(gn) ? NULL : cbm_node_text(a, gn, source);
+        scalar = vb6_declares_scalar(a, gname, ts_node_child_by_field_name(node, TS_FIELD("type")),
+                                     source);
+    } else if (let && !ts_node_is_null(last)) {
+        TSNode pn = ts_node_child_by_field_name(last, TS_FIELD("name"));
+        char *pname = ts_node_is_null(pn) ? NULL : cbm_node_text(a, pn, source);
+        scalar = vb6_declares_scalar(a, pname, ts_node_child_by_field_name(last, TS_FIELD("type")),
+                                     source);
+    }
+    vb6_mark_member(
+        a, def, indexes == 0 && scalar ? CBM_VB6_MEMBER_PROPERTY : CBM_VB6_MEMBER_PROPERTY_ARGS);
+}
+
 /* OCaml: a value_definition written `let rec` gets CBM_PROP_OCAML_REC on its
  * node (extra_props), so a self-call in its body binds the definition itself.
  * Only a definition with no other extra property is marked. */
@@ -9790,6 +9934,23 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
                 break;
             }
         }
+    }
+
+    // VB6: a .cls/.frm/.ctl/.dsr/.pag file IS a class, but the grammar has no
+    // class node — cbm_extract_definitions synthesises the Class def and sets
+    // enclosing_class_qn to its QN before the def walk. Every procedure in such
+    // a file is a Method of that class (QN class.name, parent_class set so
+    // DEFINES_METHOD links). The unified walker seeds the same QN as its
+    // enclosing_class_qn baseline (cbm_extract_unified), so in-body calls
+    // source to this Method rather than to a phantom Function.
+    if (ctx->language == CBM_LANG_VB6 && ctx->enclosing_class_qn && def.label &&
+        strcmp(def.label, "Function") == 0) {
+        def.label = "Method";
+        def.parent_class = ctx->enclosing_class_qn;
+        def.qualified_name = cbm_arena_sprintf(a, "%s.%s", ctx->enclosing_class_qn, name);
+    }
+    if (ctx->language == CBM_LANG_VB6) {
+        vb6_mark_property(a, &def, node, ctx->source);
     }
 
     // Decorators + route extraction from decorator AST
@@ -11584,6 +11745,11 @@ static void extract_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
     if (!name || !name[0]) {
         return;
     }
+    /* VB keyword-escaped type name (`Enum [Errors]`): the brackets are
+     * lexical — the declared name and references to it spell the bare word. */
+    if (ctx->language == CBM_LANG_VISUALBASIC) {
+        cbm_vb_strip_escape_brackets(name);
+    }
     emit_class_def(ctx, node, spec, kind, name);
 }
 
@@ -11813,6 +11979,15 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
         }
     }
     def.base_classes = class_base_names(a, node, ctx->source, ctx->language);
+    if (ctx->language == CBM_LANG_VISUALBASIC && class_is_partial(node, ctx->source)) {
+        const char **props = cbm_arena_alloc(a, (PAIR_LEN + SKIP_ONE) * sizeof(*props));
+        if (props) {
+            props[0] = "partial";
+            props[1] = "true";
+            props[2] = NULL;
+            def.extra_props = props;
+        }
+    }
     if (ctx->language == CBM_LANG_PHP) {
         extract_php_member_bases(ctx, a, node, &def);
     }
@@ -12115,6 +12290,11 @@ static TSNode find_class_body(TSNode class_node, CBMLanguage lang) {
     // Smali: field_definition nodes are direct children of class_definition (no
     // dedicated body node) — iterate the class node itself.
     if (lang == CBM_LANG_SMALI) {
+        return class_node;
+    }
+    // VB6: `Type ... End Type` / `Enum ... End Enum` hold their type_member /
+    // enum_member children directly (no body node) — iterate the node itself.
+    if (lang == CBM_LANG_VB6) {
         return class_node;
     }
     // GraphQL: object/interface fields live in a fields_definition child.
@@ -12433,6 +12613,9 @@ static void push_method_def_named(CBMExtractCtx *ctx, TSNode child, TSNode class
 
     def.decorators = extract_decorators(a, child, ctx->source, ctx->language, spec);
     extract_route_from_decorators(a, child, ctx->source, spec, &def.route_path, &def.route_method);
+    if (ctx->language == CBM_LANG_VISUALBASIC) {
+        vb_set_extension_props(a, child, ctx->source, &def);
+    }
     if (ctx->language == CBM_LANG_PYTHON) {
         def_set_type_params(a, &def, py_type_param_names(a, child, ctx->source));
         def_set_global_names(a, &def, py_body_global_names(a, child, ctx->source));
@@ -13612,6 +13795,9 @@ static void push_enum_member(CBMExtractCtx *ctx, TSNode member, TSNode doc_node,
     if (!member_name || !member_name[0]) {
         return;
     }
+    if (ctx->language == CBM_LANG_VISUALBASIC) {
+        cbm_vb_strip_escape_brackets(member_name);
+    }
     CBMDefinition mdef;
     memset(&mdef, 0, sizeof(mdef));
     mdef.name = member_name;
@@ -14779,6 +14965,42 @@ static void extract_var_names(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
             }
         }
         return;
+    /* VB6/VBA: `Dim a As Long, b As String` / `Public Const X = 1` is a
+     * variable_declaration / const_declaration holding one variable_declarator /
+     * const_declarator per name (each with a `name` field). The declaration
+     * node itself has no name, so the default fallback would miss every one. */
+    case CBM_LANG_VB6: {
+        uint32_t dc = ts_node_named_child_count(node);
+        for (uint32_t i = 0; i < dc; i++) {
+            TSNode decl = ts_node_named_child(node, i);
+            const char *dk = ts_node_type(decl);
+            if (strcmp(dk, "variable_declarator") != 0 && strcmp(dk, "const_declarator") != 0) {
+                continue;
+            }
+            TSNode nm = ts_node_child_by_field_name(decl, TS_FIELD("name"));
+            if (!ts_node_is_null(nm)) {
+                char *var_name = cbm_node_text(a, nm, ctx->source);
+                /* a Const, or a variable without `bounds` (`(10)`, `()`) of a
+                 * scalar type (`As Long`, `n&`): it takes no index. Variant,
+                 * object and array-typed variables may (vb6_declares_scalar) */
+                bool scalar =
+                    strcmp(dk, "const_declarator") == 0 ||
+                    (ts_node_is_null(ts_node_child_by_field_name(decl, TS_FIELD("bounds"))) &&
+                     vb6_declares_scalar(a, var_name,
+                                         ts_node_child_by_field_name(decl, TS_FIELD("type")),
+                                         ctx->source));
+                /* `Public names$(10)` is names: its reads (`names$(1)`) meet it */
+                cbm_vb6_strip_type_suffix(var_name);
+                int before = ctx->result->defs.count;
+                push_var_def(ctx, var_name, decl);
+                if (scalar && ctx->result->defs.count > before) {
+                    vb6_mark_member(a, &ctx->result->defs.items[ctx->result->defs.count - 1],
+                                    CBM_VB6_MEMBER_SCALAR);
+                }
+            }
+        }
+        return;
+    }
     default:
         break;
     }
@@ -15496,6 +15718,17 @@ static bool extract_schema_field(CBMExtractCtx *ctx, TSNode child, const char *c
     } else if (ctx->language == CBM_LANG_SMALI) {
         name_node = cbm_find_child_by_kind(child, "field_identifier");
         type_node = cbm_find_child_by_kind(child, "field_type");
+    } else if (ctx->language == CBM_LANG_VB6) {
+        /* type_member: (name: identifier) (type: as_type_clause (type: type_expression)).
+         * Unwrap the `As` clause so the Field type is `Long`, not `As Long`. */
+        name_node = ts_node_child_by_field_name(child, TS_FIELD("name"));
+        type_node = ts_node_child_by_field_name(child, TS_FIELD("type"));
+        if (!ts_node_is_null(type_node) && strcmp(ts_node_type(type_node), "as_type_clause") == 0) {
+            TSNode inner = ts_node_child_by_field_name(type_node, TS_FIELD("type"));
+            if (!ts_node_is_null(inner)) {
+                type_node = inner;
+            }
+        }
     } else {
         return false;
     }
@@ -15557,13 +15790,106 @@ static char *vb_as_clause_type(CBMArena *a, TSNode as_clause, const char *source
     if (paren) {
         *paren = '\0';
     }
+    /* `As [Errors]`: the escape brackets are lexical; the registry's type
+     * lookups spell the bare word. */
+    cbm_vb_strip_escape_brackets(text);
     return text;
+}
+
+/* A VB method declared <Extension()> extends its first parameter's type, so
+ * a call whose receiver matches no project instance member may still name
+ * it (review #3402: staxrip's *Extensions modules — `value.RightLast`,
+ * `path.Ext.EqualsAny`, `tbProfileName.SendMessageCue`). Record the marker
+ * and, when the clause states it, the first parameter's declared type: the
+ * resolve paths bind an extension candidate whose receiver type the
+ * receiver's ownership closure names, and allow a name-only extension match
+ * for a receiver outside the index. */
+static void vb_set_extension_props(CBMArena *a, TSNode decl, const char *source,
+                                   CBMDefinition *def) {
+    TSNode wrappers[MAX_ATTR_WRAPPERS];
+    int nw = cbm_find_children_by_kind(decl, "attribute_list", wrappers, MAX_ATTR_WRAPPERS);
+    bool is_ext = false;
+    for (int i = 0; i < nw && !is_ext; i++) {
+        uint32_t n = ts_node_named_child_count(wrappers[i]);
+        for (uint32_t j = 0; j < n; j++) {
+            TSNode attr = ts_node_named_child(wrappers[i], j);
+            if (strcmp(ts_node_type(attr), "attribute") != 0) {
+                continue;
+            }
+            TSNode nm = ts_node_child_by_field_name(attr, TS_FIELD("name"));
+            char *text = ts_node_is_null(nm) ? NULL : cbm_node_text(a, nm, source);
+            if (!text) {
+                continue;
+            }
+            const char *leaf = strrchr(text, '.');
+            leaf = leaf ? leaf + 1 : text;
+            if (strcasecmp(leaf, "Extension") == 0 || strcasecmp(leaf, "ExtensionAttribute") == 0) {
+                is_ext = true;
+                break;
+            }
+        }
+    }
+    if (!is_ext) {
+        return;
+    }
+    const char *recv = NULL;
+    TSNode params = ts_node_child_by_field_name(decl, TS_FIELD("parameters"));
+    if (!ts_node_is_null(params)) {
+        uint32_t n = ts_node_named_child_count(params);
+        for (uint32_t i = 0; i < n; i++) {
+            TSNode param = ts_node_named_child(params, i);
+            if (strcmp(ts_node_type(param), "parameter") != 0) {
+                continue;
+            }
+            TSNode asc = cbm_find_child_by_kind(param, "as_clause");
+            if (!ts_node_is_null(asc)) {
+                recv = vb_as_clause_type(a, asc, source);
+            }
+            break; /* only the first parameter carries the extended type */
+        }
+    }
+    const char **kv = (const char **)cbm_arena_alloc(a, 5 * sizeof(*kv));
+    if (!kv) {
+        return;
+    }
+    kv[0] = "extension";
+    kv[1] = "true";
+    kv[2] = "extension_recv";
+    kv[3] = recv ? recv : "";
+    kv[4] = NULL;
+    def->extra_props = kv;
+}
+
+/* Whether a Module member is visible to other files: an explicit Public or
+ * Friend modifier. A field declared with a bare Dim is Private, so a
+ * field_declaration with no modifiers is not visible; a property without an
+ * access modifier is Public in a Module, so a property_declaration without
+ * one is (review #3402: `Private p As X` and `Dim p As X` in a Module must
+ * not type a receiver in another file). */
+static bool vb_module_member_visible(TSNode decl, const char *source) {
+    bool visible = strcmp(ts_node_type(decl), "property_declaration") == 0;
+    /* `modifiers` is a field in this grammar, not a wrapper node: the
+     * member_modifier children sit directly on the declaration (the
+     * class_is_partial walk above reads them the same way). */
+    uint32_t n = ts_node_child_count(decl);
+    for (uint32_t i = 0; i < n; i++) {
+        TSNode m = ts_node_child(decl, i);
+        if (strcmp(ts_node_type(m), "member_modifier") != 0) {
+            continue;
+        }
+        if (node_text_is_ci(m, source, "public") || node_text_is_ci(m, source, "friend")) {
+            visible = true;
+        } else if (node_text_is_ci(m, source, "private")) {
+            visible = false;
+        }
+    }
+    return visible;
 }
 
 /* One VB.NET Field def: `name_node` names it, `decl` is the declaration that
  * holds it (its line span), `type` the As-clause type or NULL. */
 static void vb_push_field(CBMExtractCtx *ctx, TSNode decl, TSNode name_node, const char *type,
-                          const char *class_qn) {
+                          const char *class_qn, bool in_module) {
     CBMArena *a = ctx->arena;
     if (ts_node_is_null(name_node)) {
         return;
@@ -15572,6 +15898,9 @@ static void vb_push_field(CBMExtractCtx *ctx, TSNode decl, TSNode name_node, con
     if (!name || !name[0]) {
         return;
     }
+    /* VB keyword-escaped member name (`Property [Option] As …`): the brackets
+     * are lexical, references spell the bare word. */
+    cbm_vb_strip_escape_brackets(name);
     CBMDefinition def;
     memset(&def, 0, sizeof(def));
     def.name = name;
@@ -15580,6 +15909,20 @@ static void vb_push_field(CBMExtractCtx *ctx, TSNode decl, TSNode name_node, con
     def.file_path = ctx->rel_path;
     def.parent_class = class_qn;
     def.return_type = type;
+    /* A Module's members are implicitly Shared and visible unqualified
+     * project-wide: mark them so the resolve passes can type a bare
+     * `p.SourceFile` receiver through the module global's declared type.
+     * Only a member other files can see marks (Public/Friend): a Private
+     * member or a bare Dim is invisible outside its Module. */
+    if (in_module && vb_module_member_visible(decl, ctx->source)) {
+        const char **props = cbm_arena_alloc(a, (PAIR_LEN + SKIP_ONE) * sizeof(*props));
+        if (props) {
+            props[0] = "vb_module";
+            props[1] = "true";
+            props[2] = NULL;
+            def.extra_props = props;
+        }
+    }
     def.start_line = ts_node_start_point(decl).row + TS_LINE_OFFSET;
     def.end_line = ts_node_end_point(decl).row + TS_LINE_OFFSET;
     def.is_exported = cbm_is_exported(name, ctx->language);
@@ -15594,13 +15937,14 @@ enum { VB_PENDING_DECLARATORS = 16 };
  * type, so untyped names wait (up to VB_PENDING_DECLARATORS) for the next
  * clause; a declarator with an initializer and no clause ends the group.
  * WithEvents controls in a WinForms .Designer.vb are fields of this shape. */
-static void extract_vb_member_fields(CBMExtractCtx *ctx, TSNode child, const char *class_qn) {
+static void extract_vb_member_fields(CBMExtractCtx *ctx, TSNode child, const char *class_qn,
+                                     bool in_module) {
     CBMArena *a = ctx->arena;
     if (strcmp(ts_node_type(child), "property_declaration") == 0) {
         TSNode asc = cbm_find_child_by_kind(child, "as_clause");
         vb_push_field(ctx, child, ts_node_child_by_field_name(child, TS_FIELD("name")),
                       ts_node_is_null(asc) ? NULL : vb_as_clause_type(a, asc, ctx->source),
-                      class_qn);
+                      class_qn, in_module);
         return;
     }
     TSNode pending[VB_PENDING_DECLARATORS];
@@ -15623,14 +15967,14 @@ static void extract_vb_member_fields(CBMExtractCtx *ctx, TSNode child, const cha
         }
         char *type = ts_node_is_null(asc) ? NULL : vb_as_clause_type(a, asc, ctx->source);
         for (int i = 0; i < npending; i++) {
-            vb_push_field(ctx, child, pending[i], type, class_qn);
+            vb_push_field(ctx, child, pending[i], type, class_qn, in_module);
         }
         npending = 0;
-        vb_push_field(ctx, child, name_node, type, class_qn);
+        vb_push_field(ctx, child, name_node, type, class_qn, in_module);
     }
     ts_tree_cursor_delete(&cur);
     for (int i = 0; i < npending; i++) {
-        vb_push_field(ctx, child, pending[i], NULL, class_qn);
+        vb_push_field(ctx, child, pending[i], NULL, class_qn, in_module);
     }
 }
 
@@ -15905,9 +16249,11 @@ static void extract_class_fields(CBMExtractCtx *ctx, TSNode class_node, const ch
 
         /* VB.NET: the declared type lives inside an `As` clause, not in a
          * "type" field on the declaration, so the generic paths below never
-         * match (extract_vb_member_fields). */
+         * match (extract_vb_member_fields). A Module's members are Shared:
+         * the flag lets the resolve passes type bare cross-file globals. */
         if (ctx->language == CBM_LANG_VISUALBASIC) {
-            extract_vb_member_fields(ctx, child, class_qn);
+            extract_vb_member_fields(ctx, child, class_qn,
+                                     strcmp(ts_node_type(class_node), "module_declaration") == 0);
             continue;
         }
 
@@ -17454,6 +17800,64 @@ static const char *cbm_razor_page_route(CBMArena *a, const char *source, int sou
     return NULL;
 }
 
+/* VB6 class module bases: the designer base type of a form/control
+ * (`Begin VB.Form MainWindow` -> "VB.Form") plus every `Implements IFoo`.
+ * Returns a NULL-terminated arena array, or NULL when the file declares
+ * neither. */
+static const char **vb6_file_base_classes(CBMExtractCtx *ctx) {
+    enum { VB6_MAX_BASES = 16, VB6_HEADER_SCAN_MAX = 256 };
+    CBMArena *a = ctx->arena;
+    const char *bases[VB6_MAX_BASES];
+    int nb = 0;
+    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
+    if (ts_tree_cursor_goto_first_child(&cursor)) {
+        int seen = 0;
+        do {
+            TSNode node = ts_tree_cursor_current_node(&cursor);
+            if (!ts_node_is_named(node) || nb >= VB6_MAX_BASES) {
+                continue;
+            }
+            const char *k = ts_node_type(node);
+            TSNode ref = {0};
+            if (strcmp(k, "frm_begin_block") == 0) {
+                if (++seen > VB6_HEADER_SCAN_MAX) {
+                    break;
+                }
+                ref = ts_node_child_by_field_name(node, TS_FIELD("type"));
+                // Only the outermost designer block names the class's base;
+                // nested blocks are child controls. Skip GUID-typed blocks.
+                if (!ts_node_is_null(ref) && strcmp(ts_node_type(ref), "guid_literal") == 0) {
+                    continue;
+                }
+            } else if (strcmp(k, "implements_statement") == 0) {
+                ref = ts_node_child_by_field_name(node, TS_FIELD("name"));
+            } else {
+                continue;
+            }
+            if (ts_node_is_null(ref)) {
+                continue;
+            }
+            char *t = cbm_node_text(a, ref, ctx->source);
+            if (t && t[0]) {
+                bases[nb++] = t;
+            }
+        } while (ts_tree_cursor_goto_next_sibling(&cursor));
+    }
+    ts_tree_cursor_delete(&cursor);
+    if (nb == 0) {
+        return NULL;
+    }
+    const char **out = cbm_arena_alloc(a, (size_t)(nb + 1) * sizeof(*out));
+    if (!out) {
+        return NULL;
+    }
+    for (int i = 0; i < nb; i++) {
+        out[i] = bases[i];
+    }
+    out[nb] = NULL;
+    return out;
+}
+
 void cbm_extract_definitions(CBMExtractCtx *ctx) {
     const CBMLangSpec *spec = cbm_lang_spec(ctx->language);
     if (!spec) {
@@ -17490,6 +17894,34 @@ void cbm_extract_definitions(CBMExtractCtx *ctx) {
     cbm_defs_push(&ctx->result->defs, a, mod);
     ctx->result->module_doc = extract_module_doc(ctx);
 
+    // VB6: a .cls/.frm/.ctl/.dsr/.pag file is one class with no AST node of its
+    // own. Synthesise the Class def (named from `Attribute VB_Name`) and run the
+    // def walk inside its scope so extract_func_def emits the file's procedures
+    // as Methods and nested Type/Enum defs are QN-nested under it. The unified
+    // call-scope walker seeds the same QN (cbm_vb6_file_class_qn composes it the
+    // same way), so Method QNs agree on both sides.
+    const char *saved_enclosing = ctx->enclosing_class_qn;
+    if (ctx->language == CBM_LANG_VB6) {
+        const char *cname = cbm_vb6_file_class_name(ctx);
+        if (cname) {
+            CBMDefinition cls;
+            memset(&cls, 0, sizeof(cls));
+            cls.name = cname;
+            cls.qualified_name =
+                cbm_fqn_compute_source_lang(a, ctx->project, ctx->rel_path, cname, ctx->language);
+            cls.label = "Class";
+            cls.file_path = ctx->rel_path;
+            cls.start_line = FIRST_LINE;
+            cls.end_line = mod.end_line;
+            cls.lines = (int)(cls.end_line - cls.start_line + TS_LINE_OFFSET);
+            cls.is_exported = true;
+            cls.is_test = mod.is_test;
+            cls.base_classes = vb6_file_base_classes(ctx);
+            cbm_defs_push(&ctx->result->defs, a, cls);
+            ctx->enclosing_class_qn = cls.qualified_name;
+        }
+    }
+
     cbm_extract_definitions_without_module(ctx);
     if (ctx->language == CBM_LANG_PERL) {
         /* after the subs: the POD sections they hold are not the module's */
@@ -17501,4 +17933,5 @@ void cbm_extract_definitions(CBMExtractCtx *ctx) {
         /* Same language set as extract_js_vars, which marks the bindings. */
         js_mark_default_export_client(ctx, mod_idx);
     }
+    ctx->enclosing_class_qn = saved_enclosing;
 }

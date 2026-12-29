@@ -200,6 +200,12 @@ char *cbm_func_name_node_text(CBMArena *a, TSNode name_node, const char *source,
 // Strip one matching pair of surrounding double quotes, in place.
 void cbm_nix_strip_attr_quotes(char *text);
 
+// VB keyword-escaped identifiers: strip the bracket pair of every dotted
+// segment, in place (`[Errors]` -> `Errors`, `Me.[Errors].X` -> `Me.Errors.X`),
+// so declared names, callees and receivers agree. `[]` and a bracketed word the
+// keyword filters drop (`[default]`) keep their brackets everywhere.
+void cbm_vb_strip_escape_brackets(char *text);
+
 // True when an attrpath segment contains a `${...}` interpolation and therefore
 // has no statically knowable name.
 bool cbm_nix_attr_is_interpolated(TSNode attr);
@@ -423,6 +429,19 @@ const char *cbm_go_init_qn(CBMArena *a, const char *base_qn, const char *rel_pat
                            const char *source);
 
 // --- FQN computation ---
+
+// VB6/VBA: a .cls/.frm/.ctl/.dsr/.pag file IS a class (one COM class per file)
+// but the grammar has no class node. These resolve the class's name (from the
+// IDE-written `Attribute VB_Name = "..."` header, else the file stem) and its
+// QN. Both return NULL for .bas standard modules and for non-VB6 contexts.
+// Shared by the def extractor (which synthesises the Class node and labels the
+// file's procedures as its Methods) and the unified call-scope walker (which
+// seeds the same QN as its enclosing_class_qn baseline so in-body calls source
+// to those Methods).
+bool cbm_vb6_is_class_module_path(const char *rel_path);
+void cbm_vb6_strip_type_suffix(char *name);
+const char *cbm_vb6_file_class_name(CBMExtractCtx *ctx);
+const char *cbm_vb6_file_class_qn(CBMExtractCtx *ctx);
 
 // Compute qualified name: project.rel_path_parts.name
 char *cbm_fqn_compute(CBMArena *a, const char *project, const char *rel_path, const char *name);
