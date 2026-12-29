@@ -14667,7 +14667,7 @@ TEST(cli_hook_augment_skips_out_of_project_paths) {
     }
     if (ok &&
         !test_hook_augment_is_silent(
-            srv, NULL, "Bash", repo,
+            NULL, "Bash", repo,
             "grep someIndexedSymbol src/missing_dir/../../../outside/missing.log", NULL, NULL)) {
         snprintf(diag, sizeof(diag), "missing-dir .. lexical escape was augmented");
         ok = false;
@@ -14727,8 +14727,8 @@ TEST(cli_hook_augment_skips_out_of_project_paths) {
         ok = false;
     }
     if (ok && !test_hook_augment_hits_repo(
-                  srv, NULL, "Bash", repo,
-                  "grep someIndexedSymbol ~nonexistent_cbm_user_xyz/run.log", NULL, NULL, NULL)) {
+                  NULL, "Bash", repo, "grep someIndexedSymbol ~nonexistent_cbm_user_xyz/run.log",
+                  NULL, NULL, NULL)) {
         snprintf(diag, sizeof(diag), "unresolved ~user must not be falsely suppressed");
         ok = false;
     }
@@ -14778,7 +14778,7 @@ TEST(cli_hook_augment_skips_out_of_project_paths) {
         yyjson_mut_obj_add_val(cdoc, croot, "tool_input", ctin);
         char *cpayload = yyjson_mut_write(cdoc, 0, NULL);
         yyjson_mut_doc_free(cdoc);
-        char *cout = cbm_hook_augment_process_for(srv, cpayload, "PostToolUse", "copilot");
+        char *cout = cbm_hook_augment_process_for(NULL, cpayload, "PostToolUse", "copilot");
         free(cpayload);
         if (cout != NULL) {
             snprintf(diag, sizeof(diag), "Copilot PostToolUse rg with outside path was augmented");
@@ -14800,7 +14800,7 @@ TEST(cli_hook_augment_skips_out_of_project_paths) {
             yyjson_mut_obj_add_val(pdoc, proot, "tool_input", ptin);
             char *ppayload = yyjson_mut_write(pdoc, 0, NULL);
             yyjson_mut_doc_free(pdoc);
-            char *pout = cbm_hook_augment_process_for(srv, ppayload, "PostToolUse", "copilot");
+            char *pout = cbm_hook_augment_process_for(NULL, ppayload, "PostToolUse", "copilot");
             free(ppayload);
             if (!pout || !strstr(pout, "someIndexedSymbol") || !strstr(pout, "src/mod.py")) {
                 snprintf(diag, sizeof(diag),
@@ -14946,8 +14946,8 @@ TEST(cli_hook_augment_skips_out_of_project_paths) {
     /* macOS automount roots (/net/, /Network/) stay uncertain without touching the filesystem. */
     if (ok &&
         !test_hook_augment_hits_repo(
-            srv, NULL, "Bash", repo,
-            "grep someIndexedSymbol /net/nonexistent-cbm-host/share/run.log", NULL, NULL, NULL)) {
+            NULL, "Bash", repo, "grep someIndexedSymbol /net/nonexistent-cbm-host/share/run.log",
+            NULL, NULL, NULL)) {
         snprintf(diag, sizeof(diag), "macOS /net/ path must stay augmented");
         ok = false;
     }
@@ -14957,7 +14957,7 @@ TEST(cli_hook_augment_skips_out_of_project_paths) {
         ok = false;
     }
     if (ok && !test_hook_augment_hits_repo(
-                  srv, NULL, "Bash", repo,
+                  NULL, "Bash", repo,
                   "grep someIndexedSymbol ../../../../../../net/nonexistent-cbm-host/run.log", NULL,
                   NULL, NULL)) {
         snprintf(diag, sizeof(diag), "macOS relative -> /net/ path must stay augmented");
