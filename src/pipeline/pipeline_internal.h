@@ -589,6 +589,7 @@ typedef struct {
 
 /* Scala top-level index (pass_pkgmap.c); see cbm_pipeline_import_maps_build. */
 typedef struct cbm_scala_index cbm_scala_index_t;
+typedef struct cbm_python_packages cbm_python_packages_t;
 
 /* The env join's inputs held by the unchanged files of an incremental
  * repair (pass_envjoin.c), read from the store before the K8s pass; ids are
@@ -784,6 +785,11 @@ typedef struct {
      * files with the context, read-only afterwards, freed with it. NULL: no
      * import is read by the path rule (main's strategies decide). */
     struct cbm_include_universe *include_universe;
+
+    /* The run's top-level Python packages (cbm_python_packages_new): made from
+     * the indexed files with the context, read-only afterwards, freed with it.
+     * NULL: none. */
+    const struct cbm_python_packages *python_packages;
 
     /* The shared cross-file layer's scope (site_bind.h): built after IMPORTS
      * on one thread, read only by the resolvers, freed by the route that
@@ -1313,6 +1319,20 @@ static inline int cbm_pipeline_check_cancel(const cbm_pipeline_ctx_t *ctx) {
  * ei_go_import_never_binds_symbol. */
 bool cbm_import_symbol_fallback_allowed(CBMLanguage lang);
 
+/* The top-level Python packages among the run's files: directories with an
+ * __init__.py whose parent has none. Made once per run, read only from then on.
+ * NULL: the run has none. */
+cbm_python_packages_t *cbm_python_packages_new(const cbm_file_info_t *files, int count);
+void cbm_python_packages_free(cbm_python_packages_t *t);
+
+/* The QN an absolute Python import spells, its top-level package looked up in
+ * the run's files, also below a source root: `click.testing` with
+ * src/click/__init__.py is `proj.src.click.testing`. Of several packages of the
+ * name the one nearest to the importing file counts. NULL when there is none,
+ * or two that are equally near. The caller frees it. */
+char *cbm_pipeline_python_import_qn(const cbm_python_packages_t *packages, const char *project,
+                                    const char *source_rel, const char *module_path);
+
 /* #2127: true when the module segments preceding `name` in a Python import
  * path (`unittest.mock.patch` -> unittest, mock) occur, in order, among the
  * enclosing segments of `hit_qn`. Leading relative dots and ` as alias` are
@@ -1420,6 +1440,14 @@ typedef struct {
 int cbm_semantic_base_edges(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *edges,
                             const CBMDefinition *def, const cbm_gbuf_node_t *node,
                             const cbm_base_scope_t *scope);
+
+/* The IMPLEMENTS edge of a Rust `impl Trait for Type` written in file `rel`.
+ * Such a block may stand in any file of the crate. Away from the type's file
+ * the edge names its file as `impl_file`: an update that re-creates the type
+ * re-parses that file too, else the edge would be lost
+ * (cbm_store_get_variant_partner_files). */
+void cbm_semantic_impl_trait_edge(cbm_gbuf_t *edges, const cbm_gbuf_node_t *type,
+                                  const cbm_gbuf_node_t *trait, const char *rel);
 
 /* Edge type for an explicit base-class relation, keyed off the resolved
  * TARGET node's label: Interface → IMPLEMENTS, anything else → INHERITS.
@@ -1676,6 +1704,33 @@ void cbm_pipeline_grpc_route_qn(char *out, size_t out_size, const char *full_nam
 void cbm_pipeline_unlink_grpc_short_routes(cbm_gbuf_t *gb);
 void cbm_pipeline_link_grpc_short_routes(cbm_gbuf_t *gb);
 
+/* A call through a Python client whose generated file is not in the project knows
+ * the file's module, and its Route has the module key
+ * __grpc__<module>_pb2_grpc.<Service>/<Method>. protoc names the module after the
+ * path of the .proto, so the key belongs to the service whose .proto lies there:
+ * the whole module path ends the file's path, or the .proto is in the directory
+ * its package names and the module path ends with that package and file. The name
+ * of the service alone is no evidence. Such a Route gets the HANDLES edges of
+ * that service (via CBM_GRPC_VIA_PATH), linked and unlinked with the short ones. */
+#define CBM_GRPC_VIA_PATH "proto_path"
+
+/* The rpcs of the .proto files of one or more projects, for the module keys. */
+typedef struct {
+    CBMArena arena;
+    CBMHashTable *by_short; /* short Route key -> its rpcs; NULL before the first add */
+} cbm_grpc_protos_t;
+
+bool cbm_grpc_module_key(const char *route_qn);
+/* `route_qn` is the full key of the rpc, `short_qn` its short one. False: no memory. */
+bool cbm_grpc_protos_add(cbm_grpc_protos_t *protos, const char *short_qn, const char *route_qn,
+                         const char *proto_path);
+/* The full key of the one service that the module key `route_qn` belongs to; ""
+ * when it may be one of several, NULL when it is none of them. */
+const char *cbm_grpc_protos_find(const cbm_grpc_protos_t *protos, const char *route_qn);
+void cbm_grpc_protos_free(cbm_grpc_protos_t *protos);
+/* Add the rpcs that the .proto files of an indexed project declare. */
+bool cbm_grpc_protos_load(cbm_grpc_protos_t *protos, cbm_store_t *store, const char *project);
+
 /* The full proto name of the service `node` (a .proto service, a generated
  * client, server base or a Go constant) stands for (CBM_PROP_GRPC_SERVICE), or false. */
 bool cbm_pipeline_grpc_service(const cbm_gbuf_node_t *node, char *out, size_t out_size);
@@ -1748,6 +1803,14 @@ int cbm_pipeline_pass_semantic(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *f
                                int file_count);
 
 int cbm_pipeline_pass_tests(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *files, int file_count);
+
+/* TESTS from a test function to each Route it requests (HTTP_CALLS) that
+ * production code of the project HANDLES. Runs once the Routes have their
+ * handlers. An update runs it over the Routes it touched (cbm_delta_data_flows)
+ * and finds the edges whose handler is gone by these properties. Returns how
+ * many it made. */
+#define CBM_TESTS_OVER_HTTP_PROPS "{\"via\":\"http_call\"}"
+int cbm_pipeline_tests_over_routes(cbm_gbuf_t *gb);
 
 int cbm_pipeline_pass_githistory(cbm_pipeline_ctx_t *ctx);
 
@@ -2517,7 +2580,7 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      call's package is not known (pass_parallel.c, pass_route_nodes.c). An
  *      index built before mixes the two, so it rebuilds once on upgrade.
  *  52: Go: a method that serves a gRPC rpc HANDLES its Route
- *      (create_go_grpc_handles). An index built before lacks the edges and the
+ *      (create_grpc_handles). An index built before lacks the edges and the
  *      services on the structs they need, so it rebuilds once on upgrade.
  *  53: Go: go-kit's grpc.NewClient makes a GRPC_CALLS edge to the rpc it names
  *      (extract_calls.c, extract_defs.c, cbm_pipeline_emit_go_kit_grpc). An
@@ -2571,8 +2634,97 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *      (pass_semantic.c, stand-in edges). An index that went through updates
  *      before can lack such USAGE, DEFINES_METHOD and OVERRIDE edges, so it
  *      rebuilds once on upgrade.
+ *  61: Go: an update reads the method sets of unchanged interfaces
+ *      (pass_semantic.c, stand-in edges), so a type it re-creates keeps its
+ *      IMPLEMENTS and OVERRIDE edges to them. An index that went through
+ *      updates before can lack those edges, so it rebuilds once on upgrade.
+ *  62: C++: a default argument may be an empty braced list
+ *      (void f(Options o = {})), and a function with an rvalue reference
+ *      parameter like that is a Function (cpp/parser.c). An index built
+ *      before holds these files as partial parses, so it rebuilds once on
+ *      upgrade.
+ *  63: an update resolves every closure against the shared cross-LSP
+ *      registries of its languages, as a full build does, instead of a
+ *      per-file view of each file's own imports (pipeline_incremental.c),
+ *      and re-parses the other method files of a re-created Go type
+ *      (store.c). An update before could miss typed calls in C#, PHP and Go
+ *      (a member typed through a sibling file's import), so an index that
+ *      went through updates rebuilds once on upgrade.
+ *  64: Scala: a named infix call (`xs contains n`) is recorded as the method
+ *      call it stands for (`xs.contains`), so its receiver is judged as the
+ *      dotted form's is: a value nothing ties to a class of the project no
+ *      longer binds one of several members of that name, an object's member
+ *      is proven, and a call on another object is no self-recursion
+ *      (extract_calls.c). An index built before holds the old edges for its
+ *      unchanged Scala files, so it rebuilds once on upgrade.
+ *  65: Python: an import never takes a member of a class (a method, a nested
+ *      class) by its bare name. Where the package lies below src/ or lib/,
+ *      `from pkg import f` and the calls of f reach the module-level f
+ *      instead of a method f (pass_pkgmap.c). An index built before holds
+ *      the old targets for its unchanged files, so it rebuilds once on
+ *      upgrade.
+ *  66: Rust: more receivers have a type. A `match` used as a value has the
+ *      type of its first arm that does not diverge, read with the arm's
+ *      pattern bound; `x.name` without a call is the field even when a method
+ *      has that name, also through a lock guard; the types of a signature are
+ *      read through its file's imports, to the project types they name, as
+ *      those of a field are; a bare call that no
+ *      import explains has the type of the one function of that name in its
+ *      crate; and a call in an `impl` block away from its type is joined to
+ *      its caller (rust_lsp.c, pass_lsp_cross.c). A field named like a method
+ *      of its type in the same file is fenced as `<Owner>.<name>#field`, so
+ *      both nodes exist (extract_defs.c, registry.c). An index built before
+ *      holds the old targets for its unchanged files, so it rebuilds once on
+ *      upgrade.
+ *  67: Rust: the IMPLEMENTS edge of an `impl Trait for Type` outside the
+ *      type's file names the file it stands in (`impl_file`), and an update
+ *      that re-creates the type re-parses that file (pass_semantic.c,
+ *      store.c). An update before lost the edge, and the OVERRIDE edges that
+ *      rest on it, so an index built before rebuilds once on upgrade.
+ *  68: Python: `import pkg` and `from pkg import mod` reach the package also
+ *      where it lies below src/ or lib/ or is declared by a manifest, so
+ *      `pkg.f()` binds what the package exports as f and an object made
+ *      through it has its type (pass_pkgmap.c, pass_lsp_cross.c, py_lsp.c). A
+ *      call on a module is no longer bound to a method by its name
+ *      (pass_calls.c, pass_parallel.c). An index built before holds the old
+ *      targets for its unchanged files, so it rebuilds once on upgrade.
+ *  69: every Folder has the CONTAINS_FOLDER edge from its parent. The first
+ *      subfolder met in a folder without earlier files had none (pipeline.c,
+ *      create_folder_chain). Updates keep these edges as stored, so an index
+ *      built before rebuilds once on upgrade.
+ *  70: the discovered files are sorted by the bytes of their relative path
+ *      (discover.c, file_list_order). Before, they came as the file system
+ *      lists a directory, and the first of several equal candidates (a method
+ *      of that name, a file of an imported package) depended on it. An index
+ *      built before may hold another choice than a build of the same tree
+ *      now, so it rebuilds once on upgrade.
+ *  71: Go: a declared type from outside the project keeps the import path the
+ *      declaring file gives it (type_scope.c), so a call on it is no longer
+ *      bound by name where the project has a type of the same name. An
+ *      interface from outside the project is not answered by its one
+ *      implementer in the project. An index built before keeps such CALLS
+ *      edges for its unchanged files, so it rebuilds once on upgrade.
+ *  72: Python: a request on an object of an HTTP library's client class is an
+ *      HTTP_CALLS edge, no longer the registration of a route (py_lsp.c). An
+ *      index built before keeps the registration for its unchanged files, so
+ *      it rebuilds once on upgrade. A test's request to a route the project
+ *      serves is a TESTS edge too, in every language (pass_tests.c).
+ *  73: Python: a call on a gRPC Servicer, the serving side, is a plain CALLS
+ *      edge and no GRPC_CALLS to a service named after the class
+ *      (pass_parallel.c). An index built before keeps such edges for its
+ *      unchanged files, so it rebuilds once on upgrade.
+ *  74: Python: a call of a method of a gRPC client, <Service>Stub of a
+ *      *_pb2_grpc module, gets its GRPC_CALLS edge (py_lsp.c,
+ *      cbm_pipeline_emit_grpc_stub), to a Route with a module key when the
+ *      generated file is not in the project (cbm_grpc_protos_t). An index built
+ *      before lacks these edges for its unchanged files, so it rebuilds once on
+ *      upgrade.
+ *  75: Python: a method of a class whose base is a generated <Service>Servicer
+ *      HANDLES the Route of its rpc (create_grpc_handles). An index built before
+ *      lacks the edges and the services on the classes they need, so it rebuilds
+ *      once on upgrade.
  * The unresolved-call coverage threshold remains independent. */
-enum { CBM_SEMANTIC_INDEX_VERSION = 60 };
+enum { CBM_SEMANTIC_INDEX_VERSION = 75 };
 
 typedef struct {
     cbm_gbuf_t *gbuf;
@@ -2686,7 +2838,9 @@ int cbm_delta_link_grpc_short_routes(cbm_store_t *store, const char *project);
  * mapping onto them through INFRA_MAPS, are loaded with their callers,
  * handlers, hops and the CALLS between them into a scratch buffer under their
  * database ids, cbm_pipeline_route_data_flows_scoped pairs them, and the new
- * flows are written. Returns how many, or -1 on failure. */
+ * flows are written. So are the TESTS of those Routes
+ * (cbm_pipeline_tests_over_routes); the ones whose Route lost its handler are
+ * deleted. Returns how many were written, or -1 on failure. */
 int cbm_delta_data_flows(cbm_store_t *store, const char *project, const char *repo_path,
                          const cbm_file_info_t *files, int file_count);
 /* An Image's build edges (Image -DEPENDS_ON {via:build}-> Dockerfile,
@@ -2842,13 +2996,22 @@ bool extract_grpc_service_method(const char *callee, char *service, size_t srv_s
 
 /* Emit the GRPC_CALLS, GRAPHQL_CALLS or TRPC_CALLS edge of a call the service
  * patterns put in `svc`; CBM_SVC_NONE is gRPC too when the resolved name holds
- * a generated client or server type. False: no edge, the call is still the
+ * a generated client type. False: no edge, the call is still the
  * caller's to emit (none of the three, or gRPC code that is no client method,
  * like the constructor NewCartServiceClient). Both call passes ask here, so one
  * worker and several give the same edges (pass_parallel.c). */
 bool cbm_pipeline_emit_rpc_edge(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
                                 const CBMCall *call, const cbm_resolution_t *res,
                                 const cbm_gbuf_t *main_gbuf, cbm_svc_kind_t svc);
+
+/* Emit the GRPC_CALLS edge of an engine row that names a method of a Python gRPC
+ * client (CBM_LSP_GRPC_STUB): of a call, or of the method handed to another call
+ * (`self._call(self._stub.GetCart, request)`), whose edge says "via":"argument".
+ * A test hands it over to look at a replaced client, so such a row there makes no
+ * edge. False: no such row. Both call passes and both usage passes ask here. */
+bool cbm_pipeline_emit_grpc_stub(cbm_gbuf_t *gbuf, const cbm_gbuf_node_t *source,
+                                 const CBMResolvedCall *row, const char *callee, bool in_test,
+                                 const cbm_gbuf_t *main_gbuf, const char *project_name);
 
 /* Extraction back-pressure observability (pass_parallel.c): nap-cycle counter
  * for the over-budget collect+nap gate. Test hook — asserts the gate stops
@@ -2942,6 +3105,14 @@ bool cbm_pipeline_go_name_guess_foreign(const cbm_pipeline_lsp_index_t *idx,
                                         const char **imp_keys, int imp_count,
                                         const cbm_registry_t *registry, const cbm_gbuf_t *gbuf,
                                         const char *project_name);
+/* Python: a name guess onto a method for a call whose receiver the engine knows
+ * to be a module (`click.command()` onto Group.command). A module has functions,
+ * classes and variables; it exports a method only through a variable of that
+ * name (`register = registry.register`), and then the guess stands. */
+bool cbm_pipeline_python_module_has_no_method(const cbm_pipeline_lsp_index_t *idx,
+                                              const CBMResolvedCallArray *arr, const CBMCall *call,
+                                              const cbm_resolution_t *res,
+                                              const cbm_registry_t *registry);
 void cbm_pipeline_lsp_index_free(cbm_pipeline_lsp_index_t *idx);
 
 #if defined(CBM_COVERAGE_MARKER_TEST_API) && CBM_COVERAGE_MARKER_TEST_API

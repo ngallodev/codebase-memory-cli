@@ -689,9 +689,11 @@ TEST(cross_repo_failed_bidirectional_insert_is_not_counted) {
     }
     const char *target = "insert-target";
     cbm_cross_repo_result_t result = cbm_cross_repo_match("insert-source", &target, 1);
+    int one_sided = cross_repo_count_edges(&fixture, "insert-source", "CROSS_HTTP_CALLS");
     cross_repo_fixture_end(&fixture);
     cbm_cross_repo_result_free(&result);
 
+    ASSERT_EQ(one_sided, 0); /* no link on the caller's side alone */
     ASSERT_TRUE(result.failed);
     ASSERT_EQ(result.http_edges, 0);
     ASSERT_EQ(result.projects_scanned, 0);
@@ -2065,6 +2067,68 @@ TEST(cross_repo_grpc_unknown_package_needs_one_service_issue953) {
     PASS();
 }
 
+/* A Python client of an installed package reaches the service whose .proto its
+ * module names, whichever project the pass runs from, though the project itself
+ * and another one declare an AuthService of another package. Without that .proto
+ * it reaches none of them. */
+TEST(cross_repo_python_grpc_module_picks_the_proto) {
+    static const char PROTO[] =
+        "syntax = \"proto3\";\n\npackage %s;\n\nmessage Req {}\n\n"
+        "service AuthService {\n  rpc GetPublicKey (Req) returns (Req);\n}\n";
+    enum { CLIENT, OTHER, RIGHT, PROJECTS };
+    static const struct {
+        const char *package, *path;
+    } protos[PROJECTS] = {{"auth.private.v1", "proto/auth/private/v1/auth.proto"},
+                          {"auth.client.v1", "proto/auth/client/v1/auth.proto"},
+                          {"authpb", "authpb/auth.proto"}};
+    static const struct {
+        int from, to[2], count;
+        int links[PROJECTS]; /* CROSS_GRPC_CALLS in each project after the run */
+    } runs[] = {{OTHER, {CLIENT}, 1, {0, 0, 0}},
+                {RIGHT, {CLIENT}, 1, {1, 0, 1}},
+                {CLIENT, {OTHER, RIGHT}, 2, {1, 0, 1}},
+                {OTHER, {CLIENT, RIGHT}, 2, {1, 0, 1}}};
+    cross_repo_fixture_t fixture;
+    if (!cross_repo_fixture_begin(&fixture)) {
+        cross_repo_fixture_end(&fixture);
+        FAIL("failed to initialize cross-repo fixture");
+    }
+    char names[PROJECTS][256] = {{0}};
+    bool ok = true;
+    for (int i = 0; ok && i < PROJECTS; i++) {
+        char dir[256] = "/tmp/cbm_cr953m_XXXXXX";
+        char body[512];
+        snprintf(body, sizeof(body), PROTO, protos[i].package);
+        ok = cbm_mkdtemp(dir) != NULL && th_write_file(TH_PATH(dir, protos[i].path), body) == 0 &&
+             (i != CLIENT ||
+              th_write_file(TH_PATH(dir, "shop/keys.py"),
+                            "from contracts.authpb.auth_pb2_grpc import AuthServiceStub\n\n\n"
+                            "def key(channel):\n"
+                            "    return AuthServiceStub(channel).GetPublicKey('a')\n") == 0) &&
+             cross_repo_index(dir, names[i], sizeof(names[i]));
+        th_rmtree(dir);
+    }
+    int wrong = 0;
+    for (size_t r = 0; ok && r < sizeof(runs) / sizeof(runs[0]); r++) {
+        const char *to[] = {names[runs[r].to[0]], names[runs[r].to[1]]};
+        cbm_cross_repo_result_t result =
+            cbm_cross_repo_match(names[runs[r].from], to, runs[r].count);
+        ok = !result.failed;
+        cbm_cross_repo_result_free(&result);
+        for (int i = 0; ok && i < PROJECTS; i++) {
+            int links = cross_repo_count_edges(&fixture, names[i], "CROSS_GRPC_CALLS");
+            if (links != runs[r].links[i]) {
+                printf("  run %zu, project %d: %d links\n", r, i, links);
+                wrong++;
+            }
+        }
+    }
+    cross_repo_fixture_end(&fixture);
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* A generated client of the project itself, held in a field or a parameter: the
  * type names the service, whatever the variable is called. */
 TEST(cross_repo_grpc_service_is_named_by_the_client_type_issue953) {
@@ -2351,6 +2415,14 @@ TEST(go_grpc_server_methods_handle_their_rpcs_issue953) {
              "(*emptypb.Empty, error) {\n\treturn nil, nil\n}\n\n"
              "func (h *Handler) Put(ctx context.Context, c *cartpb.Cart) error {\n"
              "\treturn nil\n}\n\n"
+             /* each of these three lacks one thing, the error or the context */
+             "func (h *Handler) Find(ctx context.Context, r *cartpb.FindRequest) "
+             "(*cartpb.Cart, bool) {\n\treturn nil, false\n}\n\n"
+             "func (h *Handler) Follow("
+             "s grpc.BidiStreamingServer[cartpb.SyncRequest, cartpb.SyncResponse]) bool {\n"
+             "\treturn false\n}\n\n"
+             "func (h *Handler) Merge(c *cartpb.Cart, r *cartpb.MergeRequest) "
+             "(*cartpb.Cart, error) {\n\treturn nil, nil\n}\n\n"
              "func (h *Handler) fill(ctx context.Context, r *cartpb.Cart) "
              "(*cartpb.Cart, error) {\n\treturn nil, nil\n}\n\n"
              "func (h *Handler) Close() error {\n\treturn nil\n}\n",
@@ -2387,8 +2459,15 @@ TEST(go_grpc_server_methods_handle_their_rpcs_issue953) {
              "type Handler struct {\n\tcartpb.UnimplementedCartServiceServer\n}\n\n"
              "func (h *Handler) %s",
              HEAD, RPC);
-    ok = ok && th_write_file(TH_PATH(dir, "mocks/cart.go"), body) == 0 &&
-         th_write_file(TH_PATH(dir, "cart/server_test.go"), body) == 0;
+    ok = ok && th_write_file(TH_PATH(dir, "mocks/cart.go"), body) == 0;
+    /* The test's type has a name of its own: a second cart.Handler would be the
+     * same node as the real one, whose edge would hide the test's. */
+    snprintf(body, sizeof(body),
+             "package cart\n\n%s"
+             "type stubHandler struct {\n\tcartpb.UnimplementedCartServiceServer\n}\n\n"
+             "func (h *stubHandler) %s",
+             HEAD, RPC);
+    ok = ok && th_write_file(TH_PATH(dir, "cart/server_test.go"), body) == 0;
 
     /* The generated code is in the project: it lists the rpcs and names the
      * package, so a helper with the signature of an rpc is told apart. */
@@ -2785,6 +2864,62 @@ TEST(cross_repo_rerun_removes_links_of_a_removed_call) {
     PASS();
 }
 
+/* Counts the writes of CROSS_* edges into project "server". */
+static void cross_repo_count_server_write(const char *project, const char *edge_type,
+                                          void *opaque) {
+    (void)edge_type;
+    *(int *)opaque += strcmp(project, "server") == 0;
+}
+
+/* Many callers of one handler: its edge is written once for all of them, not
+ * once for each with the whole list read again. It names every caller, in text
+ * order whatever the order of the calls, and a second run changes nothing. */
+TEST(cross_repo_writes_the_edge_of_a_handler_once_for_all_callers) {
+    enum { CALLERS = 12, DUMP_SIZE = 65536 };
+    static char first[DUMP_SIZE];
+    static char next[DUMP_SIZE];
+    cross_repo_fixture_t fixture;
+    bool ok = cross_repo_fixture_begin(&fixture);
+    for (int k = 0; ok && k < CROSS_REPO_KINDS; k++) {
+        const cross_repo_kind_t *kind = &cross_repo_kinds[k];
+        const char *serves = strcmp(kind->call, "EMITS") == 0 ? "LISTENS_ON" : "HANDLES";
+        ok = cross_repo_seed_edge(&fixture, "server", "serve", serves, kind->point, "{}");
+        for (int i = CALLERS - 1; ok && i >= 0; i--) {
+            char name[32];
+            snprintf(name, sizeof(name), "show_%02d", i);
+            ok = cross_repo_seed_edge(&fixture, "client-a", name, kind->call, kind->point,
+                                      kind->props);
+        }
+    }
+    int writes = 0;
+    cbm_cross_repo_set_after_insert_hook_for_tests(cross_repo_count_server_write, &writes);
+    int links = ok ? cross_repo_link_all("client-a") : -1;
+    cbm_cross_repo_set_after_insert_hook_for_tests(NULL, NULL);
+    cross_repo_dump(&fixture, first, DUMP_SIZE);
+    int in_order = 0;
+    for (int i = 0; i < CALLERS; i++) {
+        char path[64];
+        char name[32];
+        snprintf(path, sizeof(path), "$.targets[%d].target_function", i);
+        snprintf(name, sizeof(name), "show_%02d", i);
+        for (int k = 0; k < CROSS_REPO_KINDS; k++) {
+            in_order += cross_repo_count_props_equal(&fixture, "server", cross_repo_kinds[k].cross,
+                                                     path, name);
+        }
+    }
+    int again = ok ? cross_repo_link_all("server") : -1;
+    cross_repo_dump(&fixture, next, DUMP_SIZE);
+    cross_repo_fixture_end(&fixture);
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(links, CALLERS * CROSS_REPO_KINDS);
+    ASSERT_EQ(again, links);
+    /* An async link is written on the caller's side only. */
+    ASSERT_EQ(in_order, CALLERS * (CROSS_REPO_KINDS - 1));
+    ASSERT_EQ(writes, CROSS_REPO_KINDS - 1);
+    ASSERT_STR_EQ(first, next);
+    PASS();
+}
+
 /* A gRPC call that names no package is linked from the server's side as from
  * the caller's: when one service of the run has the name, not when two do. */
 TEST(cross_repo_grpc_unknown_package_from_the_server_side) {
@@ -2879,12 +3014,108 @@ TEST(cross_repo_grpc_code_goes_before_the_proto_in_targets_issue953) {
     PASS();
 }
 
+TEST(python_grpc_server_methods_handle_their_rpcs_issue953) {
+#define PY_RPC(name) "    def " name "(self, request, context):\n        return None\n\n"
+#define PY_ORDER_BASE(package)                                \
+    "class OrderServiceStub(object):\n"                       \
+    "    def __init__(self, channel):\n"                      \
+    "        self.GetOrder = channel.unary_unary(\n"          \
+    "                '/" package ".OrderService/GetOrder',\n" \
+    "                )\n\n\n"                                 \
+    "class OrderServiceServicer(object):\n" PY_RPC("GetOrder") PY_RPC("listOrders")
+    static const struct {
+        const char *path, *text;
+    } files[] = {
+        /* The rpcs are listed in another package: the shape of a method tells. */
+        {"cart/server.py",
+         "from contracts.cart import cart_pb2, cart_pb2_grpc\n\n\n"
+         "class Cart(cart_pb2_grpc.CartServiceServicer):\n" PY_RPC(
+             "GetCart") "    async def Watch(\n"
+                        "        self,\n"
+                        "        request: cart_pb2.WatchRequest,\n"
+                        "        context: ServicerContext[cart_pb2.WatchRequest, cart_pb2.Event],\n"
+                        "    ) -> AsyncIterator[cart_pb2.Event]:\n"
+                        "        yield None\n\n"
+                        /* and none of these is an rpc */
+                        "    def load(self, request, context):\n        return None\n\n"
+                        "    def Load(self, cart_id):\n        return None\n\n"
+                        "    def Store(self, *carts, context):\n        return None\n\n"
+                        "    @staticmethod\n"
+                        "    def Total(cart, prices, context):\n        return None\n"},
+        /* The class itself is imported, under another name; it has no "Service". */
+        {"greet/server.py",
+         "from contracts.greet.greeter_pb2_grpc import GreeterServicer as Base\n\n\n"
+         "class Greeter(Base):\n" PY_RPC("SayHello")},
+        /* Not a server: a hand-written base, no base; two services the method
+         * may be of; a test. */
+        {"cart/other.py",
+         "from contracts import cart_pb2_grpc, stock_pb2_grpc\n"
+         "from cart.paper import PaperServicer\n\n\n"
+         "class Paper(PaperServicer):\n" PY_RPC("Print") "\nclass Plain:\n" PY_RPC(
+             "GetCart") "\nclass Both(cart_pb2_grpc.CartServiceServicer, "
+                        "stock_pb2_grpc.StockServiceServicer):\n" PY_RPC("GetBoth")},
+        {"tests/test_cart.py",
+         "from contracts.cart import cart_pb2_grpc\n\n\n"
+         "class FakeCart(cart_pb2_grpc.CartServiceServicer):\n" PY_RPC("GetCart")},
+        /* The generated file is in the project: it lists the rpcs and names the
+         * package, so a helper that looks like an rpc is told apart. The other
+         * service of the class, listed elsewhere, does not get GetOrder. */
+        {"gen/order_pb2_grpc.py", PY_ORDER_BASE("shop.v1")},
+        {"order/server.py", "from gen import order_pb2_grpc\n\n\n"
+                            "class Order(order_pb2_grpc.OrderServiceServicer):\n" PY_RPC("GetOrder")
+                                PY_RPC("listOrders") PY_RPC("Preview")},
+        {"order/health.py",
+         "from gen import order_pb2_grpc\n"
+         "from grpc_health.v1 import health_pb2_grpc\n\n\n"
+         "class Checked(order_pb2_grpc.OrderServiceServicer, "
+         "health_pb2_grpc.HealthServicer):\n" PY_RPC("GetOrder") PY_RPC("Check")},
+        /* Two scripts, each with its own generated file next to it. */
+        {"one/bill_pb2_grpc.py",
+         "class BillServicer(object):\n" PY_RPC("Pay") "\nPATH = '/one.Bill/Pay'\n"},
+        {"two/bill_pb2_grpc.py",
+         "class BillServicer(object):\n" PY_RPC("Pay") "\nPATH = '/two.Bill/Pay'\n"},
+        {"two/server.py", "import bill_pb2_grpc\n\n\n"
+                          "class Bill(bill_pb2_grpc.BillServicer):\n" PY_RPC("Pay")}};
+    cross_repo_fixture_t fixture;
+    if (!cross_repo_fixture_begin(&fixture)) {
+        cross_repo_fixture_end(&fixture);
+        FAIL("failed to initialize cross-repo fixture");
+    }
+    char dir[256] = "/tmp/cbm_cr953p_XXXXXX";
+    char project[256] = {0};
+    char handles[4096] = {0};
+    bool made = cbm_mkdtemp(dir) != NULL;
+    bool ok = made;
+    for (size_t i = 0; ok && i < sizeof(files) / sizeof(files[0]); i++) {
+        ok = th_write_file(TH_PATH(dir, files[i].path), files[i].text) == 0;
+    }
+    ok = ok && cross_repo_index(dir, project, sizeof(project)) &&
+         cross_repo_grpc_handles(&fixture, project, handles, sizeof(handles));
+    if (made) {
+        th_rmtree(dir);
+    }
+    cross_repo_fixture_end(&fixture);
+#undef PY_ORDER_BASE
+#undef PY_RPC
+    ASSERT_TRUE(ok);
+    ASSERT_STR_EQ(handles, "cart.server.Cart.GetCart CartService/GetCart\n"
+                           "cart.server.Cart.Watch CartService/Watch\n"
+                           "greet.server.Greeter.SayHello Greeter/SayHello\n"
+                           "order.health.Checked.Check Health/Check\n"
+                           "order.health.Checked.GetOrder shop.v1.OrderService/GetOrder\n"
+                           "order.server.Order.GetOrder shop.v1.OrderService/GetOrder\n"
+                           "order.server.Order.listOrders shop.v1.OrderService/listOrders\n"
+                           "two.server.Bill.Pay two.Bill/Pay\n");
+    PASS();
+}
+
 SUITE(cross_repo) {
     RUN_TEST(cross_repo_js_fetch_options_method_matches_exact_route_issue1611);
     RUN_TEST(cross_repo_grpc_client_matches_proto_service_issue953);
     RUN_TEST(cross_repo_grpc_client_of_another_module_issue953);
     RUN_TEST(cross_repo_grpc_package_picks_the_service_issue953);
     RUN_TEST(cross_repo_grpc_unknown_package_needs_one_service_issue953);
+    RUN_TEST(cross_repo_python_grpc_module_picks_the_proto);
     RUN_TEST(cross_repo_grpc_service_is_named_by_the_client_type_issue953);
     RUN_TEST(cross_repo_grpc_service_without_package_issue953);
     RUN_TEST(cross_repo_grpc_call_reaches_the_go_server_issue953);
@@ -2892,8 +3123,10 @@ SUITE(cross_repo) {
     RUN_TEST(go_grpc_server_of_a_service_without_package_shares_its_route_issue953);
     RUN_TEST(cross_repo_links_do_not_depend_on_the_order_of_runs);
     RUN_TEST(cross_repo_rerun_removes_links_of_a_removed_call);
+    RUN_TEST(cross_repo_writes_the_edge_of_a_handler_once_for_all_callers);
     RUN_TEST(cross_repo_grpc_unknown_package_from_the_server_side);
     RUN_TEST(cross_repo_grpc_code_goes_before_the_proto_in_targets_issue953);
+    RUN_TEST(python_grpc_server_methods_handle_their_rpcs_issue953);
     RUN_TEST(cross_repo_quoted_url_path_yields_valid_props_issue3266);
     RUN_TEST(cross_repo_escapes_handler_and_caller_names_issue3266);
     RUN_TEST(cross_repo_long_channel_name_props_issue3266);

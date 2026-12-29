@@ -206,10 +206,10 @@ void cbm_store_free_dependent_files(char **files, int count);
  * variant of a definition written in any of `files` (one node for a
  * definition's platform files, header declaration and source definition, Go
  * build-tagged files; a DEFINES edge from each file's File node), the other
- * files of a Module node one of `files` defines too (foo.h and foo.cc), and
- * the files holding methods (DEFINES_METHOD targets) of a definition in one of
- * `files`, Go files not yet (see store.c). Each of them writes edges onto a
- * node the repair re-creates.
+ * files of a Module node one of `files` defines too (foo.h and foo.cc), the
+ * files holding methods (DEFINES_METHOD targets) of a definition in one of
+ * `files`, and the files an IMPLEMENTS edge of such a definition names as its
+ * `impl_file`. Each of them writes edges onto a node the repair re-creates.
  * Excludes `files` themselves; served by idx_nodes_file + the edge
  * source/target indexes. Free with cbm_store_free_dependent_files. */
 int cbm_store_get_variant_partner_files(cbm_store_t *s, const char *project,
@@ -1423,16 +1423,19 @@ typedef struct {
 } cbm_vector_result_t;
 
 /* Search for nodes similar to the given query keywords using stored RI vectors.
- * Builds a merged query vector from the keywords, then does cosine scan via
- * the cbm_cosine_i8 SQL function joined with the nodes table.
+ * Each keyword is split into the index's own words (cbm_sem_tokenize) and its
+ * vector composed from the stored vectors of the known ones; each node scores
+ * the minimum cosine (cbm_cosine_i8) over the keyword vectors. A keyword none of
+ * whose words is known contributes nothing and sets bit k of *out_unknown (for
+ * k < 32; out_unknown may be NULL); with no known keyword the result is empty.
  * Returns CBM_STORE_OK with results sorted by score DESC (possibly zero),
  * CBM_STORE_NOT_FOUND when the store carries no node_vectors table (lean
  * index — an empty universe, not a fault), or CBM_STORE_ERR when the scan
  * itself failed; callers must not render CBM_STORE_ERR as zero matches.
  * Caller must free with cbm_store_free_vector_results. */
 int cbm_store_vector_search(cbm_store_t *s, const char *project, const char **keywords,
-                            int keyword_count, int limit, cbm_vector_result_t **out,
-                            int *out_count);
+                            int keyword_count, int limit, cbm_vector_result_t **out, int *out_count,
+                            uint32_t *out_unknown);
 
 /* Free vector search results. */
 void cbm_store_free_vector_results(cbm_vector_result_t *results, int count);

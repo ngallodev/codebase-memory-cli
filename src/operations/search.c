@@ -888,7 +888,7 @@ static semantic_status_t semantic_query(const char *args, cbm_store_t *store, co
             cbm_vector_result_t *found = NULL;
             int found_count = 0;
             int rc = cbm_store_vector_search(store, project, keywords, keyword_count,
-                                             materialize_limit, &found, &found_count);
+                                             materialize_limit, &found, &found_count, NULL);
             if (rc == CBM_STORE_ERR) {
                 status = SEMANTIC_STORE_ERROR;
             } else if (rc == CBM_STORE_OK && found_count > 0) {
