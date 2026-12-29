@@ -22,6 +22,7 @@
 #include "resolve_stats.h"
 #include "pipeline/pipeline_internal.h"
 #include "pipeline/lsp_resolve.h"
+#include "pipeline/rust_scope.h"
 #include "pipeline/type_scope.h"
 #include "callable_sig.h"
 #include "lsp/go_lsp.h"
@@ -1831,8 +1832,8 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
                             ? cbm_arena_strdup(arena, src->alias_target)
                             : NULL;
     bool cpp_family = lang == CBM_LANG_CPP || lang == CBM_LANG_CUDA;
-    const char *tparams =
-        (cpp_family || lang == CBM_LANG_RUST) && facts ? facts->type_params : NULL;
+    bool keeps_tparams = cpp_family || lang == CBM_LANG_RUST || lang == CBM_LANG_CSHARP;
+    const char *tparams = keeps_tparams && facts ? facts->type_params : NULL;
     dst->type_params = tparams ? cbm_arena_strdup(arena, tparams) : NULL;
     dst->decorators = NULL;
     if (src->decorators) {
@@ -3344,6 +3345,20 @@ static bool pxc_is_kt_any_placeholder(const CBMResolvedCall *rc) {
     return rc->strategy && strcmp(rc->strategy, "lsp_kt_any") == 0;
 }
 
+static bool pxc_is_not_kt_any(const CBMResolvedCall *rc) {
+    return !pxc_is_kt_any_placeholder(rc);
+}
+
+/* A row the project's Rust `use` items decided (rust_scope.h). */
+static bool pxc_is_reexport(const CBMResolvedCall *rc) {
+    return rc->strategy && (strcmp(rc->strategy, "lsp_reexport") == 0 ||
+                            strcmp(rc->strategy, "lsp_use_refused") == 0);
+}
+
+static bool pxc_is_any_row(const CBMResolvedCall *rc) {
+    return rc != NULL;
+}
+
 static char *pxc_occurrence_key(CBMArena *keys, const CBMResolvedCall *rc) {
     return cbm_arena_sprintf(keys, "%u\x1f%s\x1f%u:%u\x1f%u", (unsigned)rc->kind, rc->caller_qn,
                              rc->site_start_byte, rc->site_end_byte, (unsigned)rc->source_origin);
@@ -3358,20 +3373,35 @@ static char *pxc_occurrence_key(CBMArena *keys, const CBMResolvedCall *rc) {
  * (pass_parallel.c LSP_IDX_AMBIGUOUS), so the occurrence fell to the name-based
  * registry guess (wire: `type.hashCode` -> AllTypes.hashCode). A placeholder is
  * therefore dropped when a cross row resolves the same occurrence; the cross row
- * is then the only evidence. One hash pass per side keeps this linear. */
-static void pxc_drop_superseded_kt_any(CBMArena *keys, CBMResolvedCallArray *dst_calls,
-                                       const CBMResolvedCallArray *src_out) {
-    bool has_placeholder = false;
-    for (int i = 0; i < dst_calls->count && !has_placeholder; i++) {
-        has_placeholder = pxc_is_kt_any_placeholder(&dst_calls->items[i]);
+ * is then the only evidence.
+ *
+ * #3497: the per-file pass does not see the other files' `use` items either, and
+ * takes the file's own function of that name for a call through a re-export. A
+ * cross row those items decided replaces whatever the per-file pass answered at
+ * its occurrence.
+ *
+ * Drops the rows of `dst_calls` that `stale` accepts at an occurrence where
+ * `src_out` has a row that `evidence` accepts. One hash pass per side keeps this
+ * linear. */
+static void pxc_drop_superseded(CBMArena *keys, CBMResolvedCallArray *dst_calls,
+                                const CBMResolvedCallArray *src_out,
+                                bool (*stale)(const CBMResolvedCall *),
+                                bool (*evidence)(const CBMResolvedCall *)) {
+    bool has_stale = false;
+    for (int i = 0; i < dst_calls->count && !has_stale; i++) {
+        has_stale = stale(&dst_calls->items[i]);
     }
-    if (!has_placeholder) {
+    bool has_evidence = false;
+    for (int j = 0; j < src_out->count && !has_evidence; j++) {
+        has_evidence = evidence(&src_out->items[j]);
+    }
+    if (!has_stale || !has_evidence) {
         return;
     }
     CBMHashTable *resolved = cbm_ht_create((uint32_t)src_out->count + 1);
     for (int j = 0; j < src_out->count; j++) {
         const CBMResolvedCall *src = &src_out->items[j];
-        if (!src->caller_qn || !src->callee_qn || pxc_is_kt_any_placeholder(src) ||
+        if (!src->caller_qn || !src->callee_qn || !evidence(src) ||
             src->site_end_byte <= src->site_start_byte) {
             continue;
         }
@@ -3383,7 +3413,7 @@ static void pxc_drop_superseded_kt_any(CBMArena *keys, CBMResolvedCallArray *dst
     int kept = 0;
     for (int i = 0; i < dst_calls->count; i++) {
         const CBMResolvedCall *cur = &dst_calls->items[i];
-        if (pxc_is_kt_any_placeholder(cur) && cur->caller_qn) {
+        if (stale(cur) && cur->caller_qn) {
             char *k = pxc_occurrence_key(keys, cur);
             if (k && cbm_ht_get(resolved, k)) {
                 continue;
@@ -3425,7 +3455,8 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
         }
         pxc_supersede_occurrence(dst_arena, dst_calls, src);
     }
-    pxc_drop_superseded_kt_any(&keys, dst_calls, src_out);
+    pxc_drop_superseded(&keys, dst_calls, src_out, pxc_is_kt_any_placeholder, pxc_is_not_kt_any);
+    pxc_drop_superseded(&keys, dst_calls, src_out, pxc_is_any_row, pxc_is_reexport);
 
     for (int i = 0; i < dst_calls->count; i++) {
         const CBMResolvedCall *rc = &dst_calls->items[i];
@@ -3464,6 +3495,7 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
                 dst->site_start_byte = src->site_start_byte;
                 dst->site_end_byte = src->site_end_byte;
                 dst->source_origin = src->source_origin;
+                dst->pointer_receiver = src->pointer_receiver;
             }
             continue;
         }
@@ -3477,6 +3509,7 @@ static void pxc_append_results(CBMArena *dst_arena, CBMResolvedCallArray *dst_ca
         dst.site_start_byte = src->site_start_byte;
         dst.site_end_byte = src->site_end_byte;
         dst.source_origin = src->source_origin;
+        dst.pointer_receiver = src->pointer_receiver;
         cbm_resolvedcall_push(dst_calls, dst_arena, dst);
         if (k) {
             cbm_ht_set(seen, k, (void *)(uintptr_t)dst_calls->count);
@@ -3820,7 +3853,8 @@ static bool pxc_c_run_registry(const pxc_file_t *f, pxc_walk_t *w) {
     }
     CBMLSPStatus status = cbm_run_c_lsp_cross_with_registry_status(
         w->scratch, f->source, f->source_len, f->module_qn, cpp_mode, w->reg, f->imp_keys,
-        f->imp_vals, f->imp_count, f->result->cached_tree, w->out, f->result->cpp_test_macro_names);
+        f->imp_vals, f->imp_count, f->result->cached_tree, w->out, f->result->cpp_test_macro_names,
+        &f->result->scope_moves);
     if (status != CBM_LSP_COMPLETE)
         cbm_c_lsp_record_failure(f->result, status);
     return true;
@@ -3844,7 +3878,8 @@ static bool pxc_c_run_defs(const pxc_file_t *f, pxc_walk_t *w) {
     }
     CBMLSPStatus status = cbm_run_c_lsp_cross_status(
         w->scratch, f->source, f->source_len, f->module_qn, cpp_mode, w->defs, w->def_count, NULL,
-        NULL, 0, f->result->cached_tree, w->out, f->result->cpp_test_macro_names);
+        NULL, 0, f->result->cached_tree, w->out, f->result->cpp_test_macro_names,
+        &f->result->scope_moves);
     if (status != CBM_LSP_COMPLETE)
         cbm_c_lsp_record_failure(f->result, status);
     return true;
@@ -4268,10 +4303,27 @@ static bool pxc_kotlin_run_defs(const pxc_file_t *f, pxc_walk_t *w) {
 
 /* ── Rust ── */
 
+static CBMRustUseAnswer pxc_rust_use(const void *ud, uint32_t line, const char *path, bool imported,
+                                     const char **function_qn) {
+    const pxc_file_t *f = (const pxc_file_t *)ud;
+    const cbm_gbuf_node_t *target = NULL;
+    CBMRustUseAnswer answer = cbm_rust_scope_path(f->ctx->rust_scope, f->ctx->gbuf, f->rel_path,
+                                                  line, path, imported, &target);
+    *function_qn = target ? target->qualified_name : NULL;
+    return answer;
+}
+
+static CBMRustUses pxc_rust_uses(const pxc_file_t *f) {
+    bool has = f->ctx && f->ctx->rust_scope && f->rel_path;
+    return (CBMRustUses){.resolve = has ? pxc_rust_use : NULL, .ud = f};
+}
+
 static bool pxc_rust_run_registry(const pxc_file_t *f, pxc_walk_t *w) {
-    cbm_run_rust_lsp_cross_with_registry(
-        w->scratch, f->source, f->source_len, f->module_qn, w->reg, f->imp_keys, f->imp_vals,
-        f->imp_count, f->result->cached_tree, cbm_pxc_get_rust_manifest(), w->out, w->synthetic);
+    CBMRustUses uses = pxc_rust_uses(f);
+    cbm_run_rust_lsp_cross_with_registry_uses(w->scratch, f->source, f->source_len, f->module_qn,
+                                              w->reg, f->imp_keys, f->imp_vals, f->imp_count,
+                                              f->result->cached_tree, cbm_pxc_get_rust_manifest(),
+                                              &uses, w->out, w->synthetic);
     return true;
 }
 
@@ -4283,10 +4335,11 @@ static bool pxc_rust_run_defs(const pxc_file_t *f, pxc_walk_t *w) {
      * `crate_a::foo` route across the crate boundary (#56). */
     int rust_def_count = 0;
     CBMRustLSPDef *rdefs = pxc_lspdefs_to_rust(w->scratch, w->defs, w->def_count, &rust_def_count);
-    cbm_run_rust_lsp_cross_with_manifest(w->scratch, f->source, f->source_len, f->module_qn, rdefs,
-                                         rust_def_count, f->imp_keys, f->imp_vals, f->imp_count,
-                                         f->result->cached_tree, g_pxc_rust_manifest, w->out,
-                                         w->synthetic);
+    CBMRustUses uses = pxc_rust_uses(f);
+    cbm_run_rust_lsp_cross_with_manifest_uses(w->scratch, f->source, f->source_len, f->module_qn,
+                                              rdefs, rust_def_count, f->imp_keys, f->imp_vals,
+                                              f->imp_count, f->result->cached_tree,
+                                              g_pxc_rust_manifest, &uses, w->out, w->synthetic);
     return true;
 }
 
@@ -4493,6 +4546,25 @@ void cbm_pxc_build_cross_registries(CBMArena *arena, CBMLSPDef *defs, int def_co
 
 void cbm_pxc_prepare_subset_defs(CBMArena *arena, CBMLSPDef *defs, int def_count) {
     cbm_c_resolve_def_bases(arena, defs, def_count);
+    cbm_c_resolve_out_of_line_methods(defs, def_count);
+}
+
+void cbm_pxc_reconcile_cpp_namespace_defs(const cbm_gbuf_t *gbuf, CBMLSPDef *defs, int def_count) {
+    if (!gbuf || !defs || def_count <= 0) {
+        return;
+    }
+    for (int i = 0; i < def_count; i++) {
+        CBMLSPDef *d = &defs[i];
+        if ((d->lang != CBM_LANG_CPP && d->lang != CBM_LANG_CUDA) || !d->label ||
+            strcmp(d->label, "Method") != 0 || !d->qualified_name) {
+            continue;
+        }
+        const cbm_gbuf_node_t *n = cbm_gbuf_find_by_qn(gbuf, d->qualified_name);
+        if (n && n->label && strcmp(n->label, "Function") == 0) {
+            d->label = "Function";
+            d->receiver_type = NULL;
+        }
+    }
 }
 
 CBMTypeRegistry *cbm_pxc_registry_for_lang(const CBMCrossLspRegistries *r, CBMLanguage lang) {
@@ -5356,6 +5428,7 @@ int cbm_pipeline_pass_lsp_cross(cbm_pipeline_ctx_t *ctx, const cbm_file_info_t *
         }
     }
     cbm_free(CBM_MEM_CLASS_EXTRACT, def_starts);
+    cbm_pxc_reconcile_cpp_namespace_defs(ctx->gbuf, all_defs, def_count);
 
     /* Shared prepare (mirrors run_parallel_pipeline): inverted module-def
      * index + per-language shared registries, built ONCE for the whole pass.
@@ -5514,9 +5587,10 @@ typedef struct {
 } pxc_kt_group_t;
 
 struct CBMModuleDefIndex {
-    CBMHashTable *ht;           /* module_qn → pxc_module_entry_t* */
-    CBMHashTable *namespace_ht; /* declared package/namespace → pxc_module_entry_t* */
-    int def_count;              /* total entries in the all_defs[] array */
+    CBMHashTable *ht;                   /* module_qn → pxc_module_entry_t* */
+    CBMHashTable *namespace_ht;         /* declared package/namespace → pxc_module_entry_t* */
+    CBMHashTable *cpp_class_methods_ht; /* declaring class QN → out-of-line Method defs (#3476) */
+    int def_count;                      /* total entries in the all_defs[] array */
     /* Kotlin's shared registry: what the identities of the entries'
      * definitions reach, as groups of the condensed entry graph with interval
      * lists (pxc_kt_groups_build), built once under the lock on the first
@@ -5919,6 +5993,30 @@ bool cbm_pxc_test_kt_package_value(const CBMModuleDefIndex *idx, const char *pac
 }
 #endif
 
+static void pxc_mark_cpp_out_of_line_methods(const CBMModuleDefIndex *idx, bool *selected,
+                                             const CBMLSPDef *all_defs, CBMLanguage caller_lang,
+                                             int *total) {
+    if (!idx->cpp_class_methods_ht ||
+        (caller_lang != CBM_LANG_CPP && caller_lang != CBM_LANG_CUDA)) {
+        return;
+    }
+    for (int i = 0; i < idx->def_count; i++) {
+        if (!selected[i]) {
+            continue;
+        }
+        const CBMLSPDef *d = &all_defs[i];
+        if ((d->lang != CBM_LANG_CPP && d->lang != CBM_LANG_CUDA) || !d->label ||
+            !d->qualified_name || !cbm_label_is_type_like(d->label)) {
+            continue;
+        }
+        const pxc_module_entry_t *e =
+            (const pxc_module_entry_t *)cbm_ht_get(idx->cpp_class_methods_ht, d->qualified_name);
+        if (e) {
+            *total += pxc_mark_entry_defs(selected, e, all_defs, caller_lang);
+        }
+    }
+}
+
 CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_count) {
     if (!all_defs || def_count <= 0) {
         return NULL;
@@ -5932,8 +6030,11 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
         return NULL;
     }
 
-    /* Single pass: index each def by file module and by declared package.
-     * JVM mixed roots (`src/main/java` + `src/main/kotlin`) share the
+    CBMHashTable *cpp_class_methods_ht = NULL;
+
+    /* Single pass: index each def by file module, by declared package, and
+     * (for pre-resolved C++/CUDA out-of-line methods) by declaring class QN
+     * (#3476). JVM mixed roots (`src/main/java` + `src/main/kotlin`) share the
      * declared package, not the path-derived module prefix. */
     for (int i = 0; i < def_count; i++) {
         pxc_module_entry_add_index(pxc_module_entry_get_or_create(ht, all_defs[i].def_module_qn),
@@ -5942,6 +6043,16 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
             pxc_module_entry_get_or_create(namespace_ht,
                                            pxc_namespace_index_key(all_defs[i].namespace_name)),
             i);
+        if (all_defs[i].cpp_decl_owner_qn) {
+            if (!cpp_class_methods_ht) {
+                cpp_class_methods_ht = cbm_ht_create(64);
+            }
+            if (cpp_class_methods_ht) {
+                pxc_module_entry_add_index(pxc_module_entry_get_or_create(
+                                               cpp_class_methods_ht, all_defs[i].cpp_decl_owner_qn),
+                                           i);
+            }
+        }
     }
 
     CBMModuleDefIndex *idx = (CBMModuleDefIndex *)calloc(1, sizeof(*idx));
@@ -5950,10 +6061,15 @@ CBMModuleDefIndex *cbm_pxc_build_module_def_index(CBMLSPDef *all_defs, int def_c
         cbm_ht_free(ht);
         cbm_ht_foreach(namespace_ht, pxc_module_entry_free_cb, NULL);
         cbm_ht_free(namespace_ht);
+        if (cpp_class_methods_ht) {
+            cbm_ht_foreach(cpp_class_methods_ht, pxc_module_entry_free_cb, NULL);
+            cbm_ht_free(cpp_class_methods_ht);
+        }
         return NULL;
     }
     idx->ht = ht;
     idx->namespace_ht = namespace_ht;
+    idx->cpp_class_methods_ht = cpp_class_methods_ht;
     cbm_mutex_init(&idx->kt_reach_lock);
     idx->def_count = def_count;
     pxc_kt_index_top_values(idx, all_defs, def_count);
@@ -5996,6 +6112,10 @@ void cbm_pxc_free_module_def_index(CBMModuleDefIndex *idx) {
     if (idx->namespace_ht) {
         cbm_ht_foreach(idx->namespace_ht, pxc_module_entry_free_cb, NULL);
         cbm_ht_free(idx->namespace_ht);
+    }
+    if (idx->cpp_class_methods_ht) {
+        cbm_ht_foreach(idx->cpp_class_methods_ht, pxc_module_entry_free_cb, NULL);
+        cbm_ht_free(idx->cpp_class_methods_ht);
     }
     pxc_kt_reach_free(idx);
     cbm_mutex_destroy(&idx->kt_reach_lock);
@@ -7069,9 +7189,14 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
         pxc_module_entry_t *e = (pxc_module_entry_t *)cbm_ht_get(idx->namespace_ht, namespace_key);
         total += pxc_mark_entry_defs(selected, e, all_defs, caller_lang);
     }
+    pxc_mark_cpp_out_of_line_methods(idx, selected, all_defs, caller_lang, &total);
     if (caller_lang == CBM_LANG_PYTHON || cbm_pxc_wants_identities(caller_lang) ||
         caller_lang == CBM_LANG_CPP || caller_lang == CBM_LANG_CUDA) {
+        int before_reach = total;
         pxc_mark_reached_targets(idx, selected, all_defs, caller_lang, &total);
+        if (total > before_reach) {
+            pxc_mark_cpp_out_of_line_methods(idx, selected, all_defs, caller_lang, &total);
+        }
     }
 
     if (total == 0) {

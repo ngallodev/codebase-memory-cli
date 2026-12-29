@@ -648,6 +648,130 @@ bool cbm_cpp_file_declares_namespace(CBMExtractCtx *ctx, const char *name) {
     return name && cbm_cpp_namespace_listed(ctx->cpp_namespace_names, name, strlen(name));
 }
 
+/* The space-separated namespace paths cbm_cpp_file_namespaces collects. */
+enum { CPP_NS_DEPTH_MAX = 64, CPP_NS_NON_ASCII = 0x80 };
+typedef struct {
+    CBMArena *arena;
+    char *buf;
+    size_t len;
+    size_t cap;
+} cpp_ns_paths_t;
+
+/* Add `path` (`len` bytes) unless it is listed. False on allocation failure. */
+static bool cpp_ns_paths_add(cpp_ns_paths_t *p, const char *path, size_t len) {
+    for (size_t at = 0; at < p->len;) {
+        size_t end = at + strcspn(p->buf + at, " ");
+        if (end - at == len && memcmp(p->buf + at, path, len) == 0) {
+            return true;
+        }
+        at = end + SKIP_ONE;
+    }
+    size_t need = p->len + len + PAIR_LEN; /* separator and terminator */
+    if (need > p->cap) {
+        size_t cap = need * PAIR_LEN;
+        char *grown = cbm_arena_alloc(p->arena, cap);
+        if (!grown) {
+            return false;
+        }
+        if (p->len) {
+            memcpy(grown, p->buf, p->len);
+        }
+        p->buf = grown;
+        p->cap = cap;
+    }
+    if (p->len) {
+        p->buf[p->len++] = ' ';
+    }
+    memcpy(p->buf + p->len, path, len);
+    p->len += len;
+    p->buf[p->len] = '\0';
+    return true;
+}
+
+static bool cpp_ns_ident_byte(unsigned char c) {
+    return isalnum(c) || c == '_' || c == '$' || c >= CPP_NS_NON_ASCII;
+}
+
+/* Add the dotted path of every name the namespace_definition `def` opens: its
+ * enclosing namespaces' names, then each of its own (`a` and `a.b` for
+ * `namespace a::b`, `a.b` for `namespace b` inside `namespace a`). A path too
+ * long or too deep to spell is left out. */
+static bool cpp_ns_paths_add_definition(cpp_ns_paths_t *p, TSNode def, const char *source) {
+    TSNode chain[CPP_NS_DEPTH_MAX];
+    int depth = 0;
+    for (TSNode cur = def; !ts_node_is_null(cur); cur = ts_node_parent(cur)) {
+        if (cbm_is_namespace_scope_kind(CBM_LANG_CPP, ts_node_type(cur))) {
+            if (depth == CPP_NS_DEPTH_MAX) {
+                return true;
+            }
+            chain[depth++] = cur;
+        }
+    }
+    char path[CBM_SZ_1K];
+    size_t len = 0;
+    for (int i = depth - SKIP_ONE; i >= 0; i--) {
+        /* An anonymous namespace has no name, and adds no segment. */
+        TSNode name = ts_node_child_by_field_name(chain[i], TS_FIELD("name"));
+        const char *at = ts_node_is_null(name) ? NULL : source + ts_node_start_byte(name);
+        const char *end = ts_node_is_null(name) ? NULL : source + ts_node_end_byte(name);
+        while (at && at < end) {
+            if (!cpp_ns_ident_byte((unsigned char)*at)) {
+                at++;
+                continue;
+            }
+            const char *word = at;
+            while (at < end && cpp_ns_ident_byte((unsigned char)*at)) {
+                at++;
+            }
+            size_t word_len = (size_t)(at - word);
+            if (word_len == strlen("inline") && memcmp(word, "inline", word_len) == 0) {
+                continue;
+            }
+            if (len + word_len + PAIR_LEN > sizeof(path)) {
+                return true;
+            }
+            if (len) {
+                path[len++] = '.';
+            }
+            memcpy(path + len, word, word_len);
+            len += word_len;
+            if (!cpp_ns_paths_add(p, path, len)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+const char *cbm_cpp_file_namespaces(CBMExtractCtx *ctx) {
+    if (ts_node_is_null(ctx->root)) {
+        return NULL;
+    }
+    cpp_ns_paths_t paths = {.arena = ctx->scratch ? ctx->scratch : ctx->arena};
+    bool ok = true;
+    TSTreeCursor cursor = ts_tree_cursor_new(ctx->root);
+    bool more = ts_tree_cursor_goto_first_child(&cursor);
+    while (more && ok) {
+        TSNode node = ts_tree_cursor_current_node(&cursor);
+        const char *kind = ts_node_type(node);
+        bool space = cbm_is_namespace_scope_kind(CBM_LANG_CPP, kind);
+        if (space) {
+            ok = cpp_ns_paths_add_definition(&paths, node, ctx->source);
+        }
+        bool container = space || strcmp(kind, "declaration_list") == 0 ||
+                         strcmp(kind, "linkage_specification") == 0 ||
+                         strncmp(kind, "preproc_", strlen("preproc_")) == 0;
+        if (container && ts_tree_cursor_goto_first_child(&cursor)) {
+            continue;
+        }
+        while (more && !ts_tree_cursor_goto_next_sibling(&cursor)) {
+            more = ts_tree_cursor_goto_parent(&cursor);
+        }
+    }
+    ts_tree_cursor_delete(&cursor);
+    return ok && paths.len ? cbm_arena_strndup(ctx->arena, paths.buf, paths.len) : NULL;
+}
+
 TSNode cbm_cpp_class_template_scope(TSNode scope, const char *source) {
     TSNode primary = ts_node_child_by_field_name(scope, TS_FIELD("name"));
     TSNode args = ts_node_child_by_field_name(scope, TS_FIELD("arguments"));
@@ -7533,6 +7657,26 @@ static char *resolve_cpp_test_macro_name(CBMArena *a, const char *macro, TSNode 
     return NULL;
 }
 
+const char **cbm_props_with_pair(CBMArena *a, const char **props, const char *key,
+                                 const char *value) {
+    int n = 0;
+    while (props && props[n] && props[n + SKIP_ONE]) {
+        n += PAIR_LEN;
+    }
+    const char **out =
+        (const char **)cbm_arena_alloc(a, (size_t)(n + PAIR_LEN + SKIP_ONE) * sizeof(*out));
+    if (!out) {
+        return props;
+    }
+    for (int i = 0; i < n; i++) {
+        out[i] = props[i];
+    }
+    out[n] = key;
+    out[n + SKIP_ONE] = value;
+    out[n + PAIR_LEN] = NULL;
+    return out;
+}
+
 #ifdef CBM_ENABLE_TEST_SEAMS
 static _Atomic uint64_t g_test_span_work = 0;
 void cbm_test_span_test_reset(void) {
@@ -8831,6 +8975,17 @@ static const char *java_type_param_names(CBMArena *a, TSNode node, const char *s
                                  source);
 }
 
+/* C#: a method's or local function's own type parameters (`T Get<T>()`). The
+ * list is a `type_parameter_list` child, under the field `type_parameters`
+ * where the grammar sets it. */
+static const char *cs_type_param_names(CBMArena *a, TSNode node, const char *source) {
+    TSNode list = ts_node_child_by_field_name(node, TS_FIELD("type_parameters"));
+    if (ts_node_is_null(list)) {
+        list = cbm_find_child_by_kind(node, "type_parameter_list");
+    }
+    return type_param_list_names(a, list, source);
+}
+
 /* Kotlin: the same for a class, interface, object or function (`class
  * Box<out T : Any>`, `fun <reified R> f()`). The grammar names no field: the
  * list is the declaration's `type_parameters` child; a parameter's name is
@@ -9774,7 +9929,9 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
                    : cbm_cpp_test_macro_name(
                          a, cbm_cpp_test_macro_names_on(ctx->language, ctx->test_declarations),
                          name, node, ctx->source);
+    const char *gtest_macro = NULL;
     if (gtest_name) {
+        gtest_macro = name;
         name = gtest_name;
         is_gtest = true;
     }
@@ -9794,6 +9951,18 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
 
     def.name = name;
     def.extra_props = js_constructor_option_props(ctx->language, node);
+    /* A GoogleTest body's fixture (CBM_PROP_TEST_FIXTURE): the first argument
+     * of TEST_F, TEST_P, TYPED_TEST and TYPED_TEST_P. TEST's first argument
+     * names a suite, not a class. */
+    if (is_gtest && gtest_macro &&
+        (strcmp(gtest_macro, "TEST_F") == 0 || strcmp(gtest_macro, "TEST_P") == 0 ||
+         strcmp(gtest_macro, "TYPED_TEST") == 0 || strcmp(gtest_macro, "TYPED_TEST_P") == 0)) {
+        const char *args[2] = {NULL, NULL};
+        if (cpp_test_macro_args(a, node, ctx->source, args) >= SKIP_ONE && args[0]) {
+            def.extra_props =
+                cbm_props_with_pair(a, def.extra_props, CBM_PROP_TEST_FIXTURE, args[0]);
+        }
+    }
     def.test_role = configured ? configured_rule.role : CBM_TEST_ROLE_NONE;
     if (configured) {
         TSNode candidate_name, body;
@@ -10026,6 +10195,8 @@ static void extract_func_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec 
         def_set_type_params(a, &def, go_type_param_names(a, node, ctx->source));
     } else if (ctx->language == CBM_LANG_JAVA) {
         def_set_type_params(a, &def, java_type_param_names(a, node, ctx->source));
+    } else if (ctx->language == CBM_LANG_CSHARP) {
+        def_set_type_params(a, &def, cs_type_param_names(a, node, ctx->source));
     } else if (ctx->language == CBM_LANG_KOTLIN) {
         def_set_type_params(a, &def, kotlin_type_param_names(a, node, ctx->source));
     } else if (ctx->language == CBM_LANG_OCAML) {
@@ -12045,6 +12216,14 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
         }
     }
     def.base_classes = class_base_names(a, node, ctx->source, ctx->language);
+    /* CBM_PROP_BASES_UNREAD: a base clause of which no base could be read (a
+     * macro such as `MACRO(B)`, decltype, a dependent `typename`, a parse
+     * error): without the flag such a class would look as if it had none. */
+    if ((ctx->language == CBM_LANG_CPP || ctx->language == CBM_LANG_CUDA) &&
+        (!def.base_classes || !def.base_classes[0]) &&
+        !ts_node_is_null(cbm_find_child_by_kind(node, "base_class_clause"))) {
+        def.extra_props = cbm_props_with_pair(a, def.extra_props, CBM_PROP_BASES_UNREAD, "true");
+    }
     if (ctx->language == CBM_LANG_VISUALBASIC && class_is_partial(node, ctx->source)) {
         const char **props = cbm_arena_alloc(a, (PAIR_LEN + SKIP_ONE) * sizeof(*props));
         if (props) {
@@ -12056,6 +12235,14 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     }
     if (ctx->language == CBM_LANG_PHP) {
         extract_php_member_bases(ctx, a, node, &def);
+    }
+    if (ctx->language == CBM_LANG_PROTOBUF && strcmp(kind, "service") == 0) {
+        TSNode pkg = cbm_find_child_by_kind(ts_node_parent(node), "package");
+        if (!ts_node_is_null(pkg) && ts_node_named_child_count(pkg) > 0) {
+            const char *pkg_name = cbm_node_text(a, ts_node_named_child(pkg, 0), ctx->source);
+            def.extra_props = cbm_props_with_pair(a, def.extra_props, CBM_PROP_GRPC_SERVICE,
+                                                  cbm_arena_sprintf(a, "%s.%s", pkg_name, name));
+        }
     }
     if (ctx->language == CBM_LANG_RUBY) {
         def.mixin_refs = ruby_class_mixin_refs(a, node, ctx->source);
@@ -12624,6 +12811,9 @@ static void push_method_def_named(CBMExtractCtx *ctx, TSNode child, TSNode class
     }
     if (ctx->language == CBM_LANG_RUBY) {
         def.is_singleton = ruby_def_is_singleton(child);
+    }
+    if (ctx->language == CBM_LANG_CSHARP) {
+        def_set_type_params(a, &def, cs_type_param_names(a, child, ctx->source));
     }
     if (ctx->language == CBM_LANG_KOTLIN) {
         def.is_override = cbm_kotlin_decl_is_override(child, ctx->source);
@@ -14367,6 +14557,33 @@ static const char *go_value_type_text(CBMArena *a, TSNode spec, const char *sour
     return text && pointer ? cbm_arena_sprintf(a, "*%s", text) : text;
 }
 
+/* The string a Go constant `spec` holds when it is spelled like the full name of
+ * a proto service: dotted, the last part capitalized ("shop.v1.Cart"). Any other
+ * constant stays as it was: most hold no such name. */
+static const char *go_constant_grpc_service(CBMArena *a, TSNode spec, const char *source) {
+    TSNode value = ts_node_child_by_field_name(spec, TS_FIELD("value"));
+    if (strcmp(ts_node_type(spec), "const_spec") != 0 || ts_node_is_null(value) ||
+        ts_node_named_child_count(value) != 1) {
+        return NULL;
+    }
+    value = ts_node_named_child(value, 0);
+    const char *text = strcmp(ts_node_type(value), "interpreted_string_literal") == 0
+                           ? cbm_node_text(a, value, source)
+                           : NULL;
+    const char *last = text ? strrchr(text, '.') : NULL;
+    if (!last || last == text + 1 || !isupper((unsigned char)last[1])) {
+        return NULL;
+    }
+    size_t len = strlen(text);
+    for (size_t i = 1; i + 1 < len; i++) {
+        bool dot = text[i] == '.';
+        if (!isalnum((unsigned char)text[i]) && text[i] != '_' && (!dot || text[i + 1] == '.')) {
+            return NULL;
+        }
+    }
+    return cbm_arena_strndup(a, text + 1, len - PAIR_LEN);
+}
+
 /* Go var/const specs. A single `var x = 1` / any `const (...)` group holds its
  * specs as direct children, but a parenthesized `var ( a = 1; b = 2 )` nests
  * them under a `var_spec_list` (tree-sitter-go has no const_spec_list).
@@ -14395,6 +14612,13 @@ static void extract_go_spec(CBMExtractCtx *ctx, TSNode spec, CBMArena *a, const 
                                  : NULL;
     if (facts) {
         facts->value_type = vtype;
+    }
+    const char *service = ctx->result->defs.count == before + 1
+                              ? go_constant_grpc_service(a, spec, ctx->source)
+                              : NULL;
+    if (service) {
+        CBMDefinition *def = &ctx->result->defs.items[before];
+        def->extra_props = cbm_props_with_pair(a, def->extra_props, CBM_PROP_GRPC_SERVICE, service);
     }
 }
 

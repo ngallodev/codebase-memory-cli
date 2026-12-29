@@ -2841,7 +2841,7 @@ TEST(cli_install_stages_binary_through_symlinked_install_dir) {
     snprintf(link_home, sizeof(link_home), "%s/home", tmpdir);
     snprintf(link_local, sizeof(link_local), "%s/.local", link_home);
     snprintf(link_bin, sizeof(link_bin), "%s/bin", link_local);
-    snprintf(real_target, sizeof(real_target), "%s/codebase-memory-mcp", real_bin);
+    snprintf(real_target, sizeof(real_target), "%s/codebase-memory-cli", real_bin);
     snprintf(cache_dir, sizeof(cache_dir), "%s/cache", tmpdir);
 
     ASSERT_EQ(test_mkdirp(real_bin), 0);
@@ -2857,7 +2857,7 @@ TEST(cli_install_stages_binary_through_symlinked_install_dir) {
     snprintf(probe_dir, sizeof(probe_dir), "%s/probe", tmpdir);
     ASSERT_EQ(test_mkdirp(probe_dir), 0);
     ASSERT_EQ(chmod(probe_dir, 0700), 0);
-    snprintf(probe_copy, sizeof(probe_copy), "%s/codebase-memory-mcp", probe_dir);
+    snprintf(probe_copy, sizeof(probe_copy), "%s/codebase-memory-cli", probe_dir);
     ASSERT_TRUE(th_image_probe_path(probe_src, sizeof(probe_src)));
     ASSERT_EQ(cbm_clone_or_copy_file(probe_src, probe_copy), 0);
     ASSERT_EQ(chmod(probe_copy, 0700), 0);
@@ -2903,7 +2903,7 @@ TEST(cli_install_stages_binary_through_symlinked_install_dir) {
     snprintf(fresh_link, sizeof(fresh_link), "%s/.local-fresh", link_home);
     ASSERT_EQ(symlink(fresh_local, fresh_link), 0);
     snprintf(fresh_bin, sizeof(fresh_bin), "%s/bin", fresh_link);
-    snprintf(fresh_target, sizeof(fresh_target), "%s/bin/codebase-memory-mcp", fresh_local);
+    snprintf(fresh_target, sizeof(fresh_target), "%s/bin/codebase-memory-cli", fresh_local);
     char fresh_arg[1024];
     snprintf(fresh_arg, sizeof(fresh_arg), "--dir=%s", fresh_bin);
     char *fresh_argv[] = {"--force", "--skip-config", "--yes", fresh_arg};
@@ -2952,20 +2952,23 @@ TEST(cli_install_uninstall_roundtrip_through_symlinked_local) {
     char link_target[1024];
     char cache_dir[640];
     char codex_dir[768];
-    char codex_config[896];
+    char instructions_path[896];
+    char skill_path[896];
     char zshrc[768];
     char probe_dir[640];
     char probe_copy[768];
     char probe_src[1024];
     snprintf(real_local, sizeof(real_local), "%s/vol/local", tmpdir);
-    snprintf(real_target, sizeof(real_target), "%s/bin/codebase-memory-mcp", real_local);
+    snprintf(real_target, sizeof(real_target), "%s/bin/codebase-memory-cli", real_local);
     snprintf(home, sizeof(home), "%s/home", tmpdir);
     snprintf(link_local, sizeof(link_local), "%s/.local", home);
     snprintf(link_bin, sizeof(link_bin), "%s/bin", link_local);
-    snprintf(link_target, sizeof(link_target), "%s/codebase-memory-mcp", link_bin);
+    snprintf(link_target, sizeof(link_target), "%s/codebase-memory-cli", link_bin);
     snprintf(cache_dir, sizeof(cache_dir), "%s/cache", tmpdir);
     snprintf(codex_dir, sizeof(codex_dir), "%s/.codex", home);
-    snprintf(codex_config, sizeof(codex_config), "%s/config.toml", codex_dir);
+    snprintf(instructions_path, sizeof(instructions_path), "%s/AGENTS.md", codex_dir);
+    snprintf(skill_path, sizeof(skill_path), "%s/.agents/skills/codebase-memory-cli/SKILL.md",
+             home);
     snprintf(zshrc, sizeof(zshrc), "%s/.zshrc", home);
 
     /* bin/ does not exist behind the link yet: the default first install. */
@@ -2980,7 +2983,7 @@ TEST(cli_install_uninstall_roundtrip_through_symlinked_local) {
     snprintf(probe_dir, sizeof(probe_dir), "%s/probe", tmpdir);
     ASSERT_EQ(test_mkdirp(probe_dir), 0);
     ASSERT_EQ(chmod(probe_dir, 0700), 0);
-    snprintf(probe_copy, sizeof(probe_copy), "%s/codebase-memory-mcp", probe_dir);
+    snprintf(probe_copy, sizeof(probe_copy), "%s/codebase-memory-cli", probe_dir);
     ASSERT_TRUE(th_image_probe_path(probe_src, sizeof(probe_src)));
     ASSERT_EQ(cbm_clone_or_copy_file(probe_src, probe_copy), 0);
     ASSERT_EQ(chmod(probe_copy, 0700), 0);
@@ -3004,20 +3007,19 @@ TEST(cli_install_uninstall_roundtrip_through_symlinked_local) {
     int install_rc = cli_test_cmd_install(2, install_argv);
     struct stat state;
     bool published = install_rc == 0 && stat(real_target, &state) == 0 && S_ISREG(state.st_mode);
-    char *text = read_test_file_alloc(codex_config);
-    bool config_logical = text && strstr(text, link_target) && !strstr(text, "/vol/local");
-    free(text);
-    text = read_test_file_alloc(zshrc);
+    bool integrations_installed =
+        stat(instructions_path, &state) == 0 && stat(skill_path, &state) == 0;
+    char *text = read_test_file_alloc(zshrc);
     bool path_logical = text && strstr(text, link_bin) && !strstr(text, "/vol/local");
     free(text);
 
     char *uninstall_argv[] = {"uninstall", "--yes"};
     int uninstall_rc = cli_test_cmd_uninstall(2, uninstall_argv);
     bool binary_removed = lstat(link_target, &state) != 0 && lstat(real_target, &state) != 0;
-    text = read_test_file_alloc(codex_config);
-    bool config_removed =
-        !text || (!strstr(text, "[mcp_servers.codebase-memory-mcp]") && !strstr(text, link_target));
+    text = read_test_file_alloc(instructions_path);
+    bool instructions_removed = !text || !strstr(text, "codebase-memory-cli");
     free(text);
+    bool integrations_removed = instructions_removed && stat(skill_path, &state) != 0;
 
     cbm_cli_set_activation_ops_for_test(NULL);
     cbm_cli_set_self_path_override_for_test(NULL);
@@ -3029,11 +3031,11 @@ TEST(cli_install_uninstall_roundtrip_through_symlinked_local) {
 
     ASSERT_EQ(install_rc, 0);
     ASSERT_TRUE(published);
-    ASSERT_TRUE(config_logical);
+    ASSERT_TRUE(integrations_installed);
     ASSERT_TRUE(path_logical);
     ASSERT_EQ(uninstall_rc, 0);
     ASSERT_TRUE(binary_removed);
-    ASSERT_TRUE(config_removed);
+    ASSERT_TRUE(integrations_removed);
 #endif
     PASS();
 }
@@ -10629,6 +10631,117 @@ TEST(cli_install_skills_refreshes_stale_released_skill_issue2936) {
     PASS();
 }
 
+/* sha256 of the skill each release installed: `skill_content` of
+ * src/cli/cli.c at the release tag, macros expanded, in the order of the
+ * installer's table of released texts. The installer refreshes or removes
+ * only a copy it finds byte for byte in that table, so a frozen text edited
+ * by accident turns every untouched copy of its release into a file that
+ * counts as user-edited and is never updated again. */
+static const struct {
+    const char *releases;
+    const char *sha256;
+} cli_released_skill_digests[] = {
+    {"v0.6.0 through v0.9.0", "182bc7a066c96ead8cfb47c5e3845f0fb11f4107b438a21b7129b268c95d4efe"},
+    {"v0.9.1-rc.1", "31f82e5a3c5dc79d71a42989053878f0eee8300c4f151e194bbe61c5a705525a"},
+    {"v0.10.0 through v0.10.2", "41865ec0bcd87d8dd10047130f397a71221139bf18a66002903492d1535d1bbe"},
+    {"v0.10.3 through v0.11.0", "8efe4aa10efa92b52148cce5840abac552b92e5dc3af567e5d167a5e33624db1"},
+    {"fork CLI skill before query guidance",
+     "9660fd4aee745a380a0297d4710c4f2486ee47e4ce10438982387dcd0e5987f4"},
+    {"fork CLI skill before coverage and trace",
+     "23e79fa179926cc0d0c18d64374652ebe7f476dcf61b227f150fcb36d5ed2e8e"},
+    {"v0.12.0 through v0.12.1", "8199b92faf89ab7b33bd5f2d7d1f8e967b53741cb357735219c049218a09c1b1"},
+    {"v0.12.2-rc.1", "5246a2cf6fb8979e02a6d475f4387aa7e85bcd79f4b3f0839d441ba53a5a36e2"},
+    {"v0.13.0", "a98e2f1be2e0306988570d029dedffdb4a162d949ee099399b63afcf867c0818"},
+};
+#define CLI_RELEASED_SKILL_DIGEST_COUNT \
+    (sizeof(cli_released_skill_digests) / sizeof(cli_released_skill_digests[0]))
+
+static const char *cli_released_skill_by_digest(const char *sha256) {
+    for (size_t i = 0U; i < cbm_cli_released_skill_content_count(); i++) {
+        const char *text = cbm_cli_released_skill_content_at(i);
+        char hex[CBM_SHA256_HEX_LEN + 1];
+        cbm_sha256_hex(text, strlen(text), hex);
+        if (strcmp(hex, sha256) == 0) {
+            return text;
+        }
+    }
+    return NULL;
+}
+
+TEST(cli_released_skill_texts_stay_what_each_release_installed) {
+    size_t count = cbm_cli_released_skill_content_count();
+    bool unchanged = count == CLI_RELEASED_SKILL_DIGEST_COUNT;
+    if (!unchanged) {
+        printf("  %zu released skill texts, %zu releases pinned\n", count,
+               (size_t)CLI_RELEASED_SKILL_DIGEST_COUNT);
+    }
+    for (size_t i = 0U; i < count && i < CLI_RELEASED_SKILL_DIGEST_COUNT; i++) {
+        const char *text = cbm_cli_released_skill_content_at(i);
+        char hex[CBM_SHA256_HEX_LEN + 1];
+        if (text) {
+            cbm_sha256_hex(text, strlen(text), hex);
+        }
+        if (!text || strcmp(hex, cli_released_skill_digests[i].sha256) != 0) {
+            printf("  released skill text %zu (%s) changed: sha256 %s\n", i,
+                   cli_released_skill_digests[i].releases, text ? hex : "(none)");
+            unchanged = false;
+        }
+    }
+    if (!unchanged)
+        FAIL("each frozen released skill text must stay byte for byte what its release installed");
+    PASS();
+}
+
+TEST(cli_install_skills_refreshes_untouched_recent_releases_keeps_edited_copies) {
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-released-skill-XXXXXX");
+    if (!cbm_mkdtemp(tmpdir))
+        FAIL("cbm_mkdtemp failed");
+    char skill_path[512];
+    char skill_file[640];
+    snprintf(skill_path, sizeof(skill_path), "%s/codebase-memory", tmpdir);
+    snprintf(skill_file, sizeof(skill_file), "%s/SKILL.md", skill_path);
+    test_mkdirp(skill_path);
+
+    /* v0.12.0 through v0.12.1, v0.12.2-rc.1 and v0.13.0, found by what they
+     * installed rather than by table position. */
+    static char edited[16384];
+    bool ok = true;
+    for (size_t i = CLI_RELEASED_SKILL_DIGEST_COUNT - 3U; i < CLI_RELEASED_SKILL_DIGEST_COUNT;
+         i++) {
+        const char *releases = cli_released_skill_digests[i].releases;
+        const char *released = cli_released_skill_by_digest(cli_released_skill_digests[i].sha256);
+        if (!released) {
+            printf("  no released text matches what %s installed\n", releases);
+            ok = false;
+            continue;
+        }
+        if (write_test_file(skill_file, released) != 0 ||
+            cbm_install_skills(tmpdir, false, false) != CBM_SKILL_COUNT ||
+            !cli_test_file_equals(skill_file, cbm_get_skills()[0].content)) {
+            printf("  an untouched %s skill was not refreshed\n", releases);
+            ok = false;
+            continue;
+        }
+        int written = snprintf(edited, sizeof(edited), "%sMy own note.\n", released);
+        if (written <= 0 || (size_t)written >= sizeof(edited) ||
+            write_test_file(skill_file, edited) != 0) {
+            ok = false;
+            continue;
+        }
+        (void)cbm_install_skills(tmpdir, false, false);
+        if (!cli_test_file_equals(skill_file, edited)) {
+            printf("  a user-edited %s skill was overwritten\n", releases);
+            ok = false;
+        }
+    }
+
+    test_rmdir_r(tmpdir);
+    if (!ok)
+        FAIL("install must refresh an untouched released skill and keep an edited one");
+    PASS();
+}
+
 TEST(cli_codex_skill_migrates_owned_legacy_to_agents_root) {
     char tmpdir[256];
     snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-codex-skill-migrate-XXXXXX");
@@ -10714,7 +10827,7 @@ TEST(cli_codex_skill_migrates_every_released_legacy_payload) {
     cbm_cli_set_client_selection_for_testing("codex");
 
     size_t released_count = cbm_cli_released_skill_content_count();
-    bool migrated_all = released_count == 6U;
+    bool migrated_all = released_count == CLI_RELEASED_SKILL_DIGEST_COUNT;
     for (size_t i = 0U; migrated_all && i < released_count; i++) {
         const char *released = cbm_cli_released_skill_content_at(i);
         test_mkdirp(legacy_dir);
@@ -18907,6 +19020,17 @@ TEST(cli_optional_argument_tool_never_reads_stream_stdin) {
         "{\"type\":\"object\",\"properties\":{\"p\":{\"type\":\"string\"}},\"required\":[]}";
     ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(empty_required, CBM_CLI_STDIN_STREAM));
 
+    /* An optional `project` is the exception: a read tool without it answers for
+     * the working folder's project, so ignoring a piped one would answer for the
+     * wrong project. */
+    const char *project =
+        "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"}}}";
+    ASSERT_TRUE(cbm_cli_stdin_allowed_for_schema_for_test(project, CBM_CLI_STDIN_STREAM));
+    ASSERT_TRUE(cbm_cli_stdin_allowed_for_schema_for_test(project, CBM_CLI_STDIN_FILE));
+    ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(project, CBM_CLI_STDIN_TERMINAL));
+    ASSERT_TRUE(cbm_cli_args_from_stdin_allowed("get_graph_schema", CBM_CLI_STDIN_STREAM));
+    ASSERT_TRUE(cbm_cli_args_from_stdin_allowed("search_graph", CBM_CLI_STDIN_STREAM));
+
     ASSERT_FALSE(cbm_cli_args_from_stdin_allowed("list_projects", CBM_CLI_STDIN_STREAM));
     ASSERT_TRUE(cbm_cli_args_from_stdin_allowed("list_projects", CBM_CLI_STDIN_FILE));
     ASSERT_FALSE(cbm_cli_args_from_stdin_allowed("list_projects", CBM_CLI_STDIN_TERMINAL));
@@ -18933,10 +19057,9 @@ TEST(cli_stdin_kind_classifies_file_and_pipe) {
     PASS();
 }
 
-/* The gate must track the advertised input_schema for the WHOLE tool table, not
- * carry a special case for list_projects: a future zero-argument or
- * optional-only tool would otherwise reintroduce #1359 silently. Expectation is
- * derived independently from the schema the MCP tools/list publishes. */
+/* The gate must track the advertised input_schema for the whole CLI tool
+ * catalog, not carry a special case for list_projects: a future zero-argument
+ * or optional-only tool would otherwise reintroduce #1359 silently. */
 TEST(cli_stdin_args_gate_tracks_tool_schema_issue1359) {
     int optional_only_tools = 0;
     for (int i = 0; i < (int)cbm_tool_catalog_count(); i++) {
@@ -18953,6 +19076,7 @@ TEST(cli_stdin_args_gate_tracks_tool_schema_issue1359) {
         bool declares_properties = props && yyjson_is_obj(props) && yyjson_obj_size(props) > 0;
         bool declares_required =
             required && yyjson_is_arr(required) && yyjson_arr_size(required) > 0;
+        bool declares_project = declares_properties && yyjson_obj_get(props, "project") != NULL;
         yyjson_doc_free(doc);
 
         if (declares_properties && !declares_required) {
@@ -18960,11 +19084,11 @@ TEST(cli_stdin_args_gate_tracks_tool_schema_issue1359) {
         }
         ASSERT_EQ(cbm_cli_args_from_stdin_allowed(name, CBM_CLI_STDIN_FILE), declares_properties);
         ASSERT_EQ(cbm_cli_args_from_stdin_allowed(name, CBM_CLI_STDIN_STREAM),
-                  declares_properties && declares_required);
+                  declares_properties && (declares_required || declares_project));
         ASSERT_FALSE(cbm_cli_args_from_stdin_allowed(name, CBM_CLI_STDIN_TERMINAL));
     }
-    /* list_projects is the live optional-only example today; the sweep must
-     * actually exercise that branch, not pass vacuously. */
+    /* list_projects is the live optional-only example. The optional-project
+     * branch is covered above with an explicit CLI schema fixture. */
     ASSERT_GT(optional_only_tools, 0);
     PASS();
 }
@@ -20464,6 +20588,8 @@ SUITE(cli_b) {
     RUN_TEST(cli_skill_creation);
     RUN_TEST(cli_skill_idempotent);
     RUN_TEST(cli_install_skills_refreshes_stale_released_skill_issue2936);
+    RUN_TEST(cli_released_skill_texts_stay_what_each_release_installed);
+    RUN_TEST(cli_install_skills_refreshes_untouched_recent_releases_keeps_edited_copies);
     RUN_TEST(cli_skill_force_overwrite);
 #ifndef _WIN32
     RUN_TEST(cli_skills_reject_symlink_and_preserve_unowned_content);

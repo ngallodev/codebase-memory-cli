@@ -870,9 +870,10 @@ static bool emit_http_async_edge(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
 
 /* Classify a resolved call and emit the appropriate edge. */
 /* When suppress_plain_calls is true (a TS/JS/TSX weak short-name member-call
- * match, #592/#606), the route/HTTP/ASYNC/CONFIG service classifications below
- * still run — only the plain CALLS fall-through is skipped, so a fabricated
- * project edge is dropped while every service edge stays main-identical. */
+ * match, #592/#606), the route/HTTP/ASYNC/CONFIG/gRPC/GraphQL/tRPC service
+ * classifications below still run — only the plain CALLS fall-through is
+ * skipped, so a fabricated project edge is dropped while every service edge
+ * stays main-identical. */
 static bool emit_classified_edge(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
                                  const cbm_gbuf_node_t *source, const cbm_gbuf_node_t *target,
                                  const cbm_resolution_t *res, const char *module_qn,
@@ -907,6 +908,9 @@ static bool emit_classified_edge(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
                  esc_c, esc_k, res->confidence);
         calls_emit_edge(ctx->gbuf, source->id, target->id, "CONFIGURES", props, sizeof(props),
                         call);
+        return false;
+    }
+    if (cbm_pipeline_emit_rpc_edge(ctx->gbuf, source, call, res, ctx->gbuf, svc)) {
         return false;
     }
     if (suppress_plain_calls) {
@@ -1074,13 +1078,16 @@ static const cbm_gbuf_node_t *calls_field_target(cbm_pipeline_ctx_t *ctx, const 
     return target_node;
 }
 
+/* *self_target: set when the LSP answer named the caller itself, which is set
+ * aside for the name chain (see cbm_registry_self_target_fallback_explained). */
 static bool calls_emit_lsp_target(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
                                   const CBMResolvedCall *lsp, bool allow_tail, bool java_external,
                                   CBMLanguage lang, const CBMFileResult *result,
                                   const CBMImportArray *imports, const cbm_gbuf_node_t *source_node,
                                   const char *module_qn, const char **imp_keys,
                                   const char **imp_vals, int imp_count, const char *route_mount,
-                                  CBMCallEvidence *evidence) {
+                                  CBMCallEvidence *evidence, bool *self_target) {
+    *self_target = false;
     if (!lsp) {
         return false;
     }
@@ -1095,7 +1102,11 @@ static bool calls_emit_lsp_target(cbm_pipeline_ctx_t *ctx, const CBMCall *call,
                                                                       lsp->callee_qn, allow_tail)
                                 : cbm_pipeline_lsp_target_node(ctx->gbuf, ctx->project_name,
                                                                lsp->callee_qn, allow_tail);
-    if (!target_node || source_node->id == target_node->id) {
+    if (target_node && source_node->id == target_node->id) {
+        *self_target = true;
+        return false;
+    }
+    if (!target_node) {
         return false;
     }
     /* LSP textual fallbacks can also name data, as with static imports. The
@@ -1365,6 +1376,8 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
     if (!source_node) {
         return 0;
     }
+    cbm_pipeline_emit_go_kit_grpc(ctx->gbuf, ctx->gbuf, source_node, call, module_qn, imp_keys,
+                                  imp_vals, imp_count);
 
     /* LSP-resolved calls take precedence over registry-textual matching.
      * Unique-tail fallbacks are JVM-only (see cbm_pipeline_lsp_allow_tail_match). */
@@ -1381,9 +1394,10 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
      * found by name (no tail match, no registry guess). MUST match
      * pass_parallel.c. */
     bool java_external = cbm_pipeline_java_external_target(lang, lsp);
+    bool lsp_self_target = false;
     if (calls_emit_lsp_target(ctx, call, lsp, allow_tail, java_external, lang, result, imports,
                               source_node, module_qn, imp_keys, imp_vals, imp_count, route_mount,
-                              evidence)) {
+                              evidence, &lsp_self_target)) {
         return SKIP_ONE;
     }
 
@@ -1403,6 +1417,15 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
     cbm_site_answer_t scoped = {.verdict = CBM_SITE_NO_ANSWER};
     if (!lsp) {
         scoped = cbm_pipeline_site_bind_call(site, call, source_node);
+    }
+
+    /* Before the service patterns: a method named Get or Delete reads as a
+     * route verb below. MUST match pass_parallel.c. */
+    if (lang == CBM_LANG_GO &&
+        cbm_pipeline_emit_go_grpc_client(ctx->gbuf, source_node, call, lsp_index, lsp_calls,
+                                         imports, imp_keys, imp_count, ctx->registry, ctx->gbuf,
+                                         ctx->project_name)) {
+        return SKIP_ONE;
     }
 
     /* Service-pattern HTTP/ASYNC client call (`requests.get(url)`): the service
@@ -1458,8 +1481,12 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
      * fallbacks below still run, mirroring the Swift block in pass_parallel.c
      * (service edges survive overload suppression, per #523/#606/#856).
      * count == 0: no overload metadata for this name — resolve normally. */
+    /* Not after an LSP answer that named the caller: the file's other types
+     * with that labelled name are a pick by name, like the registry's below
+     * (cbm_registry_self_target_fallback_explained). MUST match
+     * pass_parallel.c. */
     int swift_candidates = 0;
-    if (lang == CBM_LANG_SWIFT) {
+    if (lang == CBM_LANG_SWIFT && !lsp_self_target) {
         const char *candidates[CBM_SZ_256];
         swift_candidates =
             cbm_registry_swift_candidates_in_file(ctx->registry, call, result, ctx->gbuf, module_qn,
@@ -1507,6 +1534,19 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
                           lsp_calls, NULL, ctx->gbuf, ctx->registry, ctx->project_name,
                           call->enclosing_func_qn, call->callee_name,
                           cbm_c_member_rule_file(lang, rel), &res) != NULL;
+    }
+    /* The LSP answer named the caller itself and was set aside for the name
+     * chain (#3484). A recursive call or an overload's call to another
+     * overload names the caller for real, so a pick by name alone does not
+     * replace it: the LSP answer stands and is dropped below as a self-call,
+     * instead of binding some other class's method with that name. No answer
+     * at all stays empty, so the unresolved-call fallbacks still run. MUST
+     * match pass_parallel.c. */
+    if (lsp_self_target && res.qualified_name && res.qualified_name[0] &&
+        !cbm_registry_self_target_fallback_explained(res.strategy, call->callee_name)) {
+        res = (cbm_resolution_t){source_node->qualified_name,
+                                 lsp->strategy ? lsp->strategy : "lsp_override",
+                                 (double)lsp->confidence, 1};
     }
     /* A call that starts another program (subprocess.run, exec.Command,
      * posix_spawn): a SPAWNS edge to its Process node instead of a CALLS
@@ -1637,6 +1677,11 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
                                    imp_keys, imp_vals, imp_count) ||
         cbm_go_suppress_weak_method_match(lang == CBM_LANG_GO, call->is_method, res.strategy,
                                           res.confidence) ||
+        /* A Go call on a type or package the engine places outside the project
+         * is no namesake of this project's. MUST match pass_parallel.c. */
+        (lang == CBM_LANG_GO && cbm_pipeline_go_name_guess_foreign(
+                                    lsp_index, lsp_calls, call, res.strategy, imports, imp_keys,
+                                    imp_count, ctx->registry, ctx->gbuf, ctx->project_name)) ||
         /* Import-binding suppression (#2127): an external `from m import f`
          * binds `f` for the whole module, so a weak short-name match onto a
          * project `X.f` outside m is fabricated. Python-only (the import
@@ -1684,6 +1729,13 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
     target_node = calls_field_target(ctx, call, lsp_calls, lang, rel, source_node, target_node,
                                      arrow_bound, &res, vb_receiver_type);
     if (!target_node) {
+        return 0;
+    }
+    /* C++ bare call resolved by name alone onto an unrelated class Method
+     * (#3475). MUST match pass_parallel.c exactly. */
+    if (cbm_cpp_suppress_bare_method_call(ctx->gbuf, lang, module_qn, call->callee_name,
+                                          target_node->label, source_node->qualified_name,
+                                          target_node->qualified_name, res.strategy)) {
         return 0;
     }
     /* #725: suffix_match is language-agnostic and will attach a Python

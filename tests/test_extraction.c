@@ -9134,12 +9134,111 @@ TEST(cpp_namespace_qualified_definition_stays_a_function) {
     PASS();
 }
 
+/* #3517: 1 when the `label` definition named `name` carries
+ * CBM_PROP_PARSE_UNCERTAIN, 0 when it does not, -1 when there is none. */
+static int cpp_def_parse_uncertain(const CBMFileResult *r, const char *label, const char *name) {
+    for (int i = 0; i < r->defs.count; i++) {
+        const CBMDefinition *d = &r->defs.items[i];
+        if (!d->label || !d->name || strcmp(d->label, label) != 0 || strcmp(d->name, name) != 0) {
+            continue;
+        }
+        for (const char **kv = d->extra_props; kv && kv[0] && kv[1]; kv += 2) {
+            if (strcmp(kv[0], CBM_PROP_PARSE_UNCERTAIN) == 0) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+    return -1;
+}
+
+/* #3517: only the definitions whose lines overlap the raw parse error are
+ * uncertain; a class after it in the same file stays clean. */
+TEST(cpp_parse_uncertain_marks_only_the_definitions_at_a_parse_error) {
+    const char *src = "namespace lib {\n"
+                      "class Broken {\n"
+                      " public:\n"
+                      "  void h() { int x = ; }\n"
+                      "};\n"
+                      "class Fine {\n"
+                      " public:\n"
+                      "  void k() {}\n"
+                      "};\n"
+                      "}  // namespace lib\n";
+    CBMFileResult *r = extract(src, CBM_LANG_CPP, "t", "broken.cc");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Class", "Broken"), 1);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Method", "h"), 1);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Class", "Fine"), 0);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Method", "k"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
+/* #3517: the raw parse cannot read `class LIB_EXPORT Exported`, so the class
+ * overlaps a parse error and is uncertain, and so is everything inside it,
+ * nested types included; a plain class of the same file stays clean. */
+TEST(cpp_parse_uncertain_marks_an_export_macro_class_and_its_contents) {
+    const char *src = "#define LIB_EXPORT\n"
+                      "namespace lib {\n"
+                      "class LIB_EXPORT Exported {\n"
+                      " public:\n"
+                      "  void f() {}\n"
+                      "  struct Inner {\n"
+                      "    void x() {}\n"
+                      "  };\n"
+                      "};\n"
+                      "class Clean {\n"
+                      " public:\n"
+                      "  void g() {}\n"
+                      "};\n"
+                      "}  // namespace lib\n";
+    CBMFileResult *r = extract(src, CBM_LANG_CPP, "t", "exported.h");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Class", "Exported"), 1);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Method", "f"), 1);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Class", "Inner"), 1);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Method", "x"), 1);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Class", "Clean"), 0);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Method", "g"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
+/* #3517: a type nested in a class that the parse error marks is uncertain
+ * although its own lines are clean, and so is its method; the next class
+ * stays clean. */
+TEST(cpp_parse_uncertain_marks_a_type_nested_in_a_marked_class) {
+    const char *src = "namespace lib {\n"
+                      "class Broken {\n"
+                      " public:\n"
+                      "  void h() { int x = ; }\n"
+                      "  struct Deep {\n"
+                      "    void y() {}\n"
+                      "  };\n"
+                      "};\n"
+                      "class Fine {\n"
+                      " public:\n"
+                      "  void k() {}\n"
+                      "};\n"
+                      "}  // namespace lib\n";
+    CBMFileResult *r = extract(src, CBM_LANG_CPP, "t", "nested.cc");
+    ASSERT_NOT_NULL(r);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Class", "Broken"), 1);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Class", "Deep"), 1);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Method", "y"), 1);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Class", "Fine"), 0);
+    ASSERT_EQ(cpp_def_parse_uncertain(r, "Method", "k"), 0);
+    cbm_free_result(r);
+    PASS();
+}
+
 TEST(cpp_macro_before_a_scoped_return_type_keeps_a_function) {
     static const char *const lines[] = {
         "int width(const char *id) { return id != 0; }",
         "namespace lib {",
         "namespace text {",
-        "LIB_API_ std::string words(const char *id) { width(id); return id; }",
+        "LIB_FUNC std::string words(const char *id) { width(id); return id; }",
         "}",
         "}",
         NULL};
@@ -16166,12 +16265,200 @@ TEST(extract_cpp_rescue_keeps_expanded_class_when_raw_qn_is_taken) {
     PASS();
 }
 
+/* #3498: C++ class with a standalone macro between #if and #endif before a
+ * constructor loses the class in the raw parse, emitting earlier constructors
+ * and later methods as free Functions. The preprocessed rescue must adopt the
+ * Class and its Methods with exact QNs, supersede every misparsed raw copy
+ * (including multiple constructors), and leave a real same-named free function
+ * (`swap`) and its body calls intact -- both with and without an export macro. */
+TEST(cpp_class_rescued_with_standalone_macro_in_if_issue3498) {
+    const char *with_export =
+        "#define FMT_BEGIN_EXPORT\n"
+        "#define FMT_ALWAYS_INLINE inline\n"
+        "#define FMT_CONSTEXPR constexpr\n"
+        "#define FMT_HAS_BUILTIN(x) 0\n"
+        "namespace core {\n"
+        "constexpr auto is_constant_evaluated(bool v = false) noexcept -> bool { return v; }\n"
+        "}\n"
+        "FMT_BEGIN_EXPORT\n"
+        "template <typename Char> class basic_string_view {\n"
+        " private:\n"
+        "  const Char* data_;\n"
+        "  size_t size_;\n"
+        " public:\n"
+        "  using value_type = Char;\n"
+        "  constexpr basic_string_view() noexcept : data_(nullptr), size_(0) {}\n"
+        "  constexpr basic_string_view(const Char* s, size_t n) noexcept : data_(s), size_(n) {}\n"
+        "#if FMT_GCC_VERSION\n"
+        "  FMT_ALWAYS_INLINE\n"
+        "#endif\n"
+        "  FMT_CONSTEXPR basic_string_view(const Char* s) : data_(s), size_(0) {\n"
+        "#if FMT_HAS_BUILTIN(__builtin_strlen) || FMT_GCC_VERSION\n"
+        "    if (std::is_same<Char, char>::value && !core::is_constant_evaluated()) {\n"
+        "      size_ = __builtin_strlen(core::narrow(s));\n"
+        "      return;\n"
+        "    }\n"
+        "#endif\n"
+        "    size_ = core::length(s);\n"
+        "  }\n"
+        "  int compare(const basic_string_view& other) const { return compare_helper(); }\n"
+        "  void swap(basic_string_view& other) { member_swap_helper(); }\n"
+        "};\n"
+        "template <typename Char>\n"
+        "void swap(basic_string_view<Char>& a, basic_string_view<Char>& b) {\n"
+        "  free_swap_helper();\n"
+        "}\n";
+
+    const char *no_export =
+        "#define FMT_ALWAYS_INLINE inline\n"
+        "#define FMT_CONSTEXPR constexpr\n"
+        "#define FMT_HAS_BUILTIN(x) 0\n"
+        "namespace core {\n"
+        "constexpr auto is_constant_evaluated(bool v = false) noexcept -> bool { return v; }\n"
+        "}\n"
+        "template <typename Char> class basic_string_view {\n"
+        " private:\n"
+        "  const Char* data_;\n"
+        "  size_t size_;\n"
+        " public:\n"
+        "  using value_type = Char;\n"
+        "  constexpr basic_string_view() noexcept : data_(nullptr), size_(0) {}\n"
+        "  constexpr basic_string_view(const Char* s, size_t n) noexcept : data_(s), size_(n) {}\n"
+        "#if FMT_GCC_VERSION\n"
+        "  FMT_ALWAYS_INLINE\n"
+        "#endif\n"
+        "  FMT_CONSTEXPR basic_string_view(const Char* s) : data_(s), size_(0) {\n"
+        "#if FMT_HAS_BUILTIN(__builtin_strlen) || FMT_GCC_VERSION\n"
+        "    if (std::is_same<Char, char>::value && !core::is_constant_evaluated()) {\n"
+        "      size_ = __builtin_strlen(core::narrow(s));\n"
+        "      return;\n"
+        "    }\n"
+        "#endif\n"
+        "    size_ = core::length(s);\n"
+        "  }\n"
+        "  int compare(const basic_string_view& other) const { return compare_helper(); }\n"
+        "  void swap(basic_string_view& other) { member_swap_helper(); }\n"
+        "};\n"
+        "template <typename Char>\n"
+        "void swap(basic_string_view<Char>& a, basic_string_view<Char>& b) {\n"
+        "  free_swap_helper();\n"
+        "}\n";
+
+    const char *cases[2] = {with_export, no_export};
+    for (int c = 0; c < 2; c++) {
+        CBMFileResult *r = extract(cases[c], CBM_LANG_CPP, "t", "view.h");
+        ASSERT_NOT_NULL(r);
+        ASSERT_TRUE(has_def(r, "Class", "basic_string_view"));
+        ASSERT_TRUE(has_def_qn(r, "t.view.basic_string_view"));
+        ASSERT_FALSE(has_def(r, "Function", "basic_string_view"));
+        ASSERT_TRUE(has_def(r, "Method", "basic_string_view"));
+        ASSERT_TRUE(has_def_qn(r, "t.view.basic_string_view.basic_string_view"));
+        ASSERT_TRUE(has_def(r, "Method", "compare"));
+        ASSERT_TRUE(has_def_qn(r, "t.view.basic_string_view.compare"));
+        ASSERT_FALSE(has_def(r, "Function", "compare"));
+        ASSERT_TRUE(has_def(r, "Method", "swap"));
+        ASSERT_TRUE(has_def_qn(r, "t.view.basic_string_view.swap"));
+        ASSERT_TRUE(has_def(r, "Function", "swap"));
+        ASSERT_TRUE(has_def_qn(r, "t.view.swap"));
+
+        bool member_swap_call_ok = false;
+        bool free_swap_call_ok = false;
+        bool free_swap_moved_into_class = false;
+        for (int i = 0; i < r->calls.count; i++) {
+            const CBMCall *call = &r->calls.items[i];
+            if (!call->callee_name || !call->enclosing_func_qn) {
+                continue;
+            }
+            if (strcmp(call->callee_name, "member_swap_helper") == 0 &&
+                strcmp(call->enclosing_func_qn, "t.view.basic_string_view.swap") == 0) {
+                member_swap_call_ok = true;
+            }
+            if (strcmp(call->callee_name, "free_swap_helper") == 0) {
+                if (strcmp(call->enclosing_func_qn, "t.view.swap") == 0) {
+                    free_swap_call_ok = true;
+                } else if (strcmp(call->enclosing_func_qn, "t.view.basic_string_view.swap") == 0) {
+                    free_swap_moved_into_class = true;
+                }
+            }
+        }
+        ASSERT_TRUE(member_swap_call_ok);
+        ASSERT_TRUE(free_swap_call_ok);
+        ASSERT_FALSE(free_swap_moved_into_class);
+        cbm_free_result(r);
+    }
+    PASS();
+}
+
+/* #3498: fmt's basic_string_view also has a constructor whose FMT_ENABLE_IF(...)
+ * call spans two lines, the first ending in a `//` comment. The expansion puts
+ * the whole call on one line; a comment kept from the argument there hides the
+ * rest of the call, so the preprocessed parse lost the class's later members
+ * too: the template constructor was missing and `compare` stayed a free
+ * Function. */
+TEST(cpp_class_rescued_with_comment_in_multiline_macro_call_issue3498) {
+    const char *src =
+        "#define FMT_ALWAYS_INLINE inline\n"
+        "#define FMT_CONSTEXPR constexpr\n"
+        "#define FMT_HAS_BUILTIN(x) 0\n"
+        "#define FMT_ENABLE_IF(...) enable_if_t<(__VA_ARGS__), int> = 0\n"
+        "template <typename Char> class basic_string_view {\n"
+        " private:\n"
+        "  const Char* data_;\n"
+        "  size_t size_;\n"
+        "\n"
+        " public:\n"
+        "  constexpr basic_string_view() noexcept : data_(nullptr), size_(0) {}\n"
+        "#if FMT_GCC_VERSION\n"
+        "  FMT_ALWAYS_INLINE\n"
+        "#endif\n"
+        "  FMT_CONSTEXPR basic_string_view(const Char* s) : data_(s), size_(0) {\n"
+        "#if FMT_HAS_BUILTIN(__builtin_strlen) || FMT_GCC_VERSION\n"
+        "    if (std::is_same<Char, char>::value && !is_constant_evaluated()) {\n"
+        "      size_ = __builtin_strlen(narrow(s));\n"
+        "      return;\n"
+        "    }\n"
+        "#endif\n"
+        "    size_ = length(s);\n"
+        "  }\n"
+        "  template <\n"
+        "      typename S,\n"
+        "      FMT_ENABLE_IF(is_std_string_like<S>::value&&  //\n"
+        "                        std::is_same<typename S::value_type, Char>::value)>\n"
+        "  constexpr basic_string_view(const S& s) noexcept\n"
+        "      : data_(s.data()), size_(s.size()) {}\n"
+        "  FMT_CONSTEXPR auto compare(basic_string_view other) const -> int {\n"
+        "    return compare_helper(other);\n"
+        "  }\n"
+        "};\n";
+
+    CBMFileResult *r = extract(src, CBM_LANG_CPP, "t", "view.h");
+    ASSERT_NOT_NULL(r);
+    ASSERT_TRUE(has_def(r, "Class", "basic_string_view"));
+    ASSERT_TRUE(has_def_qn(r, "t.view.basic_string_view"));
+    ASSERT_TRUE(has_def(r, "Method", "compare"));
+    ASSERT_TRUE(has_def_qn(r, "t.view.basic_string_view.compare"));
+    ASSERT_FALSE(has_def(r, "Function", "compare"));
+    bool template_ctor = false;
+    for (int i = 0; i < r->defs.count; i++) {
+        const CBMDefinition *d = &r->defs.items[i];
+        if (d->label && strcmp(d->label, "Method") == 0 && d->qualified_name &&
+            strcmp(d->qualified_name, "t.view.basic_string_view.basic_string_view") == 0 &&
+            d->start_line == 28 && d->end_line == 29) {
+            template_ctor = true;
+        }
+    }
+    ASSERT_TRUE(template_ctor);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* #1989: build-system export macros (UE "<MOD>_API", CMake generate_export_header
  * "<lib>_EXPORT") are empty on the real compile line but opaque to tree-sitter,
  * so `class MOD_API Foo` misparses. The preprocessed second pass predefines the
  * conventional export-macro-shaped identifiers found in the file as empty, and
  * the recovery loop adopts the corrected type defs (superseding the raw
  * misparse artifacts). */
+
 TEST(extract_cpp_export_macro_class_recovery_issue1989) {
     CBMFileResult *r = extract("#pragma once\n"
                                "UCLASS()\n"
@@ -16295,6 +16582,501 @@ TEST(extract_c_export_macro_recovery_issue1989) {
                                CBM_LANG_C, "p", "db.c");
     ASSERT_NOT_NULL(r);
     ASSERT_NOT_NULL(find_def(r, "sqlite3_open"));
+    cbm_free_result(r);
+    PASS();
+}
+
+/* ── Namespaces lost after an export-macro class (#3335) ─────────────────── */
+
+typedef struct {
+    const char *label;
+    const char *name;
+    uint32_t line;
+    const char *qn;
+} want_def_t;
+
+/* Every wanted definition is there once, under its QN, and nothing else starts
+ * on its line with its name: no phantom of another label, no second scope. */
+static bool defs_are_exactly(const CBMFileResult *r, const want_def_t *want, size_t n) {
+    bool ok = true;
+    for (size_t i = 0; i < n; i++) {
+        const char *qn = NULL;
+        int count = count_defs_at(r, want[i].label, want[i].name, want[i].line, &qn);
+        int at_site = 0;
+        for (int k = 0; k < r->defs.count; k++) {
+            const CBMDefinition *d = &r->defs.items[k];
+            at_site += d->start_line == want[i].line && strcmp(d->name, want[i].name) == 0;
+        }
+        if (count != 1 || at_site != 1 || strcmp(qn, want[i].qn) != 0) {
+            fprintf(stderr, "  [ns-3335] %s %s L%u: %d def(s) of %d there, last QN %s (want %s)\n",
+                    want[i].label, want[i].name, want[i].line, count, at_site, qn ? qn : "(none)",
+                    want[i].qn);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+/* Every call to `callee`, from either pass, sits in `scope`, and there is one. */
+static bool calls_only_from(const CBMFileResult *r, const char *callee, const char *scope) {
+    int seen = 0;
+    for (int i = 0; i < r->calls.count; i++) {
+        const CBMCall *c = &r->calls.items[i];
+        if (strcmp(c->callee_name, callee) != 0) {
+            continue;
+        }
+        if (!c->enclosing_func_qn || strcmp(c->enclosing_func_qn, scope) != 0) {
+            fprintf(stderr, "  [ns-3335] call %s from %s (want %s)\n", callee,
+                    c->enclosing_func_qn ? c->enclosing_func_qn : "(none)", scope);
+            return false;
+        }
+        seen++;
+    }
+    return seen > 0;
+}
+
+/* Same for the writes to `var`. */
+static bool writes_only_from(const CBMFileResult *r, const char *var, const char *scope) {
+    int seen = 0;
+    for (int i = 0; i < r->rw.count; i++) {
+        const CBMReadWrite *w = &r->rw.items[i];
+        if (strcmp(w->var_name, var) != 0) {
+            continue;
+        }
+        if (!w->enclosing_func_qn || strcmp(w->enclosing_func_qn, scope) != 0) {
+            fprintf(stderr, "  [ns-3335] write %s from %s (want %s)\n", var,
+                    w->enclosing_func_qn ? w->enclosing_func_qn : "(none)", scope);
+            return false;
+        }
+        seen++;
+    }
+    return seen > 0;
+}
+
+/* Both passes resolved the call of `caller` to a def named `name`, to `target`. */
+static bool resolves_only_to(const CBMFileResult *r, const char *caller, const char *name,
+                             const char *target) {
+    int seen[2] = {0, 0};
+    for (int i = 0; i < r->resolved_calls.count; i++) {
+        const CBMResolvedCall *c = &r->resolved_calls.items[i];
+        const char *leaf = strrchr(c->callee_qn, '.');
+        if (strcmp(c->caller_qn, caller) != 0 || !leaf || strcmp(leaf + 1, name) != 0) {
+            continue;
+        }
+        if (strcmp(c->callee_qn, target) != 0) {
+            fprintf(stderr, "  [ns-3335] %s resolved to %s (want %s)\n", caller, c->callee_qn,
+                    target);
+            return false;
+        }
+        seen[c->source_origin == CBM_SOURCE_ORIGIN_PREPROCESSED]++;
+    }
+    return seen[0] > 0 && seen[1] > 0;
+}
+
+/* The raw parse reads both classes as functions, ends `internal` at the first
+ * one and `testing` with it. */
+#define NS3335_CLASSES                               \
+    "namespace testing {\n"                          \
+    "namespace internal {\n"                         \
+    "int Before(int x) { return before_call(x); }\n" \
+    "class GTEST_API_ MatcherBase {\n"               \
+    " public:\n"                                     \
+    "  int Size() const { return size_call(); }\n"   \
+    " private:\n"                                    \
+    "  int size_ = 0;\n"                             \
+    "};\n"                                           \
+    "class GTEST_API_ Second {\n"                    \
+    " public:\n"                                     \
+    "  int Value() { return value_call(); }\n"       \
+    "};\n"                                           \
+    "template <typename T>\n"                        \
+    "int MatcherBindSecond(T x) {\n"                 \
+    "  counter = x;\n"                               \
+    "  return consume(x);\n"                         \
+    "}\n"                                            \
+    "struct Later {\n"                               \
+    "  int field;\n"                                 \
+    "  int Read() { return field_call(field); }\n"   \
+    "};\n"                                           \
+    "int UseLater(Later l) { return MatcherBindSecond(l.field); }\n"
+
+TEST(extract_cpp_export_macro_restores_namespace_issue3335) {
+    CBMFileResult *r = extract(NS3335_CLASSES "}\n"
+                                              "int Outside() { return outside_call(); }\n"
+                                              "}\n",
+                               CBM_LANG_CPP, "p", "g.h");
+    ASSERT_NOT_NULL(r);
+    static const want_def_t want[] = {
+        {"Function", "Before", 3, "p.g.testing.internal.Before"},
+        {"Class", "MatcherBase", 4, "p.g.testing.internal.MatcherBase"},
+        {"Method", "Size", 6, "p.g.testing.internal.MatcherBase.Size"},
+        {"Class", "Second", 10, "p.g.testing.internal.Second"},
+        {"Method", "Value", 12, "p.g.testing.internal.Second.Value"},
+        {"Function", "MatcherBindSecond", 14, "p.g.testing.internal.MatcherBindSecond"},
+        {"Class", "Later", 19, "p.g.testing.internal.Later"},
+        {"Field", "field", 20, "p.g.testing.internal.Later.field"},
+        {"Method", "Read", 21, "p.g.testing.internal.Later.Read"},
+        {"Function", "UseLater", 23, "p.g.testing.internal.UseLater"},
+        {"Function", "Outside", 25, "p.g.testing.Outside"},
+    };
+    ASSERT_TRUE(defs_are_exactly(r, want, sizeof(want) / sizeof(want[0])));
+    for (int i = 0; i < r->defs.count; i++) {
+        const CBMDefinition *d = &r->defs.items[i];
+        if (strcmp(d->name, "Read") == 0 || strcmp(d->name, "field") == 0) {
+            ASSERT_STR_EQ(d->parent_class, "p.g.testing.internal.Later");
+        }
+    }
+    /* What the raw pass recorded follows, callers and targets alike. */
+    ASSERT_TRUE(calls_only_from(r, "consume", "p.g.testing.internal.MatcherBindSecond"));
+    ASSERT_TRUE(calls_only_from(r, "field_call", "p.g.testing.internal.Later.Read"));
+    ASSERT_TRUE(calls_only_from(r, "MatcherBindSecond", "p.g.testing.internal.UseLater"));
+    ASSERT_TRUE(calls_only_from(r, "outside_call", "p.g.testing.Outside"));
+    ASSERT_TRUE(resolves_only_to(r, "p.g.testing.internal.UseLater", "MatcherBindSecond",
+                                 "p.g.testing.internal.MatcherBindSecond"));
+    ASSERT_TRUE(writes_only_from(r, "counter", "p.g.testing.internal.MatcherBindSecond"));
+    cbm_free_result(r);
+    PASS();
+}
+
+/* `testing` holds its own MatcherBindSecond and Later, under the very QNs the
+ * raw parse gave the ones of `internal`: each keeps its members, its calls and
+ * its writes. */
+TEST(extract_cpp_export_macro_keeps_outer_namesakes_issue3335) {
+    CBMFileResult *r =
+        extract(NS3335_CLASSES "}\n"
+                               "int MatcherBindSecond(int x, int y) {\n"
+                               "  outer_counter = y;\n"
+                               "  return outer_consume(x);\n"
+                               "}\n"
+                               "struct Later {\n"
+                               "  int other;\n"
+                               "  int Read() { return outer_field_call(other); }\n"
+                               "};\n"
+                               "int OuterBare(int x) { return MatcherBindSecond(x, 1); }\n"
+                               "int OuterQual(int x) { return internal::MatcherBindSecond(x); }\n"
+                               "namespace internal {\n"
+                               "int Qual(int x) { return testing::MatcherBindSecond(x, 1); }\n"
+                               "}\n"
+                               "}\n",
+                CBM_LANG_CPP, "p", "g.h");
+    ASSERT_NOT_NULL(r);
+    static const want_def_t want[] = {
+        {"Function", "MatcherBindSecond", 14, "p.g.testing.internal.MatcherBindSecond"},
+        {"Class", "Later", 19, "p.g.testing.internal.Later"},
+        {"Field", "field", 20, "p.g.testing.internal.Later.field"},
+        {"Method", "Read", 21, "p.g.testing.internal.Later.Read"},
+        {"Function", "MatcherBindSecond", 25, "p.g.testing.MatcherBindSecond"},
+        {"Class", "Later", 29, "p.g.testing.Later"},
+        {"Field", "other", 30, "p.g.testing.Later.other"},
+        {"Method", "Read", 31, "p.g.testing.Later.Read"},
+    };
+    ASSERT_TRUE(defs_are_exactly(r, want, sizeof(want) / sizeof(want[0])));
+    ASSERT_TRUE(calls_only_from(r, "consume", "p.g.testing.internal.MatcherBindSecond"));
+    ASSERT_TRUE(calls_only_from(r, "outer_consume", "p.g.testing.MatcherBindSecond"));
+    ASSERT_TRUE(calls_only_from(r, "field_call", "p.g.testing.internal.Later.Read"));
+    ASSERT_TRUE(calls_only_from(r, "outer_field_call", "p.g.testing.Later.Read"));
+    ASSERT_TRUE(resolves_only_to(r, "p.g.testing.internal.UseLater", "MatcherBindSecond",
+                                 "p.g.testing.internal.MatcherBindSecond"));
+    ASSERT_TRUE(resolves_only_to(r, "p.g.testing.OuterQual", "MatcherBindSecond",
+                                 "p.g.testing.internal.MatcherBindSecond"));
+    ASSERT_TRUE(resolves_only_to(r, "p.g.testing.OuterBare", "MatcherBindSecond",
+                                 "p.g.testing.MatcherBindSecond"));
+    ASSERT_TRUE(resolves_only_to(r, "p.g.testing.internal.Qual", "MatcherBindSecond",
+                                 "p.g.testing.MatcherBindSecond"));
+    ASSERT_TRUE(writes_only_from(r, "counter", "p.g.testing.internal.MatcherBindSecond"));
+    ASSERT_TRUE(writes_only_from(r, "outer_counter", "p.g.testing.MatcherBindSecond"));
+    cbm_free_result(r);
+    PASS();
+}
+
+/* Here the raw parse has the outer function right, so the inner one's lost QN
+ * is another definition's own. The outer write's offset in the expanded text
+ * lies inside the inner function's bytes of the raw one: it must not follow. */
+TEST(extract_cpp_export_macro_keeps_reopened_outer_issue3335) {
+    CBMFileResult *r = extract("namespace testing {\n"
+                               "namespace internal {\n"
+                               "class GTEST_API_ MatcherBase {  // The expanded text drops "
+                               "this comment, so a byte offset there lands elsewhere here.\n"
+                               " public:\n"
+                               "  int Size() const { return size_call(); }\n"
+                               " private:\n"
+                               "  int size_ = 0;\n"
+                               "};\n"
+                               "int MatcherBindSecond(int x) {\n"
+                               "  counter = x;\n"
+                               "  return consume(x);\n"
+                               "}\n"
+                               "}\n"
+                               "}\n"
+                               "namespace testing {\n"
+                               "int MatcherBindSecond(int x, int y) {\n"
+                               "  outer_counter = y;\n"
+                               "  return outer_consume(x);\n"
+                               "}\n"
+                               "}\n",
+                               CBM_LANG_CPP, "p", "g.h");
+    ASSERT_NOT_NULL(r);
+    static const want_def_t want[] = {
+        {"Class", "MatcherBase", 3, "p.g.testing.internal.MatcherBase"},
+        {"Function", "MatcherBindSecond", 9, "p.g.testing.internal.MatcherBindSecond"},
+        {"Function", "MatcherBindSecond", 16, "p.g.testing.MatcherBindSecond"},
+    };
+    ASSERT_TRUE(defs_are_exactly(r, want, sizeof(want) / sizeof(want[0])));
+    ASSERT_TRUE(calls_only_from(r, "consume", "p.g.testing.internal.MatcherBindSecond"));
+    ASSERT_TRUE(calls_only_from(r, "outer_consume", "p.g.testing.MatcherBindSecond"));
+    ASSERT_TRUE(writes_only_from(r, "counter", "p.g.testing.internal.MatcherBindSecond"));
+    ASSERT_TRUE(writes_only_from(r, "outer_counter", "p.g.testing.MatcherBindSecond"));
+    cbm_free_result(r);
+    PASS();
+}
+
+/* The first-branch projection keeps the export macro, so it misreads the class
+ * and loses the namespaces as the raw parse does. It must not bring either
+ * back, and still recovers the functions only it can read, whose braces are
+ * split across #if branches. */
+TEST(extract_cpp_export_macro_projection_keeps_correction_issue3335) {
+    CBMFileResult *r = extract("#ifndef GUARD_H\n"
+                               "#define GUARD_H\n"
+                               "namespace testing {\n"
+                               "namespace internal {\n"
+                               "class GTEST_API_ MatcherBase {\n"
+                               " public:\n"
+                               "  int Value() { return value_call(); }\n"
+                               " private:\n"
+                               "  int a_ = 0;\n"
+                               "};\n"
+                               "class GTEST_API_ Second {\n"
+                               " public:\n"
+                               "  Second() { init(); }\n"
+                               "};\n"
+                               "int Split(int x) {\n"
+                               "#ifdef HAVE_Y\n"
+                               "  if (x) {\n"
+                               "#else\n"
+                               "  if (!x) {\n"
+                               "#endif\n"
+                               "    split_call();\n"
+                               "  }\n"
+                               "  return x;\n"
+                               "}\n"
+                               "struct Later {\n"
+                               "  int field;\n"
+                               "  int Read() {\n"
+                               "    return field;\n"
+                               "  }\n"
+                               "};\n"
+                               "#ifdef HAVE_X\n"
+                               "int Lost(int x)\n"
+                               "#ifdef HAVE_Y\n"
+                               "{\n"
+                               "  if (x) {\n"
+                               "#else\n"
+                               "{\n"
+                               "  if (!x) {\n"
+                               "#endif\n"
+                               "    lost_call();\n"
+                               "  }\n"
+                               "  return x;\n"
+                               "}\n"
+                               "#endif\n"
+                               "}\n"
+                               "}\n"
+                               "#endif\n",
+                               CBM_LANG_CPP, "p", "g.h");
+    ASSERT_NOT_NULL(r);
+    static const want_def_t want[] = {
+        {"Class", "MatcherBase", 5, "p.g.testing.internal.MatcherBase"},
+        {"Class", "Second", 11, "p.g.testing.internal.Second"},
+        {"Method", "Second", 13, "p.g.testing.internal.Second.Second"},
+        {"Class", "Later", 25, "p.g.testing.internal.Later"},
+        {"Method", "Read", 27, "p.g.testing.internal.Later.Read"},
+    };
+    ASSERT_TRUE(defs_are_exactly(r, want, sizeof(want) / sizeof(want[0])));
+    ASSERT_TRUE(has_def(r, "Function", "Split"));
+    ASSERT_TRUE(has_def(r, "Function", "Lost"));
+    cbm_free_result(r);
+    PASS();
+}
+
+/* The class head sits below its `template <...>` line, where the misread
+ * Function starts, and a base class lends that Function its own name. */
+TEST(extract_cpp_export_macro_template_class_issue3335) {
+    CBMFileResult *r = extract("template <typename T>\n"
+                               "class GTEST_API_ Plain {\n"
+                               " public:\n"
+                               "  int Value() { return plain_call(); }\n"
+                               "};\n"
+                               "template <typename T>\n"
+                               "class GTEST_API_ Derived : public Base<T> {\n"
+                               " public:\n"
+                               "  int Value() { return derived_call(); }\n"
+                               "};\n",
+                               CBM_LANG_CPP, "p", "g.h");
+    ASSERT_NOT_NULL(r);
+    static const want_def_t want[] = {
+        {"Class", "Plain", 2, "p.g.Plain"},
+        {"Method", "Value", 4, "p.g.Plain.Value"},
+        {"Class", "Derived", 7, "p.g.Derived"},
+        {"Method", "Value", 9, "p.g.Derived.Value"},
+    };
+    ASSERT_TRUE(defs_are_exactly(r, want, sizeof(want) / sizeof(want[0])));
+    ASSERT_FALSE(has_def(r, "Function", "Plain"));
+    ASSERT_NULL(find_def(r, "Base"));
+    cbm_free_result(r);
+    PASS();
+}
+
+/* An export macro in the file does not hand scope to the expanded parse. The
+ * raw QN stays where a macro opens the namespace, and where the namespace is
+ * one #if branch's choice. */
+TEST(extract_cpp_export_macro_keeps_raw_scope_unproven_issue3335) {
+    CBMFileResult *r = extract("#define OPEN_NS namespace inner {\n"
+                               "#define CLOSE_NS }\n"
+                               "OPEN_NS\n"
+                               "class LIB_EXPORT_ Exported {\n"
+                               " public:\n"
+                               "  int Value() { return value_call(); }\n"
+                               "};\n"
+                               "int After(int x) { return consume(x); }\n"
+                               "CLOSE_NS\n",
+                               CBM_LANG_CPP, "p", "g.h");
+    ASSERT_NOT_NULL(r);
+    static const want_def_t macro_ns[] = {{"Function", "After", 8, "p.g.After"}};
+    ASSERT_TRUE(defs_are_exactly(r, macro_ns, 1));
+    ASSERT_TRUE(calls_only_from(r, "consume", "p.g.After"));
+    cbm_free_result(r);
+
+    r = extract("#ifndef SINGLE_GC\n"
+                "namespace gc {\n"
+                "#endif\n"
+                "class LIB_EXPORT_ Exported {\n"
+                " public:\n"
+                "  int Value() { return value_call(); }\n"
+                " private:\n"
+                "  int value_ = 0;\n"
+                "};\n"
+                "int After(int x) { return consume(x); }\n"
+                "#ifndef SINGLE_GC\n"
+                "}\n"
+                "#endif\n",
+                CBM_LANG_CPP, "p", "g.h");
+    ASSERT_NOT_NULL(r);
+    static const want_def_t branch_ns[] = {{"Function", "After", 10, "p.g.After"}};
+    ASSERT_TRUE(defs_are_exactly(r, branch_ns, 1));
+    cbm_free_result(r);
+    PASS();
+}
+
+/* A comment beside the macro that opens the namespace does not spell it. */
+TEST(extract_cpp_export_macro_comment_is_no_namespace_issue3335) {
+    CBMFileResult *r = extract("#ifndef NO_WRAP\n"
+                               "#define BEGIN namespace wrap {\n"
+                               "#define END }\n"
+                               "#else\n"
+                               "#define BEGIN\n"
+                               "#define END\n"
+                               "#endif\n"
+                               "BEGIN  // namespace wrap\n"
+                               "class GTEST_API_ Widget {\n"
+                               " public:\n"
+                               "  int Value() { return value_call(); }\n"
+                               "};\n"
+                               "int After(int x) { return consume(x); }\n"
+                               "END  // namespace wrap\n",
+                               CBM_LANG_CPP, "p", "g.h");
+    ASSERT_NOT_NULL(r);
+    static const want_def_t macro_ns[] = {{"Function", "After", 13, "p.g.After"}};
+    ASSERT_TRUE(defs_are_exactly(r, macro_ns, 1));
+    ASSERT_TRUE(calls_only_from(r, "consume", "p.g.After"));
+    cbm_free_result(r);
+
+    /* {the line that opens the namespace, the one that closes it, After's QN} */
+    static const char *const heads[][3] = {
+        {"OPEN /* namespace wrap { */", "CLOSE", "p.g.After"},
+        {"OPEN using namespace wrap;", "CLOSE", "p.g.After"},
+        {"OPEN const char *s = \"namespace wrap {\";", "CLOSE", "p.g.After"},
+        {"  /* { */ namespace /* wrap */ wrap {", "}", "p.g.wrap.After"},
+        {"inline namespace [[deprecated(\"{\")]] wrap // {\n{", "}", "p.g.wrap.After"},
+    };
+    for (size_t i = 0; i < sizeof(heads) / sizeof(heads[0]); i++) {
+        char src[512];
+        snprintf(src, sizeof(src),
+                 "#define OPEN namespace wrap {\n"
+                 "#define CLOSE }\n"
+                 "%s\n"
+                 "class GTEST_API_ Widget {\n"
+                 " public:\n"
+                 "  int Value() { return value_call(); }\n"
+                 "};\n"
+                 "int After(int x) { return consume(x); }\n"
+                 "%s\n",
+                 heads[i][0], heads[i][1]);
+        r = extract(src, CBM_LANG_CPP, "p", "g.h");
+        ASSERT_NOT_NULL(r);
+        const CBMDefinition *after = find_def(r, "After");
+        ASSERT_NOT_NULL(after);
+        ASSERT_STR_EQ(after->qualified_name, heads[i][2]);
+        cbm_free_result(r);
+    }
+    PASS();
+}
+
+/* gtest.h rescues more than 64 definitions: the classes after them still get
+ * their methods. */
+TEST(extract_cpp_export_macro_rescues_past_64_defs_issue3335) {
+    enum { CLASSES = 70, CAP = CLASSES * 80 };
+    static char src[CAP];
+    size_t len = 0;
+    for (int i = 0; i < CLASSES; i++) {
+        len += (size_t)snprintf(
+            src + len, CAP - len,
+            "class GTEST_API_ C%d {\n public:\n  C%d();\n  int M%d() { return %d; }\n};\n", i, i, i,
+            i);
+    }
+    ASSERT_LT(len, (size_t)CAP);
+    CBMFileResult *r = extract(src, CBM_LANG_CPP, "p", "g.h");
+    ASSERT_NOT_NULL(r);
+    ASSERT_TRUE(has_def(r, "Class", "C69"));
+    ASSERT_TRUE(has_def(r, "Method", "M0"));
+    ASSERT_TRUE(has_def(r, "Method", "M69"));
+    cbm_free_result(r);
+    PASS();
+}
+
+/* fmt's core.h: `unsigned(id) < unsigned(...)` reads as a template, the parse
+ * loses a brace and runs the class on to the end of the namespace. The free
+ * functions in that span are none of its methods. */
+TEST(extract_cpp_runaway_class_takes_no_methods_issue3335) {
+    CBMFileResult *r =
+        extract("#ifndef FMT_MODULE\n"
+                "#define FMT_BEGIN_NAMESPACE namespace fmt {\n"
+                "#define FMT_END_NAMESPACE }\n"
+                "#if defined(FMT_LIB_EXPORT)\n"
+                "FMT_BEGIN_NAMESPACE\n"
+                "template <typename Context> class basic_format_args {\n"
+                "  FMT_CONSTEXPR auto get(int id) const -> format_arg {\n"
+                "    if (!is_packed()) {\n"
+                "      if (unsigned(id) < unsigned(max_size())) arg = args_[id];\n"
+                "    }\n"
+                "    if (arg.type_ != detail::type::none_type) arg.value_ = values_[id];\n"
+                "  }\n"
+                "};\n"
+                "FMT_INLINE auto format_to(char (&out)[N], format_string<T...> fmt, T&&... args)\n"
+                "    -> format_to_result {\n"
+                "  return consume(out);\n"
+                "}\n"
+                "inline int arg(int x) { return arg_call(x); }\n"
+                "FMT_END_NAMESPACE\n"
+                "#endif\n"
+                "#endif\n",
+                CBM_LANG_CPP, "p", "g.h");
+    ASSERT_NOT_NULL(r);
+    static const want_def_t want[] = {
+        {"Function", "format_to", 14, "p.g.format_to"},
+        {"Function", "arg", 18, "p.g.arg"},
+    };
+    ASSERT_TRUE(has_def(r, "Class", "basic_format_args"));
+    ASSERT_TRUE(defs_are_exactly(r, want, sizeof(want) / sizeof(want[0])));
     cbm_free_result(r);
     PASS();
 }
@@ -17295,6 +18077,25 @@ TEST(extract_cpp_export_macro_collector_raw_string_unterminated_issue1989) {
     char out[CBM_EXPORT_MACRO_MAX][CBM_EXPORT_MACRO_NAME_MAX];
     int n = cbm_export_macro_candidates(src, (int)strlen(src), out, CBM_EXPORT_MACRO_MAX);
     ASSERT_EQ(n, 0);
+    PASS();
+}
+
+/* #3335: one trailing underscore is part of the shape (googletest's
+ * GTEST_API_); the collected name keeps it, as the define must match the token. */
+TEST(extract_cpp_export_macro_collector_trailing_underscore_issue3335) {
+    const char *src = "class GTEST_API_ A; class LIB_EXPORT_ B; class LIB_IMPORT_ C;\n"
+                      "class LIB_DLLEXPORT_ D; class LIB_DEPRECATED_ E; class UI_API F;\n"
+                      "class GTEST_API_ Again; /* NOTE_API_ */ const char *s = \"TEXT_API_\";\n"
+                      "int GTEST_API__, X_API_, _API_, Mixed_API_, TIMEOUT_MS_, GTEST_API_EXTRA;\n"
+                      "int API_, MAX_SIZE, _;\n";
+    static const char *const want[] = {"GTEST_API_",     "LIB_EXPORT_",     "LIB_IMPORT_",
+                                       "LIB_DLLEXPORT_", "LIB_DEPRECATED_", "UI_API"};
+    char out[CBM_EXPORT_MACRO_MAX][CBM_EXPORT_MACRO_NAME_MAX];
+    int n = cbm_export_macro_candidates(src, (int)strlen(src), out, CBM_EXPORT_MACRO_MAX);
+    ASSERT_EQ(n, 6);
+    for (int i = 0; i < n; i++) {
+        ASSERT_STR_EQ(out[i], want[i]);
+    }
     PASS();
 }
 
@@ -23534,7 +24335,180 @@ TEST(vb_test_file_names) {
     PASS();
 }
 
+/* The full proto name extraction puts on the definition `name`, "" when none. */
+static const char *grpc_service_of(const CBMFileResult *r, const char *name) {
+    for (int i = 0; i < r->defs.count; i++) {
+        const CBMDefinition *def = &r->defs.items[i];
+        for (const char **kv = def->extra_props; kv && kv[0] && kv[1]; kv += 2) {
+            if (strcmp(def->name, name) == 0 && strcmp(kv[0], CBM_PROP_GRPC_SERVICE) == 0) {
+                return kv[1];
+            }
+        }
+    }
+    return "";
+}
+
+TEST(grpc_proto_service_carries_its_package_issue953) {
+    CBMFileResult *r = extract("syntax = \"proto3\";\npackage cart.public.v1;\n"
+                               "message Req {}\n"
+                               "service Cart { rpc Get (Req) returns (Req); }\n",
+                               CBM_LANG_PROTOBUF, "t", "cart.proto");
+    ASSERT_NOT_NULL(r);
+    ASSERT_STR_EQ(grpc_service_of(r, "Cart"), "cart.public.v1.Cart");
+    ASSERT_STR_EQ(grpc_service_of(r, "Req"), "");
+    cbm_free_result(r);
+
+    r = extract("syntax = \"proto3\";\nmessage Req {}\n"
+                "service Cart { rpc Get (Req) returns (Req); }\n",
+                CBM_LANG_PROTOBUF, "t", "cart.proto");
+    ASSERT_NOT_NULL(r);
+    ASSERT_STR_EQ(grpc_service_of(r, "Cart"), "");
+    cbm_free_result(r);
+    PASS();
+}
+
+/* "<service> <method>" of the one go-kit gRPC client `body` makes, "?" for a name
+ * left to another file, "" when the call is not marked. */
+static const char *go_kit_names(const char *import, const char *body) {
+    static char out[256];
+    char source[2048];
+    snprintf(source, sizeof(source),
+             "package web\n\nimport %s\n\n"
+             "const cartService = \"cart.v1.Cart\"\n\n"
+             "var changing = \"cart.v1.Cart\"\n\n%s\n\n"
+             "const getMethod = `Get`\n",
+             import, body);
+    CBMFileResult *r = extract(source, CBM_LANG_GO, "t", "web/page.go");
+    out[0] = '\0';
+    for (int i = 0; r && i < r->calls.count; i++) {
+        const CBMCall *call = &r->calls.items[i];
+        if (call->go_kit_grpc_client) {
+            const char *service = call->args[1].value;
+            const char *method = call->args[2].value;
+            snprintf(out, sizeof(out), "%s %s", service ? service : "?", method ? method : "?");
+        }
+    }
+    cbm_free_result(r);
+    return out;
+}
+
+/* issue #3537: go-kit's grpc.NewClient takes the service and the method as
+ * strings. Only a literal or a constant tells them. */
+TEST(go_kit_grpc_client_names_issue3537) {
+    const char *kit = "grpctransport \"github.com/go-kit/kit/transport/grpc\"";
+    const char *plain = "\"github.com/go-kit/kit/transport/grpc\"";
+    const char *http = "grpctransport \"github.com/go-kit/kit/transport/http\"";
+#define KIT_NEW(args) "grpctransport.NewClient(" args ", enc, dec, Reply{})"
+#define KIT_FN(params, body) "func New(" params ") {\n" body "\n}"
+    ASSERT_STR_EQ(go_kit_names(kit, KIT_FN("conn C", KIT_NEW("conn, \"cart.v1.Cart\", \"Get\""))),
+                  "cart.v1.Cart Get");
+    ASSERT_STR_EQ(go_kit_names(plain, KIT_FN("conn C", "grpc.NewClient(conn, \"cart.v1.Cart\", "
+                                                       "\"Get\", enc, dec, Reply{}).Endpoint()")),
+                  "cart.v1.Cart Get");
+    /* Constants of the file, one declared below; a comment is no argument. */
+    ASSERT_STR_EQ(
+        go_kit_names(kit, KIT_FN("conn C", KIT_NEW("conn, // c\n cartService, getMethod"))),
+        "cart.v1.Cart Get");
+    ASSERT_STR_EQ(go_kit_names(kit, "var client = " KIT_NEW("conn, cartService, \"Get\"")),
+                  "cart.v1.Cart Get");
+    ASSERT_STR_EQ(
+        go_kit_names(kit, KIT_FN("conn C", "const cartService = \"cart.v2.Cart\"\n" KIT_NEW(
+                                               "conn, cartService, \"Get\""))),
+        "cart.v2.Cart Get");
+    /* Names this file does not declare. */
+    ASSERT_STR_EQ(go_kit_names(kit, KIT_FN("conn C", KIT_NEW("conn, otherService, \"Get\""))),
+                  "? Get");
+    ASSERT_STR_EQ(go_kit_names(kit, KIT_FN("conn C", KIT_NEW("conn, names.Cart, \"Get\""))),
+                  "? Get");
+    /* A variable, a parameter, a local that hides the constant, an expression. */
+    ASSERT_STR_EQ(go_kit_names(kit, KIT_FN("conn C", KIT_NEW("conn, changing, \"Get\""))), "");
+    ASSERT_STR_EQ(
+        go_kit_names(kit, KIT_FN("conn C, method string", KIT_NEW("conn, cartService, method"))),
+        "");
+    ASSERT_STR_EQ(
+        go_kit_names(kit, KIT_FN("cartService string", KIT_NEW("conn, cartService, \"Get\""))), "");
+    ASSERT_STR_EQ(go_kit_names(kit, KIT_FN("conn C", "cartService := pick()\n" KIT_NEW(
+                                                         "conn, cartService, \"Get\""))),
+                  "");
+    ASSERT_STR_EQ(go_kit_names(kit, KIT_FN("conn C", "for _, m := range methods {\n" KIT_NEW(
+                                                         "conn, cartService, m") "\n}")),
+                  "");
+    ASSERT_STR_EQ(go_kit_names(kit, KIT_FN("cfg C", KIT_NEW("conn, cfg.Service, \"Get\""))), "");
+    ASSERT_STR_EQ(go_kit_names(kit, KIT_FN("conn C", KIT_NEW("conn, \"cart.\" + v, \"Get\""))), "");
+    ASSERT_STR_EQ(go_kit_names(kit, KIT_FN("conn C", "{\nconst cartService = \"cart.v2.Cart\"\n"
+                                                     "use(cartService)\n}\n" KIT_NEW(
+                                                         "conn, cartService, \"Get\""))),
+                  "");
+    /* NewClient of another package, or of a value that hides the import. */
+    ASSERT_STR_EQ(go_kit_names(http, KIT_FN("conn C", KIT_NEW("conn, \"cart.v1.Cart\", \"Get\""))),
+                  "");
+    ASSERT_STR_EQ(
+        go_kit_names(kit, KIT_FN("grpctransport F", KIT_NEW("conn, \"cart.v1.Cart\", \"Get\""))),
+        "");
+    ASSERT_STR_EQ(go_kit_names(kit, KIT_FN("conn C", "other.NewClient(conn, \"cart.v1.Cart\", "
+                                                     "\"Get\", enc, dec, Reply{})")),
+                  "");
+#undef KIT_FN
+#undef KIT_NEW
+    PASS();
+}
+
+/* A Go constant that is spelled like a proto service carries the name. */
+TEST(go_constant_carries_its_grpc_service_issue3537) {
+    CBMFileResult *r = extract("package names\n\nconst (\n\tCart = \"cart.v1.Cart\"\n"
+                               "\tHost = \"cart.example.com\"\n\tPath = \"/cart.v1.Cart/Get\"\n"
+                               "\tDots = \"cart..Cart\"\n)\n\nvar Changing = \"cart.v1.Cart\"\n",
+                               CBM_LANG_GO, "t", "names/names.go");
+    ASSERT_NOT_NULL(r);
+    ASSERT_STR_EQ(grpc_service_of(r, "Cart"), "cart.v1.Cart");
+    ASSERT_STR_EQ(grpc_service_of(r, "Host"), "");
+    ASSERT_STR_EQ(grpc_service_of(r, "Path"), "");
+    ASSERT_STR_EQ(grpc_service_of(r, "Dots"), "");
+    ASSERT_STR_EQ(grpc_service_of(r, "Changing"), "");
+    cbm_free_result(r);
+    PASS();
+}
+
+/* The service a generated Go client calls is spelled in its file: in the
+ * *_FullMethodName constants, or in Invoke's argument in older output. */
+TEST(grpc_go_client_carries_its_service_issue953) {
+    CBMFileResult *r = extract("package cartpb\n\n"
+                               "const Cart_Get_FullMethodName = \"/cart.public.v1.Cart/Get\"\n\n"
+                               "type CartClient interface {\n\tGet() error\n}\n\n"
+                               "type HttpClient interface {\n\tDo() error\n}\n",
+                               CBM_LANG_GO, "t", "cart_grpc.pb.go");
+    ASSERT_NOT_NULL(r);
+    ASSERT_STR_EQ(grpc_service_of(r, "CartClient"), "cart.public.v1.Cart");
+    ASSERT_STR_EQ(grpc_service_of(r, "HttpClient"), "");
+    cbm_free_result(r);
+
+    /* MiniCart is another service, not Cart in a package. */
+    r = extract("package cartpb\n\n"
+                "type CartClient interface {\n\tGet() error\n}\n\n"
+                "type cartClient struct{ cc conn }\n\n"
+                "func (c *cartClient) Get() error {\n"
+                "\treturn c.cc.Invoke(\"/cart.v1.MiniCart/Get\", \"/cart.v1.Cart/Get\")\n}\n",
+                CBM_LANG_GO, "t", "cart.pb.go");
+    ASSERT_NOT_NULL(r);
+    ASSERT_STR_EQ(grpc_service_of(r, "CartClient"), "cart.v1.Cart");
+    cbm_free_result(r);
+
+    /* Two packages in one file: which one the client calls is not known. */
+    r = extract("package cartpb\n\n"
+                "const a = \"/cart.v1.Cart/Get\"\nconst b = \"/cart.v2.Cart/Get\"\n\n"
+                "type CartClient interface {\n\tGet() error\n}\n",
+                CBM_LANG_GO, "t", "cart.go");
+    ASSERT_NOT_NULL(r);
+    ASSERT_STR_EQ(grpc_service_of(r, "CartClient"), "");
+    cbm_free_result(r);
+    PASS();
+}
+
 SUITE(extraction) {
+    RUN_TEST(grpc_proto_service_carries_its_package_issue953);
+    RUN_TEST(grpc_go_client_carries_its_service_issue953);
+    RUN_TEST(go_kit_grpc_client_names_issue3537);
+    RUN_TEST(go_constant_carries_its_grpc_service_issue3537);
 #ifdef _WIN32
     RUN_TEST(extraction_marker_round_trips_non_ascii_environment_path);
 #endif
@@ -24020,6 +24994,9 @@ SUITE(extraction) {
     RUN_TEST(cpp_nested_and_namespaced_out_of_line_methods_belong_to_their_class);
     RUN_TEST(cpp_namespace_opened_after_many_sibling_blocks_stays_a_function);
     RUN_TEST(cpp_macro_before_a_scoped_return_type_keeps_a_function);
+    RUN_TEST(cpp_parse_uncertain_marks_only_the_definitions_at_a_parse_error);
+    RUN_TEST(cpp_parse_uncertain_marks_an_export_macro_class_and_its_contents);
+    RUN_TEST(cpp_parse_uncertain_marks_a_type_nested_in_a_marked_class);
     RUN_TEST(wolfram_parse);
     RUN_TEST(wolfram_import);
     RUN_TEST(wolfram_nested_def);
@@ -24220,6 +25197,8 @@ SUITE(extraction) {
     RUN_TEST(extract_c_misnested_raw_struct_replaced_by_flat_copy);
     RUN_TEST(extract_cpp_preprocessed_rescue_skips_raw_def_on_same_line);
     RUN_TEST(extract_cpp_rescue_keeps_expanded_class_when_raw_qn_is_taken);
+    RUN_TEST(cpp_class_rescued_with_standalone_macro_in_if_issue3498);
+    RUN_TEST(cpp_class_rescued_with_comment_in_multiline_macro_call_issue3498);
     RUN_TEST(extract_cpp_export_macro_class_recovery_issue1989);
     RUN_TEST(extract_cpp_export_macro_struct_recovery_issue1989);
     RUN_TEST(extract_cpp_export_macro_enum_recovery_issue1989);
@@ -24227,6 +25206,16 @@ SUITE(extraction) {
     RUN_TEST(extract_cpp_export_macro_inline_method_recovery_issue1989);
     RUN_TEST(extract_cpp_export_macro_negative_control_ordinary_caps_issue1989);
     RUN_TEST(extract_c_export_macro_recovery_issue1989);
+    RUN_TEST(extract_cpp_export_macro_restores_namespace_issue3335);
+    RUN_TEST(extract_cpp_export_macro_keeps_outer_namesakes_issue3335);
+    RUN_TEST(extract_cpp_export_macro_keeps_reopened_outer_issue3335);
+    RUN_TEST(extract_cpp_export_macro_projection_keeps_correction_issue3335);
+    RUN_TEST(extract_cpp_export_macro_template_class_issue3335);
+    RUN_TEST(extract_cpp_export_macro_keeps_raw_scope_unproven_issue3335);
+    RUN_TEST(extract_cpp_export_macro_comment_is_no_namespace_issue3335);
+    RUN_TEST(extract_cpp_export_macro_rescues_past_64_defs_issue3335);
+    RUN_TEST(extract_cpp_runaway_class_takes_no_methods_issue3335);
+    RUN_TEST(extract_cpp_export_macro_collector_trailing_underscore_issue3335);
     RUN_TEST(extract_cpp_macro_prefixed_function_names_c1);
     RUN_TEST(extract_cpp_macro_prefixed_lsp_caller_c1);
     RUN_TEST(extract_c_macro_prefixed_function_name_c1);

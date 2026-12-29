@@ -555,6 +555,16 @@ bool cbm_perl_suppress_generic_match(bool is_perl, bool is_method, const char *c
 bool cbm_suppress_weak_member_match(bool enabled, bool is_method, const char *strategy);
 bool cbm_fsharp_suppress_dotnet_member(bool enabled, const char *callee_name, const char *strategy);
 
+/* After an LSP answer that named the caller itself: true when the name
+ * chain's answer (its strategy) is explained by an import, a qualified path,
+ * scope rules or the receiver's declared type, or when the callee is written
+ * as a path that does not start at `Self` (`launchd::status`), so it may
+ * replace that answer. False for a pick by name alone (suffix_match /
+ * unique_name / field_type_hint / fuzzy / same_module) of a bare or
+ * `Self::`-rooted callee, and for no answer. Both resolvers MUST apply it the
+ * same way. Pure; unit-tested in test_registry.c. */
+bool cbm_registry_self_target_fallback_explained(const char *strategy, const char *callee_name);
+
 /* True if `name` is a method of a Python builtin type (str/bytes/list/dict/set/
  * file) or a builtin function seen as an attribute call. A language fact, kept
  * as a sorted table like the Perl builtins. */
@@ -604,6 +614,14 @@ bool cbm_suppress_external_import_shadow(const char *callee_name, const char *st
                                          const char **import_map_keys, int import_map_count,
                                          const CBMHashTable *indexed_packages,
                                          const CBMHashTable *declared_packages);
+
+/* Go: the import path of `package` (a path, or the name the file imports it by)
+ * when no manifest of the project declares it and the import map binds no
+ * package of the project to it. NULL otherwise, and in a tree without
+ * manifests, where a path does not tell. */
+const char *cbm_go_external_import_path(const char *package, const CBMImportArray *file_imports,
+                                        const char **import_map_keys, int import_map_count,
+                                        const CBMHashTable *indexed_packages);
 
 /* Go analog of the TS/JS guard, same failure class: a selector call whose
  * receiver the Go LSP could not type must not be bound by a receiver-blind
@@ -700,6 +718,19 @@ cbm_field_call_policy_t cbm_call_onto_field_policy_from(
     const char *target_label, const char *target_file_path, const char *caller_qn,
     const char *target_qn, const char *strategy);
 
+/* C++/CUDA bare call (`free(p)`) resolved by name alone (`unique_name`,
+ * `suffix_match`) onto a `Method` node (#3475): in C++ a bare call can reach
+ * a class method only from inside that class, a nested class, or a derived
+ * class (a GoogleTest body from its fixture). True (drop) only where every
+ * fact is clean: a free function, a test body with a clean fixture, or a
+ * method of base-less classes found by exact QN, all parsed without error,
+ * none the owner. Every other call keeps its edge. Shared by pass_calls.c and
+ * pass_parallel.c, which MUST call it identically. */
+bool cbm_cpp_suppress_bare_method_call(const cbm_gbuf_t *gbuf, CBMLanguage caller_lang,
+                                       const char *module_qn, const char *callee_text,
+                                       const char *target_label, const char *caller_qn,
+                                       const char *target_qn, const char *strategy);
+
 /* VB.NET member-access reference (`x.Count`, `list.Add(...)` member half)
  * onto a Field: suppressed when the name-only strategy cannot know the
  * receiver's type and the receiver text does not name the candidate's owner.
@@ -750,6 +781,12 @@ bool cbm_call_never_names_data(CBMLanguage lang);
 
 /* Get the label of a qualified name, or NULL if not found. */
 const char *cbm_registry_label_of(const cbm_registry_t *r, const char *qn);
+
+/* Change the label of a registered symbol from `from` to `to`; no-op when it is
+ * absent or carries another label. Adding it again would not do: the first
+ * registration of a QN wins. Call before any resolver reads the registry. */
+void cbm_registry_relabel(cbm_registry_t *r, const char *qualified_name, const char *from,
+                          const char *to);
 bool cbm_registry_scope_judgeable(const cbm_registry_t *r, const char *scope, size_t len,
                                   const char *candidate_qn);
 

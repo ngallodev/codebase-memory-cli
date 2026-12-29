@@ -53,6 +53,13 @@ void cbm_delta_test_set_in_chunk(int paths_per_chunk) {
     g_delta_test_in_chunk =
         paths_per_chunk > 0 && paths_per_chunk <= DELTA_IN_CHUNK ? paths_per_chunk : 0;
 }
+
+/* The next stand-in edge load fails (cbm_delta_load_standin_edges). */
+static bool g_delta_test_fail_standin_load = false;
+
+void cbm_delta_test_fail_standin_load_once(void) {
+    g_delta_test_fail_standin_load = true;
+}
 #endif
 
 /* Paths bound per statement: DELTA_IN_CHUNK, or the test seam's smaller value. */
@@ -333,6 +340,43 @@ int cbm_delta_drop_edgeless(cbm_store_t *store, const char *project, const char 
         " AND NOT EXISTS (SELECT 1 FROM edges e WHERE e.target_id = nodes.id)"
         " AND NOT EXISTS (SELECT 1 FROM edges e WHERE e.source_id = nodes.id)";
     return delta_delete_nodes(db, SQL, project, label, NULL, 0);
+}
+
+/* Run `sql` binding ?1 = project; 0, or CBM_NOT_FOUND. */
+static int delta_exec_project(cbm_store_t *store, const char *project, const char *sql) {
+    sqlite3 *db = cbm_store_get_db(store);
+    sqlite3_stmt *stmt = NULL;
+    if (!db || sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
+        return CBM_NOT_FOUND;
+    }
+    sqlite3_bind_text(stmt, 1, project, CBM_NOT_FOUND, SQLITE_TRANSIENT);
+    int rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    return rc == SQLITE_DONE ? 0 : CBM_NOT_FOUND;
+}
+
+int cbm_delta_unlink_grpc_short_routes(cbm_store_t *store, const char *project) {
+    return delta_exec_project(store, project,
+                              "DELETE FROM edges WHERE project = ?1 AND type = 'HANDLES'"
+                              " AND instr(properties, '\"via\":\"" CBM_GRPC_VIA_NAME "\"') > 0");
+}
+
+int cbm_delta_link_grpc_short_routes(cbm_store_t *store, const char *project) {
+    /* The SQL twin of cbm_pipeline_link_grpc_short_routes. `one` holds the
+     * short names exactly one full Route has. */
+    return delta_exec_project(
+        store, project,
+        "WITH rpc AS MATERIALIZED (SELECT source_id, target_id,"
+        " json_extract(properties, '$.short') AS short FROM edges"
+        " WHERE project = ?1 AND type = 'HANDLES'"
+        " AND (instr(properties, '\"via\":\"proto_rpc\",\"short\":') > 0"
+        " OR instr(properties, '\"via\":\"" CBM_GRPC_VIA_SERVER "\",\"short\":') > 0)),"
+        " one AS MATERIALIZED (SELECT short FROM rpc GROUP BY short"
+        " HAVING COUNT(DISTINCT target_id) = 1)"
+        " INSERT OR IGNORE INTO edges (project, source_id, target_id, type, properties)"
+        " SELECT ?1, rpc.source_id, r.id, 'HANDLES', '{\"via\":\"" CBM_GRPC_VIA_NAME "\"}'"
+        " FROM one JOIN rpc ON rpc.short = one.short"
+        " JOIN nodes r ON r.project = ?1 AND r.qualified_name = one.short");
 }
 
 int cbm_delta_drop_unreferenced(cbm_store_t *store, const char *project, const char *label,
@@ -941,6 +985,43 @@ int cbm_delta_envjoin_base(cbm_store_t *store, const char *project, cbm_envjoin_
 }
 
 typedef struct {
+    CBMArena *arena;
+    cbm_cpp_include_t *items;
+    int count;
+    int cap;
+    bool failed;
+} delta_includes_t;
+
+static void delta_include_row(sqlite3_stmt *st, void *ud) {
+    delta_includes_t *v = ud;
+    const char *from = (const char *)sqlite3_column_text(st, 0);
+    CBMLanguage lang = from ? cbm_language_for_filename(from) : CBM_LANG_COUNT;
+    if (lang != CBM_LANG_CPP && lang != CBM_LANG_CUDA && lang != CBM_LANG_C) {
+        return;
+    }
+    if (!delta_room(v->arena, (void **)&v->items, v->count, &v->cap, sizeof(*v->items))) {
+        v->failed = true;
+        return;
+    }
+    cbm_cpp_include_t inc = {delta_col(v->arena, st, 0), delta_col(v->arena, st, SKIP_ONE)};
+    v->failed = v->failed || !inc.from || !inc.to;
+    v->items[v->count++] = inc;
+}
+
+int cbm_delta_cpp_includes(cbm_store_t *store, const char *project, CBMArena *a,
+                           const cbm_cpp_include_t **out, int *out_count) {
+    delta_includes_t v = {.arena = a};
+    int rc = delta_each_row(store, project,
+                            "SELECT s.file_path, t.file_path FROM edges e"
+                            " JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = e.target_id"
+                            " WHERE e.project = ?1 AND e.type = 'IMPORTS' AND s.label = 'File'",
+                            delta_include_row, &v);
+    *out = v.items;
+    *out_count = v.count;
+    return rc < 0 || v.failed ? CBM_NOT_FOUND : 0;
+}
+
+typedef struct {
     const char *const *paths;
     int path_count;
     bool hit;
@@ -1205,7 +1286,12 @@ int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *g
      * And a VB6 member's kind (CBM_PROP_VB6_MEMBER, #2564): the VB6 call
      * check (vb6_call_fits) reads it to refuse `Left$(s, 3)` an unchanged
      * file's `Property Get Left()`, as a full build does; only VB6 rows carry
-     * the key, so no other proxy changes. */
+     * the key, so no other proxy changes.
+     *
+     * And the proto service of a generated Go client (CBM_PROP_GRPC_SERVICE):
+     * a re-resolved call keys its Route by it (emit_grpc_edge). And the ones a
+     * Go struct serves (CBM_PROP_GRPC_SERVES): a re-parsed file's methods get
+     * their HANDLES by it (create_go_grpc_handles). */
     sqlite3_stmt *stmt = NULL;
     if (sqlite3_prepare_v2(
             db,
@@ -1229,6 +1315,13 @@ int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *g
             " WHEN instr(properties, '\"extension_recv\"') > 0"
             " THEN json_object('extension', json_extract(properties, '$.extension'),"
             " 'extension_recv', json_extract(properties, '$.extension_recv'))"
+            " WHEN instr(properties, '\"" CBM_PROP_GRPC_SERVICE "\"') > 0"
+            " THEN json_object('" CBM_PROP_GRPC_SERVICE "',"
+            " json_extract(properties, '$." CBM_PROP_GRPC_SERVICE "'),"
+            " 'base_classes', json_extract(properties, '$.base_classes'))"
+            " WHEN instr(properties, '\"" CBM_PROP_GRPC_SERVES "\"') > 0"
+            " THEN json_object('" CBM_PROP_GRPC_SERVES "',"
+            " json_extract(properties, '$." CBM_PROP_GRPC_SERVES "'))"
             " WHEN instr(properties, '\"base_classes\"') > 0"
             " THEN json_object('base_classes', json_extract(properties, '$.base_classes'))"
             " WHEN label IN ('Field','Variable','Property') AND file_path LIKE '%.vb'"
@@ -1326,6 +1419,100 @@ int64_t cbm_delta_preseed(cbm_store_t *store, const char *project, cbm_gbuf_t *g
     snprintf(seeded_buf, sizeof(seeded_buf), "%lld", (long long)seeded);
     cbm_log_info("delta.preseed", "proxies", seeded_buf);
     return max_id;
+}
+
+int cbm_delta_load_standin_edges(cbm_store_t *store, const char *project, cbm_gbuf_t *gbuf,
+                                 const int64_t *node_ids, int count) {
+    sqlite3 *db = store ? cbm_store_get_db(store) : NULL;
+    if (!db || !project || !gbuf || (count > 0 && !node_ids)) {
+        return -1;
+    }
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+    if (g_delta_test_fail_standin_load) {
+        g_delta_test_fail_standin_load = false;
+        return -1;
+    }
+#endif
+    int loaded = 0;
+    int chunk = delta_in_chunk();
+    for (int off = 0; off < count; off += chunk) {
+        int n = count - off < chunk ? count - off : chunk;
+        char sql[CBM_SZ_4K];
+        int pos = snprintf(sql, sizeof(sql),
+                           "SELECT source_id, target_id, type FROM edges WHERE project = ?1"
+                           " AND type IN ('INHERITS','IMPLEMENTS','DEFINES_METHOD')"
+                           " AND source_id IN (");
+        for (int i = 0; i < n && pos > 0 && (size_t)pos < sizeof(sql); i++) {
+            pos += snprintf(sql + pos, sizeof(sql) - (size_t)pos, "%s?%d", i ? "," : "",
+                            i + DELTA_BIND_2);
+        }
+        if (pos <= 0 || (size_t)pos + 2 >= sizeof(sql)) {
+            return -1;
+        }
+        snprintf(sql + pos, sizeof(sql) - (size_t)pos, ")");
+        sqlite3_stmt *stmt = NULL;
+        if (sqlite3_prepare_v2(db, sql, CBM_NOT_FOUND, &stmt, NULL) != SQLITE_OK) {
+            return -1;
+        }
+        sqlite3_bind_text(stmt, DELTA_BIND_1, project, CBM_NOT_FOUND, DELTA_SQLITE_TRANSIENT);
+        for (int i = 0; i < n; i++) {
+            sqlite3_bind_int64(stmt, i + DELTA_BIND_2, node_ids[off + i]);
+        }
+        int step_rc;
+        while ((step_rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+            int64_t src = sqlite3_column_int64(stmt, 0);
+            int64_t tgt = sqlite3_column_int64(stmt, 1);
+            const char *type = (const char *)sqlite3_column_text(stmt, 2);
+            /* Both ends must stand in: the purge took every edge of the files
+             * this repair re-creates, so what is left joins kept nodes. */
+            if (type && cbm_gbuf_find_by_id(gbuf, src) && cbm_gbuf_find_by_id(gbuf, tgt) &&
+                cbm_gbuf_insert_standin_edge(gbuf, src, tgt, type) > 0) {
+                loaded++;
+            }
+        }
+        sqlite3_finalize(stmt);
+        if (step_rc != SQLITE_DONE) {
+            return -1;
+        }
+    }
+    return loaded;
+}
+
+int cbm_delta_load_standin_snapshot_edges(const cbm_delta_saved_edge_t *snapshot,
+                                          int snapshot_count, cbm_gbuf_t *gbuf,
+                                          const int64_t *node_ids, int count) {
+    if (!gbuf || (count > 0 && !node_ids) || (snapshot_count > 0 && !snapshot)) {
+        return -1;
+    }
+    if (count == 0 || snapshot_count == 0) {
+        return 0;
+    }
+    CBMHashTable *sources = cbm_ht_create((size_t)count * 2);
+    if (!sources) {
+        return -1;
+    }
+    for (int i = 0; i < count; i++) {
+        const cbm_gbuf_node_t *n = cbm_gbuf_find_by_id(gbuf, node_ids[i]);
+        if (n && n->qualified_name) {
+            cbm_ht_set(sources, n->qualified_name, (void *)n);
+        }
+    }
+    int loaded = 0;
+    for (int i = 0; i < snapshot_count; i++) {
+        const cbm_delta_saved_edge_t *e = &snapshot[i];
+        if (!e->type || !e->source_qn || !e->target_qn ||
+            (strcmp(e->type, "INHERITS") != 0 && strcmp(e->type, "IMPLEMENTS") != 0 &&
+             strcmp(e->type, "DEFINES_METHOD") != 0)) {
+            continue;
+        }
+        const cbm_gbuf_node_t *src = cbm_ht_get(sources, e->source_qn);
+        const cbm_gbuf_node_t *tgt = src ? cbm_gbuf_find_by_qn(gbuf, e->target_qn) : NULL;
+        if (tgt && cbm_gbuf_insert_standin_edge(gbuf, src->id, tgt->id, e->type) > 0) {
+            loaded++;
+        }
+    }
+    cbm_ht_free(sources);
+    return loaded;
 }
 
 /* Patch visitor state: inserts everything above the id watermark. */
@@ -1463,8 +1650,8 @@ static bool delta_edge_recomputed(const delta_patch_ctx_t *ctx, const cbm_gbuf_e
 
 static void delta_patch_edge(const cbm_gbuf_edge_t *edge, void *userdata) {
     delta_patch_ctx_t *ctx = (delta_patch_ctx_t *)userdata;
-    if (ctx->failed) {
-        return;
+    if (ctx->failed || cbm_gbuf_edge_is_standin(ctx->gbuf, edge)) {
+        return; /* a stand-in is a stored edge read back, never a new one */
     }
     int64_t src = delta_remap_get(ctx, edge->source_id);
     int64_t tgt = delta_remap_get(ctx, edge->target_id);

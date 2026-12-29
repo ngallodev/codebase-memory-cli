@@ -3284,11 +3284,27 @@ static const CBMRegisteredFunc *c_lookup_member_depth(CLSPContext *ctx, const ch
         size_t best_shared = 0;
         bool best_in_module = false;
         bool best_origin = false;
+        const char *ns_hints[16];
+        int ns_hint_count = 0;
+        const char *bare_for_ns = c_module_bare_name(ctx, type_qn);
+        if (bare_for_ns && ctx->current_namespace) {
+            size_t ns_at = 0;
+            const char *nq;
+            while (ns_hint_count < 16 && (nq = c_enclosing_ns_qn(ctx, &ns_at, bare_for_ns))) {
+                ns_hints[ns_hint_count++] = nq;
+            }
+        }
         CBMTypeShortIter it;
         cbm_registry_types_by_short_name_chain(ctx->registry, shortn, &it);
         const char *q;
         while ((q = c_short_name_candidate(&it, shortn, type_qn))) {
             size_t shared = cbm_qn_shared_tail(q, type_qn);
+            for (int hi = 0; hi < ns_hint_count; hi++) {
+                size_t ns_shared = cbm_qn_shared_tail(q, ns_hints[hi]);
+                if (ns_shared > shared) {
+                    shared = ns_shared;
+                }
+            }
             bool in_module =
                 ctx->module_qn && strncmp(q, ctx->module_qn, strlen(ctx->module_qn)) == 0;
             bool origin =
@@ -5798,11 +5814,45 @@ static char *c_macro_wrapped_func_name(CLSPContext *ctx, char *func_name, TSNode
     return cbm_arena_sprintf(ctx->arena, "%.*s::%s", (int)(last_sep - func_name), func_name, arg);
 }
 
-static void c_process_function(CLSPContext *ctx, TSNode func_node) {
-    if (ctx->eval_failure)
-        return;
-    if (c_process_configured_test_body(ctx, func_node))
-        return;
+/* The namespace of the definition at `node`: the walk's own, plus the segments
+ * the raw tree lost there and the extraction gave back (#3335). The file's
+ * definitions and calls carry those, and the pipeline joins callers by exact QN. */
+static const char *c_restored_namespace(CLSPContext *ctx, TSNode node) {
+    const char *cur = ctx->current_namespace ? ctx->current_namespace : ctx->module_qn;
+    const CBMScopeMoveArray *moves = ctx->scope_moves;
+    if (!moves || moves->count == 0 || !cur) {
+        return ctx->current_namespace;
+    }
+    uint32_t line = ts_node_start_point(node).row + 1;
+    int lo = 0;
+    int hi = moves->count;
+    while (lo < hi) { /* the first entry that ends at or after `line` */
+        int mid = lo + (hi - lo) / 2;
+        if (moves->items[mid].end_line < line) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == moves->count || moves->items[lo].start_line > line) {
+        return ctx->current_namespace;
+    }
+    const CBMScopeMove *mv = &moves->items[lo];
+    size_t cur_len = strlen(cur);
+    if (strncmp(mv->from, cur, cur_len) != 0 || mv->from[cur_len] != '.') {
+        return ctx->current_namespace; /* already corrected by an enclosing class */
+    }
+    const char *tail = mv->from + cur_len; /* what the namespace holds: ".Class.method" */
+    size_t to_len = strlen(mv->to);
+    size_t tail_len = strlen(tail);
+    if (to_len <= tail_len || strcmp(mv->to + to_len - tail_len, tail) != 0) {
+        return ctx->current_namespace;
+    }
+    const char *ns = cbm_arena_strndup(ctx->arena, mv->to, to_len - tail_len);
+    return ns ? ns : ctx->current_namespace;
+}
+
+static void c_process_function_in_namespace(CLSPContext *ctx, TSNode func_node) {
     TSNode decl = ts_node_child_by_field_name(func_node, "declarator", 10);
     if (ts_node_is_null(decl))
         return;
@@ -6057,6 +6107,17 @@ static void c_process_function(CLSPContext *ctx, TSNode func_node) {
     ctx->enclosing_func_qn = saved_func_qn;
 }
 
+static void c_process_function(CLSPContext *ctx, TSNode func_node) {
+    if (ctx->eval_failure)
+        return;
+    if (c_process_configured_test_body(ctx, func_node))
+        return;
+    const char *saved_ns = ctx->current_namespace;
+    ctx->current_namespace = c_restored_namespace(ctx, func_node);
+    c_process_function_in_namespace(ctx, func_node);
+    ctx->current_namespace = saved_ns;
+}
+
 // ============================================================================
 // Process namespace
 // ============================================================================
@@ -6283,6 +6344,8 @@ static void c_process_namespace(CLSPContext *ctx, TSNode ns_node) {
 // ============================================================================
 
 static void c_process_class(CLSPContext *ctx, TSNode class_node) {
+    const char *saved_ns = ctx->current_namespace;
+    ctx->current_namespace = c_restored_namespace(ctx, class_node);
     const char *saved_class = ctx->enclosing_class_qn;
     const char **saved_tpn = ctx->template_param_names;
     const CBMType **saved_tpd = ctx->template_param_defaults;
@@ -6541,6 +6604,7 @@ static void c_process_class(CLSPContext *ctx, TSNode class_node) {
         }
     }
 
+    ctx->current_namespace = saved_ns;
     ctx->enclosing_class_qn = saved_class;
     ctx->template_param_names = saved_tpn;
     ctx->template_param_defaults = saved_tpd;
@@ -7693,6 +7757,217 @@ void cbm_c_resolve_def_bases(CBMArena *arena, CBMLSPDef *defs, int def_count) {
     cbm_arena_destroy(&tmp);
 }
 
+/* Where `qn` carries its scoped symbol name after `mod` (whole module QN first,
+ * then cbm_fqn_module_symbol_scope_len). NULL when `mod` is not a prefix. */
+static const char *c_scoped_after_module(const char *qn, const char *mod, CBMLanguage lang) {
+    size_t len = mod ? strlen(mod) : 0;
+    if (!qn || len == 0) {
+        return NULL;
+    }
+    if (strncmp(qn, mod, len) != 0 || qn[len] != '.' || qn[len + 1] == '\0') {
+        len = cbm_fqn_module_symbol_scope_len(mod, lang);
+        if (len == 0 || strncmp(qn, mod, len) != 0 || qn[len] != '.' || qn[len + 1] == '\0') {
+            return NULL;
+        }
+    }
+    return qn + len + 1;
+}
+
+/* Decide project-wide declaring-class aliases for C++/CUDA out-of-line methods
+ * (#3476), storing the result on CBMLSPDef.cpp_decl_owner_qn so both the shared
+ * registry (cbm_c_build_cross_registry) and the per-file incremental subset
+ * route (cbm_pxc_prepare_subset_defs) make the exact same decision.
+ *
+ * A Method `d` receives `d->cpp_decl_owner_qn = class_qn` only when:
+ *   1. Its own receiver_type is not already a C++ type in `d`'s module.
+ *   2. Its scoped owner name after def_module_qn does not name a namespace
+ *      seen anywhere in the C++/CUDA defs (avoids aliasing `void util::Log()`
+ *      onto an unrelated `class util`).
+ *   3. That scoped owner name uniquely identifies one C++/CUDA type across all
+ *      defs, with no unplaced type sharing its short name (matching #3490).
+ *   4. Only one defining module defines that method name on that class (avoids
+ *      order-dependent aliasing across platform/test-double implementations). */
+void cbm_c_resolve_out_of_line_methods(CBMLSPDef *defs, int def_count) {
+    if (!defs || def_count <= 0) {
+        return;
+    }
+    bool has_type = false;
+    bool has_method = false;
+    for (int i = 0; i < def_count; i++) {
+        if ((defs[i].lang == CBM_LANG_CPP || defs[i].lang == CBM_LANG_CUDA) && defs[i].label &&
+            strcmp(defs[i].label, "Method") == 0) {
+            defs[i].cpp_decl_owner_qn = NULL;
+            if (defs[i].receiver_type && defs[i].def_module_qn && defs[i].short_name) {
+                has_method = true;
+            }
+        } else if (!has_type && c_base_def_is_cpp_type(&defs[i])) {
+            has_type = true;
+        }
+    }
+    if (!has_type || !has_method) {
+        return;
+    }
+
+    c_base_index_t ix = {cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0),
+                         cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0),
+                         cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0)};
+    CBMHashTable *ns_names = cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0);
+    CBMHashTable *method_claims = cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0);
+    CBMArena tmp;
+    cbm_arena_init(&tmp);
+    bool ok = ix.types && ix.scoped && ix.unplaced && ns_names && method_claims;
+
+    for (int i = 0; ok && i < def_count; i++) {
+        ok = c_base_index_add(&ix, &tmp, &defs[i]);
+    }
+
+    /* Record every non-type enclosing scope prefix across C++/CUDA defs as a
+     * namespace name (e.g. `db` from `proj.a.db.Parser`, `util` from
+     * `proj.a.util.Helper`), so an out-of-line namespace function stored as
+     * Method (`void util::Log() {}`) is never aliased onto a class named
+     * `util`. */
+    for (int i = 0; ok && i < def_count; i++) {
+        const CBMLSPDef *d = &defs[i];
+        if ((d->lang != CBM_LANG_CPP && d->lang != CBM_LANG_CUDA) || !d->qualified_name ||
+            !d->def_module_qn || !d->label) {
+            continue;
+        }
+        bool is_type_or_func = c_base_def_is_cpp_type(d) || strcmp(d->label, "Function") == 0;
+        if (!is_type_or_func) {
+            continue;
+        }
+        const char *scoped = c_scoped_after_module(d->qualified_name, d->def_module_qn, d->lang);
+        if (!scoped) {
+            continue;
+        }
+        const char *mod_end = scoped - 1; /* points to '.' right after module */
+        size_t mod_prefix_len = (size_t)(mod_end - d->qualified_name);
+        for (const char *dot = strchr(scoped, '.'); dot; dot = strchr(dot + 1, '.')) {
+            size_t pref_len = (size_t)(dot - scoped);
+            size_t full_len = mod_prefix_len + 1 + pref_len;
+            char *full = cbm_arena_strndup(&tmp, d->qualified_name, full_len);
+            if (!full) {
+                ok = false;
+                break;
+            }
+            if (!cbm_ht_get(ix.types, full)) {
+                char *ns_key = cbm_arena_strndup(&tmp, scoped, pref_len);
+                if (!ns_key) {
+                    ok = false;
+                    break;
+                }
+                cbm_ht_set(ns_names, ns_key, ns_key);
+            }
+        }
+    }
+
+    /* Sentinel indicating >1 defining module claimed (class_qn, method_name). */
+    static const char k_method_claim_conflict = 1;
+    const void *conflict_val = &k_method_claim_conflict;
+
+    /* Pass 1: track defining-module claims per (declaring_class_qn, short_name). */
+    for (int i = 0; ok && i < def_count; i++) {
+        const CBMLSPDef *d = &defs[i];
+        if ((d->lang != CBM_LANG_CPP && d->lang != CBM_LANG_CUDA) || !d->label ||
+            strcmp(d->label, "Method") != 0 || !d->receiver_type || !d->def_module_qn ||
+            !d->short_name) {
+            continue;
+        }
+        if (cbm_ht_get(ix.types, d->receiver_type)) {
+            continue;
+        }
+        const char *scoped = c_scoped_after_module(d->receiver_type, d->def_module_qn, d->lang);
+        if (!scoped || cbm_ht_get(ns_names, scoped)) {
+            continue;
+        }
+        const c_base_slot_t *slot = (const c_base_slot_t *)cbm_ht_get(ix.scoped, scoped);
+        if (!slot || !slot->qn || slot->other || slot->more ||
+            strcmp(slot->qn, d->receiver_type) == 0) {
+            continue;
+        }
+        const char *short_cls = strrchr(scoped, '.');
+        short_cls = short_cls ? short_cls + 1 : scoped;
+        if (cbm_ht_get(ix.unplaced, short_cls)) {
+            continue;
+        }
+        char *key = cbm_arena_sprintf(&tmp, "%s\x1f%s", slot->qn, d->short_name);
+        if (!key) {
+            ok = false;
+            break;
+        }
+        const void *prev = cbm_ht_get(method_claims, key);
+        if (!prev) {
+            cbm_ht_set(method_claims, key, (void *)d->def_module_qn);
+        } else if (prev != conflict_val && strcmp((const char *)prev, d->def_module_qn) != 0) {
+            cbm_ht_set(method_claims, key, (void *)conflict_val);
+        }
+    }
+
+    /* Pass 2: assign cpp_decl_owner_qn only to unambiguous single-module claims. */
+    for (int i = 0; ok && i < def_count; i++) {
+        CBMLSPDef *d = &defs[i];
+        if ((d->lang != CBM_LANG_CPP && d->lang != CBM_LANG_CUDA) || !d->label ||
+            strcmp(d->label, "Method") != 0 || !d->receiver_type || !d->def_module_qn ||
+            !d->short_name) {
+            continue;
+        }
+        if (cbm_ht_get(ix.types, d->receiver_type)) {
+            continue;
+        }
+        const char *scoped = c_scoped_after_module(d->receiver_type, d->def_module_qn, d->lang);
+        if (!scoped || cbm_ht_get(ns_names, scoped)) {
+            continue;
+        }
+        const c_base_slot_t *slot = (const c_base_slot_t *)cbm_ht_get(ix.scoped, scoped);
+        if (!slot || !slot->qn || slot->other || slot->more ||
+            strcmp(slot->qn, d->receiver_type) == 0) {
+            continue;
+        }
+        const char *short_cls = strrchr(scoped, '.');
+        short_cls = short_cls ? short_cls + 1 : scoped;
+        if (cbm_ht_get(ix.unplaced, short_cls)) {
+            continue;
+        }
+        char *key = cbm_arena_sprintf(&tmp, "%s\x1f%s", slot->qn, d->short_name);
+        if (!key) {
+            break;
+        }
+        const void *claim = cbm_ht_get(method_claims, key);
+        if (claim && claim != conflict_val) {
+            d->cpp_decl_owner_qn = slot->qn;
+        }
+    }
+
+    cbm_ht_free(ix.types);
+    cbm_ht_free(ix.scoped);
+    cbm_ht_free(ix.unplaced);
+    cbm_ht_free(ns_names);
+    cbm_ht_free(method_claims);
+    cbm_arena_destroy(&tmp);
+}
+
+/* Register pre-resolved out-of-line method aliases BEFORE regular defs so that
+ * any inline overload declared in the header itself (registered later, and
+ * thus found first by type_registry.c) is never shadowed. */
+static void c_register_out_of_line_method_aliases(CBMArena *arena, CBMTypeRegistry *reg,
+                                                  const CBMLSPDef *defs, int def_count) {
+    if (!arena || !reg || !defs || def_count <= 0) {
+        return;
+    }
+    for (int i = 0; i < def_count; i++) {
+        const CBMLSPDef *d = &defs[i];
+        if (!d->cpp_decl_owner_qn) {
+            continue;
+        }
+        if (d->lang != CBM_LANG_CPP && d->lang != CBM_LANG_CUDA) {
+            continue;
+        }
+        CBMLSPDef alias = *d;
+        alias.receiver_type = d->cpp_decl_owner_qn;
+        c_register_lsp_defs(arena, reg, "", &alias, 1);
+    }
+}
+
 /* Tier 2: build a project-wide C/C++/CUDA registry ONCE from all defs.
  * Registers both C and C++ stdlibs (C is a subset; harmless overlap)
  * and all C-family defs. Shared READ-ONLY across resolve workers.
@@ -7710,6 +7985,8 @@ CBMTypeRegistry *cbm_c_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, in
     /* Bases resolved project-wide before any type is registered, so every
      * index finalize builds sees the result. */
     cbm_c_resolve_def_bases(arena, defs, def_count);
+    cbm_c_resolve_out_of_line_methods(defs, def_count);
+    c_register_out_of_line_method_aliases(arena, reg, defs, def_count);
     for (int i = 0; i < def_count; i++) {
         CBMLSPDef *d = &defs[i];
         if (d->lang != CBM_LANG_C && d->lang != CBM_LANG_CPP && d->lang != CBM_LANG_CUDA) {
@@ -7726,14 +8003,12 @@ CBMTypeRegistry *cbm_c_build_cross_registry(CBMArena *arena, CBMLSPDef *defs, in
 /* Shared body of the Tier-2 cross entry points. Returns false when the
  * configured owner proof cannot be applied (see c_lsp.h); *status reports a
  * memo or depth failure of the walk (#1527), which dropped the walk's output. */
-static bool c_lsp_cross_with_registry_run(CBMArena *arena, const char *source, int source_len,
-                                          const char *module_qn, bool cpp_mode,
-                                          CBMTypeRegistry *reg, const char **include_paths,
-                                          const char **include_ns_qns, int include_count,
-                                          TSTree *cached_tree, CBMResolvedCallArray *out,
-                                          CBMSourceOrigin source_origin,
-                                          const CBMFileResult *test_owners, bool test_macro_names,
-                                          CBMLSPStatus *status) {
+static bool c_lsp_cross_with_registry_run(
+    CBMArena *arena, const char *source, int source_len, const char *module_qn, bool cpp_mode,
+    CBMTypeRegistry *reg, const char **include_paths, const char **include_ns_qns,
+    int include_count, TSTree *cached_tree, CBMResolvedCallArray *out,
+    CBMSourceOrigin source_origin, const CBMFileResult *test_owners, bool test_macro_names,
+    const CBMScopeMoveArray *scope_moves, CBMLSPStatus *status) {
     *status = CBM_LSP_COMPLETE;
     /* The retained or re-read source is the file on disk; read it the way the
      * per-file extract did (#1546), so the owner digest, the cached tree and
@@ -7771,6 +8046,7 @@ static bool c_lsp_cross_with_registry_run(CBMArena *arena, const char *source, i
     ctx.source_origin = source_origin;
     ctx.test_definition_owners = test_owners;
     ctx.test_macro_names = cpp_mode && test_macro_names;
+    ctx.scope_moves = scope_moves;
     ctx.registry_shared = true; /* Tier-2 shared registry: read-only, see flag doc */
     for (int i = 0; i < include_count; i++) {
         c_lsp_add_include(&ctx, include_paths[i], include_ns_qns[i]);
@@ -7794,17 +8070,19 @@ bool cbm_run_c_lsp_cross_with_registry(CBMArena *arena, const char *source, int 
                                        CBMResolvedCallArray *out) {
     return cbm_run_c_lsp_cross_with_registry_status(
                arena, source, source_len, module_qn, cpp_mode, reg, include_paths, include_ns_qns,
-               include_count, cached_tree, out, cpp_mode) == CBM_LSP_COMPLETE;
+               include_count, cached_tree, out, cpp_mode, NULL) == CBM_LSP_COMPLETE;
 }
 
 CBMLSPStatus cbm_run_c_lsp_cross_with_registry_status(
     CBMArena *arena, const char *source, int source_len, const char *module_qn, bool cpp_mode,
     CBMTypeRegistry *reg, const char **include_paths, const char **include_ns_qns,
-    int include_count, TSTree *cached_tree, CBMResolvedCallArray *out, bool test_macro_names) {
+    int include_count, TSTree *cached_tree, CBMResolvedCallArray *out, bool test_macro_names,
+    const CBMScopeMoveArray *scope_moves) {
     CBMLSPStatus status;
-    (void)c_lsp_cross_with_registry_run(
-        arena, source, source_len, module_qn, cpp_mode, reg, include_paths, include_ns_qns,
-        include_count, cached_tree, out, CBM_SOURCE_ORIGIN_RAW, NULL, test_macro_names, &status);
+    (void)c_lsp_cross_with_registry_run(arena, source, source_len, module_qn, cpp_mode, reg,
+                                        include_paths, include_ns_qns, include_count, cached_tree,
+                                        out, CBM_SOURCE_ORIGIN_RAW, NULL, test_macro_names,
+                                        scope_moves, &status);
     return status;
 }
 
@@ -7819,7 +8097,8 @@ bool cbm_run_c_lsp_cross_with_registry_with_test_owners(
     CBMLSPStatus status;
     bool owners_ok = c_lsp_cross_with_registry_run(
         arena, source, source_len, module_qn, cpp_mode, reg, include_paths, include_ns_qns,
-        include_count, cached_tree, out, source_origin, test_owners, test_macro_names, &status);
+        include_count, cached_tree, out, source_origin, test_owners, test_macro_names,
+        test_owners ? &test_owners->scope_moves : NULL, &status);
     return owners_ok && status == CBM_LSP_COMPLETE;
 }
 
@@ -7830,7 +8109,8 @@ static bool c_lsp_cross_run(CBMArena *arena, const char *source, int source_len,
                             const char **include_paths, const char **include_ns_qns,
                             int include_count, TSTree *cached_tree, CBMResolvedCallArray *out,
                             CBMSourceOrigin source_origin, const CBMFileResult *test_owners,
-                            bool test_macro_names, CBMLSPStatus *status) {
+                            bool test_macro_names, const CBMScopeMoveArray *scope_moves,
+                            CBMLSPStatus *status) {
     *status = CBM_LSP_COMPLETE;
     /* Same bytes as the per-file extract (#1546); see
      * c_lsp_cross_with_registry_run. */
@@ -7851,6 +8131,10 @@ static bool c_lsp_cross_run(CBMArena *arena, const char *source, int source_len,
     if (cpp_mode)
         cbm_cpp_stdlib_register(&reg, arena);
 
+    // Register pre-resolved out-of-line method aliases first so inline header
+    // methods registered below always win plain name lookup.
+    if (cpp_mode)
+        c_register_out_of_line_method_aliases(arena, &reg, defs, def_count);
     // Register all defs (shared helper — def-driven)
     c_register_lsp_defs(arena, &reg, module_qn, defs, def_count);
 
@@ -7886,6 +8170,7 @@ static bool c_lsp_cross_run(CBMArena *arena, const char *source, int source_len,
     ctx.source_origin = source_origin;
     ctx.test_definition_owners = test_owners;
     ctx.test_macro_names = cpp_mode && test_macro_names;
+    ctx.scope_moves = scope_moves;
 
     // Add include mappings
     for (int i = 0; i < include_count; i++) {
@@ -7910,7 +8195,7 @@ bool cbm_run_c_lsp_cross(CBMArena *arena, const char *source, int source_len, co
                          CBMResolvedCallArray *out) {
     return cbm_run_c_lsp_cross_status(arena, source, source_len, module_qn, cpp_mode, defs,
                                       def_count, include_paths, include_ns_qns, include_count,
-                                      cached_tree, out, cpp_mode) == CBM_LSP_COMPLETE;
+                                      cached_tree, out, cpp_mode, NULL) == CBM_LSP_COMPLETE;
 }
 
 CBMLSPStatus cbm_run_c_lsp_cross_status(CBMArena *arena, const char *source, int source_len,
@@ -7918,11 +8203,12 @@ CBMLSPStatus cbm_run_c_lsp_cross_status(CBMArena *arena, const char *source, int
                                         int def_count, const char **include_paths,
                                         const char **include_ns_qns, int include_count,
                                         TSTree *cached_tree, CBMResolvedCallArray *out,
-                                        bool test_macro_names) {
+                                        bool test_macro_names,
+                                        const CBMScopeMoveArray *scope_moves) {
     CBMLSPStatus status;
     (void)c_lsp_cross_run(arena, source, source_len, module_qn, cpp_mode, defs, def_count,
                           include_paths, include_ns_qns, include_count, cached_tree, out,
-                          CBM_SOURCE_ORIGIN_RAW, NULL, test_macro_names, &status);
+                          CBM_SOURCE_ORIGIN_RAW, NULL, test_macro_names, scope_moves, &status);
     return status;
 }
 
@@ -7935,10 +8221,10 @@ bool cbm_run_c_lsp_cross_with_test_owners(CBMArena *arena, const char *source, i
                                           CBMSourceOrigin source_origin,
                                           const CBMFileResult *test_owners, bool test_macro_names) {
     CBMLSPStatus status;
-    bool owners_ok =
-        c_lsp_cross_run(arena, source, source_len, module_qn, cpp_mode, defs, def_count,
-                        include_paths, include_ns_qns, include_count, cached_tree, out,
-                        source_origin, test_owners, test_macro_names, &status);
+    bool owners_ok = c_lsp_cross_run(arena, source, source_len, module_qn, cpp_mode, defs,
+                                     def_count, include_paths, include_ns_qns, include_count,
+                                     cached_tree, out, source_origin, test_owners, test_macro_names,
+                                     test_owners ? &test_owners->scope_moves : NULL, &status);
     return owners_ok && status == CBM_LSP_COMPLETE;
 }
 
