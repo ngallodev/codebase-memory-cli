@@ -6522,6 +6522,185 @@ TEST(objc_implementation) {
     PASS();
 }
 
+static bool objc_has_method_qn(const CBMFileResult *r, const char *parent_qn, const char *name,
+                               const char *qn) {
+    for (int i = 0; i < r->defs.count; i++) {
+        const CBMDefinition *d = &r->defs.items[i];
+        if (strcmp(d->label, "Method") == 0 && d->parent_class &&
+            strcmp(d->parent_class, parent_qn) == 0 && strcmp(d->name, name) == 0 &&
+            strcmp(d->qualified_name, qn) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int objc_count_methods_on(const CBMFileResult *r, const char *parent_qn) {
+    int n = 0;
+    for (int i = 0; i < r->defs.count; i++) {
+        const CBMDefinition *d = &r->defs.items[i];
+        if (strcmp(d->label, "Method") == 0 && d->parent_class &&
+            strcmp(d->parent_class, parent_qn) == 0) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* Build an ObjC @implementation with a single `#if` block containing `count`
+ * methods (each wrapped by tree-sitter-objc in its own child
+ * `implementation_definition`), an optional `#else` branch with `else_count`
+ * methods, and a separate decoy class sharing the last method name. */
+static bool objc_check_if_block_methods(int count, int else_count, const char *nl_even,
+                                        const char *nl_odd, const char *impl_header,
+                                        const char *decoy_header) {
+    if (count <= 0 || else_count < 0) {
+        return false;
+    }
+    size_t cap =
+        (size_t)(count + else_count + 16) * 48 + strlen(impl_header) + strlen(decoy_header);
+    char *buf = malloc(cap);
+    if (!buf) {
+        return false;
+    }
+    size_t pos = 0;
+    int w = snprintf(buf + pos, cap - pos, "@implementation %s%s#if TARGET_OS_IPHONE%s",
+                     impl_header, nl_even, nl_odd);
+    bool ok = (w > 0 && pos + (size_t)w < cap);
+    if (ok) {
+        pos += (size_t)w;
+    }
+    for (int i = 0; i < count && ok; i++) {
+        const char *nl = (i % 2 == 0) ? nl_even : nl_odd;
+        w = snprintf(buf + pos, cap - pos, "- (void)m_%d {}%s", i, nl);
+        ok = (w > 0 && pos + (size_t)w < cap);
+        if (ok) {
+            pos += (size_t)w;
+        }
+    }
+    if (else_count > 0 && ok) {
+        w = snprintf(buf + pos, cap - pos, "#else%s", nl_even);
+        ok = (w > 0 && pos + (size_t)w < cap);
+        if (ok) {
+            pos += (size_t)w;
+        }
+        for (int i = 0; i < else_count && ok; i++) {
+            const char *nl = (i % 2 == 0) ? nl_odd : nl_even;
+            w = snprintf(buf + pos, cap - pos, "- (void)e_%d {}%s", i, nl);
+            ok = (w > 0 && pos + (size_t)w < cap);
+            if (ok) {
+                pos += (size_t)w;
+            }
+        }
+    }
+    if (ok) {
+        w = snprintf(buf + pos, cap - pos,
+                     "#endif%s@end%s@implementation %s%s- (void)m_%d {}%s@end%s", nl_even, nl_odd,
+                     decoy_header, nl_even, count - 1, nl_odd, nl_even);
+        ok = (w > 0 && pos + (size_t)w < cap);
+    }
+    if (!ok) {
+        free(buf);
+        return false;
+    }
+    CBMFileResult *r = extract(buf, CBM_LANG_OBJC, "t", "Widget.m");
+    free(buf);
+    if (!r || r->has_error) {
+        fprintf(stderr, "objc parse error (r=%p)\n", (void *)r);
+        if (r) {
+            cbm_free_result(r);
+        }
+        return false;
+    }
+    int want = count + else_count;
+    int widget_methods = objc_count_methods_on(r, "t.Widget.Widget");
+    int decoy_methods = objc_count_methods_on(r, "t.Widget.Decoy");
+    ok = (widget_methods == want && decoy_methods == 1);
+    if (!ok) {
+        fprintf(stderr,
+                "objc #if methods: widget_methods=%d (want %d), decoy_methods=%d (want 1)\n",
+                widget_methods, want, decoy_methods);
+    }
+    for (int i = 0; i < count && ok; i++) {
+        char name[32];
+        char qn[96];
+        int nw = snprintf(name, sizeof(name), "m_%d", i);
+        int qw = snprintf(qn, sizeof(qn), "t.Widget.Widget.m_%d", i);
+        if (nw <= 0 || (size_t)nw >= sizeof(name) || qw <= 0 || (size_t)qw >= sizeof(qn) ||
+            !objc_has_method_qn(r, "t.Widget.Widget", name, qn)) {
+            fprintf(stderr, "missing method %s\n", qn);
+            ok = false;
+        }
+    }
+    for (int i = 0; i < else_count && ok; i++) {
+        char name[32];
+        char qn[96];
+        int nw = snprintf(name, sizeof(name), "e_%d", i);
+        int qw = snprintf(qn, sizeof(qn), "t.Widget.Widget.e_%d", i);
+        if (nw <= 0 || (size_t)nw >= sizeof(name) || qw <= 0 || (size_t)qw >= sizeof(qn) ||
+            !objc_has_method_qn(r, "t.Widget.Widget", name, qn)) {
+            fprintf(stderr, "missing method %s\n", qn);
+            ok = false;
+        }
+    }
+    if (ok) {
+        char name[32];
+        char qn[96];
+        int nw = snprintf(name, sizeof(name), "m_%d", count - 1);
+        int qw = snprintf(qn, sizeof(qn), "t.Widget.Decoy.m_%d", count - 1);
+        ok = (nw > 0 && (size_t)nw < sizeof(name) && qw > 0 && (size_t)qw < sizeof(qn) &&
+              objc_has_method_qn(r, "t.Widget.Decoy", name, qn));
+    }
+    cbm_free_result(r);
+    return ok;
+}
+
+TEST(objc_impl_methods_past_16_if_block) {
+    /* Exactly 16 fits the old inline worklist; 17 (one past), 12+12 (#if/#else),
+     * mixed LF/CRLF, category @implementation, and 600 methods (multiple stack
+     * doublings) must all keep every method on Widget while leaving Decoy
+     * separate. */
+    ASSERT_TRUE(objc_check_if_block_methods(16, 0, "\n", "\n", "Widget", "Decoy"));
+    ASSERT_TRUE(objc_check_if_block_methods(17, 0, "\n", "\n", "Widget", "Decoy"));
+    ASSERT_TRUE(objc_check_if_block_methods(12, 12, "\n", "\n", "Widget", "Decoy"));
+    ASSERT_TRUE(objc_check_if_block_methods(24, 0, "\r\n", "\n", "Widget", "Decoy"));
+    ASSERT_TRUE(
+        objc_check_if_block_methods(18, 0, "\n", "\n", "Widget (Extras)", "Decoy (Extras)"));
+    ASSERT_TRUE(objc_check_if_block_methods(600, 0, "\n", "\n", "Widget", "Decoy"));
+    /* Negative control: empty #if block produces zero methods and no error. */
+    CBMFileResult *empty = extract("@implementation EmptyIf\n#if TARGET_OS_IPHONE\n#endif\n@end\n",
+                                   CBM_LANG_OBJC, "t", "EmptyIf.m");
+    ASSERT_NOT_NULL(empty);
+    ASSERT_FALSE(empty->has_error);
+    ASSERT_EQ(objc_count_methods_on(empty, "t.EmptyIf.EmptyIf"), 0);
+    cbm_free_result(empty);
+    /* #if / #elif / #else spanning past 16 methods total. */
+    CBMFileResult *elif_r = extract(
+        "@implementation ElifWidget\n"
+        "#if A\n"
+        "- (void)a0 {}\n- (void)a1 {}\n- (void)a2 {}\n- (void)a3 {}\n- (void)a4 {}\n- (void)a5 {}\n"
+        "#elif B\n"
+        "- (void)b0 {}\n- (void)b1 {}\n- (void)b2 {}\n- (void)b3 {}\n- (void)b4 {}\n- (void)b5 {}\n"
+        "#else\n"
+        "- (void)c0 {}\n- (void)c1 {}\n- (void)c2 {}\n- (void)c3 {}\n- (void)c4 {}\n- (void)c5 {}\n"
+        "#endif\n@end\n"
+        "@implementation Decoy\n- (void)c5 {}\n@end\n",
+        CBM_LANG_OBJC, "t", "ElifWidget.m");
+    ASSERT_NOT_NULL(elif_r);
+    ASSERT_FALSE(elif_r->has_error);
+    ASSERT_EQ(objc_count_methods_on(elif_r, "t.ElifWidget.ElifWidget"), 18);
+    ASSERT_EQ(objc_count_methods_on(elif_r, "t.ElifWidget.Decoy"), 1);
+    ASSERT_TRUE(
+        objc_has_method_qn(elif_r, "t.ElifWidget.ElifWidget", "a0", "t.ElifWidget.ElifWidget.a0"));
+    ASSERT_TRUE(
+        objc_has_method_qn(elif_r, "t.ElifWidget.ElifWidget", "b5", "t.ElifWidget.ElifWidget.b5"));
+    ASSERT_TRUE(
+        objc_has_method_qn(elif_r, "t.ElifWidget.ElifWidget", "c5", "t.ElifWidget.ElifWidget.c5"));
+    ASSERT_TRUE(objc_has_method_qn(elif_r, "t.ElifWidget.Decoy", "c5", "t.ElifWidget.Decoy.c5"));
+    cbm_free_result(elif_r);
+    PASS();
+}
+
 /* --- Dart top-level function --- */
 TEST(dart_top_level_function) {
     CBMFileResult *r = extract(
@@ -8380,6 +8559,37 @@ static int count_calls_in_func(CBMFileResult *r, const char *callee, const char 
         }
     }
     return n;
+}
+
+/* #2539: sarama's NewConsumerGroup takes a consumer group ID, never a topic,
+ * so its string argument must not be offered as the call's topic. */
+TEST(go_sarama_consumer_group_id_is_not_a_topic_issue2539) {
+    CBMFileResult *r = extract("package main\n\n"
+                               "import (\n"
+                               "\t\"github.com/IBM/sarama\"\n"
+                               "\tsar \"github.com/Shopify/sarama\"\n"
+                               "\t\"example.com/app/other\"\n"
+                               ")\n\n"
+                               "func run() {\n"
+                               "\tsarama.NewConsumerGroup(nil, \"ledger-group\", nil)\n"
+                               "\tsar.NewConsumerGroupFromClient(\"audit-group\", nil)\n"
+                               "\tother.NewConsumerGroup(nil, \"not-sarama\", nil)\n"
+                               "}\n",
+                               CBM_LANG_GO, "t", "main.go");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    const CBMCall *own = find_call_by_callee(r, "sarama.NewConsumerGroup");
+    const CBMCall *aliased = find_call_by_callee(r, "sar.NewConsumerGroupFromClient");
+    const CBMCall *other = find_call_by_callee(r, "other.NewConsumerGroup");
+    ASSERT_NOT_NULL(own);
+    ASSERT_NOT_NULL(aliased);
+    ASSERT_NOT_NULL(other);
+    ASSERT_NULL(own->first_string_arg);
+    ASSERT_NULL(aliased->first_string_arg);
+    /* A project package's function of that name keeps its argument. */
+    ASSERT_NOT_NULL(other->first_string_arg);
+    cbm_free_result(r);
+    PASS();
 }
 
 /* #3074: Dart writes member access and invocation alike as a `selector` after
@@ -13543,8 +13753,8 @@ TEST(extract_python_bare_call_flags_locally_bound_callee) {
  * An initializer that may alias a function (an identifier, a member access,
  * `x.bind(...)`, a cast or conditional) keeps the guess. Pins both
  * directions, and the whole-scope rule: `lateBound` is declared after the
- * handler that calls it. A shorthand object-pattern name is not a binding
- * occurrence of the walk, so `removeItem` stays unflagged. */
+ * handler that calls it. A shorthand member keeps the name of its producer
+ * rather than the no-definition flag. */
 TEST(extract_tsx_bare_call_flags_locally_bound_callee) {
     CBMFileResult *r =
         extract("import { useCallback, useState } from 'react';\n"
@@ -13595,6 +13805,7 @@ TEST(extract_tsx_bare_call_flags_locally_bound_callee) {
                 CBM_LANG_TSX, "t", "Panel.tsx");
     ASSERT_NOT_NULL(r);
     ASSERT_FALSE(r->has_error);
+    cbm_result_compact(r);
 
     struct {
         const char *callee;
@@ -13632,6 +13843,13 @@ TEST(extract_tsx_bare_call_flags_locally_bound_callee) {
                 continue;
             }
             cases[c].seen++;
+            if (strcmp(cn, "removeItem") == 0) {
+                int producer = r->calls.items[i].js_producer_call;
+                ASSERT_TRUE(producer > 0 && producer <= r->calls.count);
+                ASSERT_STR_EQ(r->calls.items[producer - 1].callee_name, "useStore");
+            } else {
+                ASSERT_EQ(r->calls.items[i].js_producer_call, 0);
+            }
             if (r->calls.items[i].callee_is_locally_bound != cases[c].expect_bound) {
                 printf("  bare-call flag mismatch for %s(): got %d, expected %d\n", cases[c].callee,
                        r->calls.items[i].callee_is_locally_bound ? 1 : 0,
@@ -19175,6 +19393,73 @@ TEST(extract_spill_round_trip_keeps_every_field) {
     PASS();
 }
 
+/* The later declaration binds earlier closures, but not a closer parameter
+ * or a sibling. The factory reference must survive both moves of the array. */
+TEST(extract_js_factory_origin_survives_spill) {
+    ASSERT_LTE(CBM_MAX_CALL_ARGS, INT16_MAX);
+    if (sizeof(void *) == 8) {
+        ASSERT_LTE(sizeof(CBMCall), 88);
+        ASSERT_LTE(sizeof(CBMUsage), 40);
+    }
+    CBMFileResult *r =
+        extract("export function Outer() {\n"
+                "  const before = () => dispatch();\n"
+                "  const { dispatch, other } = useActions();\n"
+                /* Grow the call array after recording the outer producer. */
+                "  a();b();c();d();e();f();g();h();a();b();c();d();e();f();g();h();\n"
+                "  a();b();c();d();e();f();g();h();a();b();c();d();e();f();g();h();\n"
+                "  {const { dispatch } = innerActions(); dispatch();}\n"
+                "  function Param(dispatch) {dispatch();}\n"
+                "  other(); dispatch();\n"
+                "}\n"
+                "export function Sibling() {dispatch();}\n",
+                CBM_LANG_JAVASCRIPT, "t", "caller.js");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    cbm_result_compact(r);
+    char dir[512];
+    snprintf(dir, sizeof(dir), "%s/cbm_factory_XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(dir));
+    cbm_result_spill_t *sp = cbm_result_spill_open(dir, 1, 1);
+    ASSERT_NOT_NULL(sp);
+    ASSERT_TRUE(cbm_result_spill_park(sp, 0, 0, r));
+    r = cbm_result_spill_load(sp, 0);
+    ASSERT_NOT_NULL(r);
+    cbm_result_spill_close(sp);
+    cbm_rmdir(dir);
+    const char *want[] = {"useActions", "innerActions", NULL, "useActions", "useActions", NULL};
+    size_t seen = 0;
+    for (int i = 0; i < r->calls.count; ++i) {
+        const CBMCall *call = &r->calls.items[i];
+        if (strcmp(call->callee_name, "dispatch") && strcmp(call->callee_name, "other"))
+            continue;
+        ASSERT_TRUE(seen < sizeof(want) / sizeof(want[0]));
+        int index = call->js_producer_call;
+        if (want[seen]) {
+            ASSERT_TRUE(index > 0 && index <= r->calls.count);
+            ASSERT_STR_EQ(r->calls.items[index - 1].callee_name, want[seen]);
+        } else {
+            ASSERT_EQ(index, 0);
+        }
+        seen++;
+    }
+    ASSERT_EQ(seen, sizeof(want) / sizeof(want[0]));
+    cbm_free_result(r);
+
+    /* The second walk starts after an unrelated call in the first script. */
+    r = extract("<script>function one(){init();}</script>\n"
+                "<script>function two(){const {run}=load();run();}</script>\n",
+                CBM_LANG_HTML, "t", "page.html");
+    ASSERT_NOT_NULL(r);
+    ASSERT_FALSE(r->has_error);
+    ASSERT_EQ(r->calls.count, 3);
+    ASSERT_STR_EQ(r->calls.items[1].callee_name, "load");
+    ASSERT_STR_EQ(r->calls.items[2].callee_name, "run");
+    ASSERT_EQ(r->calls.items[2].js_producer_call, 2);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* Issue #1611: literal `method:` inside JS/TS `fetch` and `axios` options
  * objects populates CBMCall.http_method with a canonical uppercase verb,
  * ignores dynamic/unknown/shorthand/computed/no-url/ineligible callees, and
@@ -21005,6 +21290,7 @@ SUITE(extraction) {
     RUN_TEST(extract_compact_keeps_every_field_and_shrinks_the_arena);
     RUN_TEST(extract_compact_is_idempotent_and_survives_empty_results);
     RUN_TEST(extract_spill_round_trip_keeps_every_field);
+    RUN_TEST(extract_js_factory_origin_survives_spill);
     RUN_TEST(extract_spill_refuses_below_the_free_disk_floor);
     RUN_TEST(extract_lsp_skipped_file_gets_no_walk);
     RUN_TEST(extract_walk_truncated_when_a_node_budget_is_set);
@@ -21350,9 +21636,11 @@ SUITE(extraction) {
     RUN_TEST(swift_labeled_call_string_arg_issue1892);
     RUN_TEST(objc_interface);
     RUN_TEST(objc_implementation);
+    RUN_TEST(objc_impl_methods_past_16_if_block);
     RUN_TEST(dart_top_level_function);
     RUN_TEST(dart_def_range_covers_body);
     RUN_TEST(dart_member_access_is_not_a_call_issue3074);
+    RUN_TEST(go_sarama_consumer_group_id_is_not_a_topic_issue2539);
     RUN_TEST(rust_enum);
     RUN_TEST(zig_struct);
     RUN_TEST(cpp_function);

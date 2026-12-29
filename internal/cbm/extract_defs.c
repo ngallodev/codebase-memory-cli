@@ -12360,13 +12360,18 @@ static bool member_iter_next(member_iter_t *it, TSNode *out) {
 
 /* Objective-C wraps every @implementation member in an implementation_definition,
  * and a #if/#else block inside @implementation wraps each branch's members in
- * another one: walk those nested wrappers too (worklist, no recursion). */
+ * another one: walk those nested wrappers too (worklist, no recursion). Grow
+ * the worklist through cbm_walk_stack_reserve so a conditional block with more
+ * than 16 methods never silently drops the rest (#2388). */
 static void extract_objc_impl_methods(CBMExtractCtx *ctx, TSNode impl_node, const char *class_qn,
                                       const CBMLangSpec *spec) {
-    TSNode pending[MEMBER_CONDITIONAL_DEPTH_MAX];
+    TSNode inline_pending[MEMBER_CONDITIONAL_DEPTH_MAX];
+    TSNode *pending = inline_pending;
+    int cap = MEMBER_CONDITIONAL_DEPTH_MAX;
     int count = 0;
+    bool alloc_failed = false;
     pending[count++] = impl_node;
-    while (count > 0) {
+    while (count > 0 && !alloc_failed) {
         TSNode cur = pending[--count];
         member_iter_t it;
         member_iter_init(&it, cur, ctx->language, false);
@@ -12377,12 +12382,21 @@ static void extract_objc_impl_methods(CBMExtractCtx *ctx, TSNode impl_node, cons
                 if (!ts_node_is_null(nm)) {
                     push_method_def(ctx, inner, impl_node, class_qn, spec, nm);
                 }
-            } else if (count < MEMBER_CONDITIONAL_DEPTH_MAX &&
-                       strcmp(ts_node_type(inner), "implementation_definition") == 0) {
+            } else if (strcmp(ts_node_type(inner), "implementation_definition") == 0) {
+                if (!cbm_walk_stack_reserve((void **)&pending, &cap, count + 1, sizeof(TSNode),
+                                            inline_pending, "extract_objc_impl_methods")) {
+                    alloc_failed = true;
+                    break;
+                }
                 pending[count++] = inner;
             }
         }
         member_iter_done(&it);
+    }
+    cbm_walk_stack_release(pending, inline_pending);
+    if (alloc_failed) {
+        ctx->result->has_error = true;
+        ctx->result->error_msg = "objc implementation walk: stack allocation failed";
     }
 }
 
@@ -13759,29 +13773,32 @@ static void extract_js_vars(CBMExtractCtx *ctx, TSNode node, CBMArena *a) {
             is_require = is_require_import_call(value, ctx->source, a);
         }
         TSNode vname = ts_node_child_by_field_name(child, TS_FIELD("name"));
-        if (!ts_node_is_null(vname)) {
-            const char *nk = ts_node_type(vname);
-            /* Destructured patterns: emit individual identifiers instead of
-             * the raw "{A, B, C}" text as a single Variable node. */
-            if (strcmp(nk, "object_pattern") == 0 || strcmp(nk, "array_pattern") == 0) {
+        if (ts_node_is_null(vname)) {
+            continue;
+        }
+        const char *nk = ts_node_type(vname);
+        /* Destructured patterns: emit individual identifiers instead of
+         * the raw "{A, B, C}" text as a single Variable node. A flat relative
+         * require binds imports (#3406), like `import {..}`, so it emits none. */
+        if (strcmp(nk, "object_pattern") == 0 || strcmp(nk, "array_pattern") == 0) {
+            if (!cbm_cjs_flat_require_pattern(child, ctx->source)) {
                 extract_destructured_vars(ctx, vname, child, a);
-            } else {
-                /* `const foo = require('./foo')` is an import binding, not a
-                 * definition — extract_imports records local_name="foo". A
-                 * Variable node here shadows call resolution onto the alias
-                 * and orphans the imported callee (#871); ESM `import`
-                 * bindings emit no Variable either. Destructured requires
-                 * keep theirs: the import row only records the module. */
-                if (is_require) {
-                    continue;
-                }
-                int before = ctx->result->defs.count;
-                push_var_def(ctx, cbm_node_text(a, vname, ctx->source), child);
-                if (ctx->result->defs.count > before &&
-                    js_is_axios_create_call(value, ctx->source)) {
-                    js_mark_axios_client(a, &ctx->result->defs.items[before], value, ctx->source);
-                }
             }
+            continue;
+        }
+        /* `const foo = require('./foo')` is an import binding, not a
+         * definition — extract_imports records local_name="foo". A
+         * Variable node here shadows call resolution onto the alias
+         * and orphans the imported callee (#871); ESM `import`
+         * bindings emit no Variable either. Other destructured requires
+         * keep theirs. */
+        if (is_require) {
+            continue;
+        }
+        int before = ctx->result->defs.count;
+        push_var_def(ctx, cbm_node_text(a, vname, ctx->source), child);
+        if (ctx->result->defs.count > before && js_is_axios_create_call(value, ctx->source)) {
+            js_mark_axios_client(a, &ctx->result->defs.items[before], value, ctx->source);
         }
     }
 }
