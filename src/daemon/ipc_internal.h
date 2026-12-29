@@ -119,6 +119,9 @@ void cbm_daemon_ipc_windows_legacy_guard_release_failures_set_for_test(unsigned 
  * filesystem (tmpfs ENOSPC): the socket binds, the record file is created,
  * and only its data write is refused -- exactly the reporter's failure shape. */
 void cbm_daemon_ipc_posix_record_write_failure_set_for_test(int errno_value);
+/* #3188: minimum age, in seconds, before a listener touch rewrites the published
+ * socket's timestamps. Negative restores the production default. */
+void cbm_daemon_ipc_posix_published_socket_refresh_age_set_for_test(long long seconds);
 
 #if defined(CBM_ENABLE_TEST_SEAMS) && !defined(_WIN32)
 /* While non-zero, directory-tree chmod attempts fail with this errno. */
