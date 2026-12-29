@@ -915,12 +915,9 @@ TEST(handles_jaxrs_java_relative_path) {
     PASS();
 }
 
-/* Negative control: the relative-template acceptance is scoped to JAX-RS
- * @Path. A slash-less string on a Spring mapping annotation is still not read
- * as a route path, so the handler keeps the "/" fallback and no "/api/orders"
- * Route node appears. */
-TEST(handles_spring_java_relative_string_not_route) {
-    static const char *routes[] = {"/", NULL};
+/* Relative Spring mapping values compose into the route path. */
+TEST(handles_spring_java_relative_string_as_route) {
+    static const char *routes[] = {"/api/orders", NULL};
     static const EtFile f[] = {{"OrderController.java",
                                 "package com.example;\n\n"
                                 "import org.springframework.web.bind.annotation.RequestMapping;\n"
@@ -3292,7 +3289,7 @@ SUITE(edge_types_probe) {
     RUN_TEST(handles_spring_kotlin);
     RUN_TEST(handles_jaxrs_java);
     RUN_TEST(handles_jaxrs_java_relative_path);
-    RUN_TEST(handles_spring_java_relative_string_not_route);
+    RUN_TEST(handles_spring_java_relative_string_as_route);
     RUN_TEST(handles_spring_java_relative_mapping_issue734);
     RUN_TEST(handles_spring_kotlin_relative_mapping_issue734);
     RUN_TEST(handles_spring_java_non_path_attrs_control_issue734);
