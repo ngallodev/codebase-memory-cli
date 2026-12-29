@@ -2834,8 +2834,11 @@ TEST(daemon_application_programmatic_index_forwards_set_doc_candidates) {
 
 TEST(daemon_application_worker_resource_failure_is_structured_and_not_retried) {
     /* th_mktempdir returns one static buffer: copy the cache path. */
-    char *cache_made = th_mktempdir("cbm_app_worker_resource_cache");
-    char *cache = cache_made ? strdup(cache_made) : NULL;
+    char *cache_created = th_mktempdir("cbm_app_worker_resource_cache");
+    char *cache = cache_created ? strdup(cache_created) : NULL;
+    const char *saved_cache = getenv("CBM_CACHE_DIR");
+    char *saved_cache_copy = saved_cache ? strdup(saved_cache) : NULL;
+    bool cache_env = cache && cbm_setenv("CBM_CACHE_DIR", cache, 1) == 0;
     cbm_config_t *stored_config = cache ? cbm_config_open(cache) : NULL;
     app_fake_worker_context_t fake;
     app_fake_worker_context_init(&fake);
@@ -2870,7 +2873,7 @@ TEST(daemon_application_worker_resource_failure_is_structured_and_not_retried) {
     (void)snprintf(args, sizeof(args),
                    "{\"repo_path\":\"%s\",\"name\":\"DaemonWorkerResourceFixture\"}",
                    root ? root : "");
-    bool setup = cache && stored_config && application && session && root &&
+    bool setup = cache_env && stored_config && application && session && root &&
                  app_test_context_request(root, root, &context, &context_length) &&
                  app_test_tool_request("index_repository", args, &tool, &tool_length);
     uint8_t *response = NULL;
@@ -2907,6 +2910,12 @@ TEST(daemon_application_worker_resource_failure_is_structured_and_not_retried) {
     free(response);
     free(context);
     free(tool);
+    if (saved_cache_copy) {
+        (void)cbm_setenv("CBM_CACHE_DIR", saved_cache_copy, 1);
+    } else {
+        (void)cbm_unsetenv("CBM_CACHE_DIR");
+    }
+    free(saved_cache_copy);
     th_cleanup(root);
     th_cleanup(cache);
     free(root);
@@ -6374,6 +6383,11 @@ TEST(daemon_application_cancellation_between_recovery_attempts_stops_retry) {
 }
 
 TEST(daemon_application_thread_start_failure_rolls_back_job_reservation) {
+    char *cache_created = th_mktempdir("cbm_app_thread_start_cache");
+    char *cache = cache_created ? strdup(cache_created) : NULL;
+    const char *saved_cache = getenv("CBM_CACHE_DIR");
+    char *saved_cache_copy = saved_cache ? strdup(saved_cache) : NULL;
+    bool cache_ready = cache && cbm_setenv("CBM_CACHE_DIR", cache, 1) == 0;
     app_fake_worker_context_t fake;
     app_fake_worker_context_init(&fake);
     atomic_store(&fake.allow_completion, true);
@@ -6386,7 +6400,8 @@ TEST(daemon_application_thread_start_failure_rolls_back_job_reservation) {
         .destroy = app_fake_worker_destroy,
     };
     cbm_daemon_application_config_t config = {.worker_ops = &worker_ops};
-    cbm_daemon_application_t *application = cbm_daemon_application_new(&config);
+    cbm_daemon_application_t *application =
+        cache_ready ? cbm_daemon_application_new(&config) : NULL;
     char root[APP_TEST_PATH_CAP];
     (void)snprintf(root, sizeof(root), "%s/cbm-app-thread-start-XXXXXX", cbm_tmpdir());
     bool root_ok = cbm_mkdtemp(root) != NULL;
@@ -6404,8 +6419,17 @@ TEST(daemon_application_thread_start_failure_rolls_back_job_reservation) {
                       : -1;
     bool stopped = application && cbm_daemon_application_shutdown(application, APP_TEST_TIMEOUT_MS);
     cbm_daemon_application_free(application);
+    if (saved_cache_copy) {
+        (void)cbm_setenv("CBM_CACHE_DIR", saved_cache_copy, 1);
+    } else {
+        (void)cbm_unsetenv("CBM_CACHE_DIR");
+    }
+    free(saved_cache_copy);
     (void)cbm_rmdir(root);
+    th_cleanup(cache);
+    free(cache);
 
+    ASSERT_TRUE(cache_ready);
     ASSERT_TRUE(root_ok);
     ASSERT_LT(failed, 0);
     ASSERT_EQ(active_after_failure, 0);

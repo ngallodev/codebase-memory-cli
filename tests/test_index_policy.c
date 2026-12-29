@@ -708,7 +708,8 @@ TEST(index_policy_rejects_forged_override_and_preserves_serving_index) {
         th_write_file(TH_PATH(repo, "second.py"), "def second():\n    return 2\n") == 0;
     (void)snprintf(args, sizeof(args),
                    "{\"repo_path\":\"%s\",\"name\":\"ResourcePolicyFixture\","
-                   "\"mode\":\"fast\",\"_cbm_index_policy\":{"
+                   "\"mode\":\"fast\",\"_cbm_index_origin\":\"watcher\","
+                   "\"_cbm_index_policy\":{"
                    "\"index_max_files\":\"off\",\"index_max_source_mb\":\"off\"}}",
                    repo);
     char *limited_response =
@@ -721,6 +722,7 @@ TEST(index_policy_rejects_forged_override_and_preserves_serving_index) {
                        strstr(limited_response, "\"unit\":\"files\"") &&
                        strstr(limited_response, "\"retryable\":true") &&
                        strstr(limited_response, "\"serving_index_preserved\":true");
+    bool origin_not_echoed = limited_response && strstr(limited_response, "watcher") == NULL;
     free(limited_response);
 
     cbm_store_t *after_store = cbm_store_open_path_query(db_path);
@@ -763,6 +765,7 @@ TEST(index_policy_rejects_forged_override_and_preserves_serving_index) {
     ASSERT_TRUE(first_indexed);
     ASSERT_TRUE(configured);
     ASSERT_TRUE(contract_ok);
+    ASSERT_TRUE(origin_not_echoed);
     ASSERT_TRUE(generation_preserved);
     ASSERT_TRUE(cross_repo_unaffected);
     PASS();

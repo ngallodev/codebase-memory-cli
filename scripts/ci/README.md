@@ -15,7 +15,7 @@ A verified Linux-only release can be published directly to GitHub as a prereleas
 | `generate-sbom.py` | The release SPDX SBOM (vendored versions reviewable here, diffable by vendoring PRs — was inline YAML). | `release.yml` |
 | `require-all-green.sh` | Validate job results against the selected lane set. | `tests/test_lane_gate_contract.sh` |
 | `select-lanes.sh` | Map changed paths to test lanes and CodeQL scope. | `scripts/test-impact/replay-selector.sh`, `codeql-retrace-vendored.sh` |
-| `test-impact-shadow.sh` | Compare graph-based test impact with the lane selection for a change. | Standalone analysis |
+| `windows-crash-dumps.sh` | Arm Windows Error Reporting minidumps for `test-runner.exe` and print dump diagnostics on failure; the probe is covered by `tests/test_windows_crash_dumps_contract.sh`. | `_test.yml` (manual/reusable workflow) |
 | `verify-shard-union.sh` | Prove sharded test legs lost nothing: shard count agreement, indices 1..n, identical suite lists, union of slices == full list (was inline YAML). No manifests is green only when the lane selection holds no test leg. | `_test.yml` shard-completeness |
 | `prepare-release-candidates.sh` | Strip one linker output into the target's single candidate form (stripped; the Windows binary carries a VERSIONINFO + manifest resource from `src/platform/windows/`, which strip keeps), finalize signatures, composition-check it without execution, and record its hash. | `_build.yml`, local artifact smoke |
 | `stage-release-candidates.py` | Admit three candidate artifacts and three stripped binaries by default, or two and two for Linux-only releases, each artifact with exactly the stripped form, into the content-addressed VirusTotal scan set. | `_build.yml` |

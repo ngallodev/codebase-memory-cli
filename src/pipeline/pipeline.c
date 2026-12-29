@@ -1945,7 +1945,7 @@ static char *resolve_db_path(const cbm_pipeline_t *p) {
     }
 
     const char *cache_dir = cbm_resolve_cache_dir();
-    cache_dir = cache_dir ? cache_dir : cbm_tmpdir();
+    cache_dir = cache_dir ? cache_dir : cbm_shared_tmpdir();
     if (!cache_dir || !p->project_name) {
         return NULL;
     }
