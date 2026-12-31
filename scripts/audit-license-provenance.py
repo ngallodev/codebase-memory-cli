@@ -52,11 +52,10 @@ FORKS = {  # self-maintained forks: vendored LICENSE must match the original ups
     # css: our named-query and custom-variant fork (#3234) of the pin we vendored before;
     # same routing rule as arkts -- upstream's MIT verbatim, byte-verified.
     "css": ("tree-sitter/tree-sitter-css", "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f"),
-    # dotenv: not a fork; routed here by its license row (MANIFEST.md has no pin
-    # column for it). Compared at the commit we vendored, where parser.c,
-    # scanner.c and LICENSE are byte-identical; upstream's later year bump
-    # (b76a31794041, 2026-12-21) is not the grant we vendored under.
-    "dotenv": ("pnx/tree-sitter-dotenv", "bed97e448a70be12842e8c55672cbaf8dd5e5a39"),
+    # dotenv: the source was vendored at bed97e448a70, then its MIT notice was
+    # refreshed from b76a31794041 for the 2024-2026 copyright line. Pin the
+    # current vendored notice so the provenance check verifies that exact text.
+    "dotenv": ("pnx/tree-sitter-dotenv", "b76a31794041ce42fa6a76dc6c6fb4c9eef4094a"),
     # haskell: our escaped-char-literal fork (#2547) of the pin we vendored before;
     # same routing rule as arkts -- upstream's MIT verbatim, byte-verified.
     "haskell": ("tree-sitter/tree-sitter-haskell", "7fa19f195803a77855f036ee7f49e4b22856e338"),
@@ -375,7 +374,7 @@ def main():
     workers = max(1, int(os.environ.get("CBM_PROVENANCE_WORKERS", "16")))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
-            pool.submit(check_upstream, directory, repo, pinned, exact): key
+            pool.submit(check_upstream, key, directory, repo, pinned, exact): key
             for key, directory, repo, pinned, exact in checks
         }
         for future in as_completed(futures):
