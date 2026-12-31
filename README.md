@@ -359,6 +359,20 @@ codebase-memory-cli config set watcher_enabled false
 codebase-memory-cli config reset auto_index
 ```
 
+`index_resource_profile` defaults to `off` and accepts `off`, `balanced`, or
+`strict`. The six individual resource settings also default to `off`; an
+explicit value, including `off`, replaces that dimension of a selected
+profile. `index_max_rss_mb` cannot exceed 80% of detected host memory: a higher
+explicit value is lowered to that ceiling and logged. Exceeding an effective
+limit fails the complete index attempt rather
+than publishing a partial graph, and an existing serving index is preserved.
+`index_status` reports the latest physical indexing attempt after the first
+recorded attempt, and does not add a `freshness` string. While that attempt is
+failed or cancelled, the graph-answering tools attach a
+`last_index_attempt_failed` notice so a rebuild that failed in the background
+cannot go unnoticed. The notice does not claim the graph is stale. See
+[Index resource limits](docs/INDEX_RESOURCE_LIMITS.md).
+
 Important environment variables include:
 
 | Variable | Purpose |

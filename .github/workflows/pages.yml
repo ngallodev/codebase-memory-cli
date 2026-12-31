@@ -25,6 +25,8 @@ concurrency:
 
 jobs:
   deploy:
+    # A fork usually has no Pages site, so configure-pages fails there; skip it.
+    if: github.event.repository.fork == false
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -34,7 +36,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: ./docs
       - id: deployment

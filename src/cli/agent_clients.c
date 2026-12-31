@@ -61,6 +61,8 @@ static const cbm_agent_client_profile_t agent_profiles[CBM_AGENT_CLIENT_COUNT] =
      "agentty"},
     {CBM_AGENT_CLIENT_MINIMAX_CODE, "minimax-code", "MiniMax Code", CBM_AGENT_STABLE,
      CBM_AGENT_CAP_INSTRUCTIONS | CBM_AGENT_CAP_SKILL, false, "mcode"},
+    {CBM_AGENT_CLIENT_ROVO, "rovo", "Rovo CLI", CBM_AGENT_STABLE,
+     CBM_AGENT_CAP_INSTRUCTIONS | CBM_AGENT_CAP_SKILL | CBM_AGENT_CAP_AGENT, false, "rovo"},
 };
 
 size_t cbm_agent_client_count(void) {
@@ -628,6 +630,8 @@ static int agent_client_marker_path(cbm_agent_client_id_t id,
         return agent_join_path(path_out, path_out_size, options->home_dir, ".gitlab/duo");
     case CBM_AGENT_CLIENT_ROVO_DEV:
         return agent_join_path(path_out, path_out_size, options->home_dir, ".rovodev");
+    case CBM_AGENT_CLIENT_ROVO:
+        return agent_join_path(path_out, path_out_size, options->home_dir, ".rovo");
     case CBM_AGENT_CLIENT_AMP:
         return agent_join_path(path_out, path_out_size, options->home_dir, ".config/amp");
     case CBM_AGENT_CLIENT_DEVIN:

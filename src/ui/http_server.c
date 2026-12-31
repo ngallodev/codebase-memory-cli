@@ -436,7 +436,7 @@ static void db_path_for_project(const char *project, char *buf, size_t bufsz) {
     }
     const char *dir = cbm_resolve_cache_dir();
     if (!dir) {
-        dir = cbm_tmpdir();
+        dir = cbm_shared_tmpdir();
     }
     snprintf(buf, bufsz, "%s/%s.db", dir, project);
 }
@@ -650,7 +650,7 @@ static bool ui_log_import_legacy(sqlite3 *db, const char *cache);
 static sqlite3 *activity_db_locked(void) {
     char path[CBM_SZ_2K];
     const char *cache = cbm_resolve_cache_dir();
-    int n = snprintf(path, sizeof(path), "%s/activity.db", cache ? cache : "");
+    int n = snprintf(path, sizeof(path), "%s/" CBM_ACTIVITY_DB_FILENAME, cache ? cache : "");
     if (!cache || !*cache || n < 0 || (size_t)n >= sizeof(path))
         return NULL;
     if (strcmp(path, g_activity_path)) {
@@ -909,7 +909,7 @@ static void handle_agent_events(cbm_http_conn_t *c, const cbm_http_req_t *req, b
 bool cbm_ui_log_file_path(char *out, size_t outsz) {
     const char *dir = cbm_resolve_cache_dir();
     if (!dir || dir[0] == '\0')
-        dir = cbm_tmpdir();
+        dir = cbm_shared_tmpdir();
     int n = snprintf(out, outsz, "%s/logs/ui.log", dir);
     return n > 0 && (size_t)n < outsz;
 }
@@ -2154,7 +2154,8 @@ static void handle_project_health(cbm_http_conn_t *c, const cbm_http_req_t *req,
 
 /* ── Handle GET /api/layout ───────────────────────────────────── */
 
-/* Find distinct target_project values from CROSS_* edges in a store.
+/* Find distinct target_project values from CROSS_* edges in a store; an edge
+ * with several far ends names them all in `targets`.
  * Writes up to max_out project names (heap-allocated). Returns count. */
 static int find_cross_repo_targets(cbm_store_t *store, const char *project, char **out,
                                    int max_out) {
@@ -2165,9 +2166,11 @@ static int find_cross_repo_targets(cbm_store_t *store, const char *project, char
     sqlite3_stmt *s = NULL;
     if (sqlite3_prepare_v2(
             db,
-            "SELECT DISTINCT json_extract(properties, '$.target_project') FROM edges "
-            "WHERE project = ?1 AND type LIKE 'CROSS_%' "
-            "AND json_extract(properties, '$.target_project') IS NOT NULL",
+            "SELECT json_extract(properties, '$.target_project') AS target FROM edges "
+            "WHERE project = ?1 AND type LIKE 'CROSS_%' AND target IS NOT NULL "
+            "UNION SELECT json_extract(t.value, '$.target_project') "
+            "FROM edges e, json_each(e.properties, '$.targets') t "
+            "WHERE e.project = ?1 AND e.type LIKE 'CROSS_%'",
             -1, &s, NULL) != SQLITE_OK) {
         return 0;
     }
@@ -2512,14 +2515,19 @@ static void handle_layout(cbm_http_conn_t *c, const cbm_http_req_t *req) {
                                    "FROM edges e JOIN nodes n "
                                    "  ON n.id = e.target_id AND n.project = e.project "
                                    "WHERE e.project = ?1 AND e.type LIKE 'CROSS_%' "
-                                   "  AND json_extract(e.properties, '$.target_project') = ?2 "
+                                   "  AND (json_extract(e.properties, '$.target_project') = ?2 "
+                                   "    OR EXISTS (SELECT 1 FROM json_each(e.properties, "
+                                   "      '$.targets') t WHERE json_extract(t.value, "
+                                   "      '$.target_project') = ?2)) "
                                    "  AND n.qualified_name IS NOT NULL",
                                    -1, &eq, NULL) == SQLITE_OK) {
                 sqlite3_bind_text(eq, 1, project, -1, SQLITE_STATIC);
                 sqlite3_bind_text(eq, 2, linked[li], -1, SQLITE_STATIC);
 
                 sqlite3_stmt *lookup = NULL;
-                sqlite3_prepare_v2(lp_db, "SELECT id FROM nodes WHERE qualified_name = ?1 LIMIT 1",
+                sqlite3_prepare_v2(lp_db,
+                                   "SELECT id FROM nodes WHERE project = ?2 "
+                                   "AND qualified_name = ?1 LIMIT 1",
                                    -1, &lookup, NULL);
 
                 while (sqlite3_step(eq) == SQLITE_ROW) {
@@ -2532,6 +2540,7 @@ static void handle_layout(cbm_http_conn_t *c, const cbm_http_req_t *req) {
                     sqlite3_reset(lookup);
                     sqlite3_clear_bindings(lookup);
                     sqlite3_bind_text(lookup, 1, qn, -1, SQLITE_STATIC);
+                    sqlite3_bind_text(lookup, 2, linked[li], -1, SQLITE_STATIC);
                     if (sqlite3_step(lookup) != SQLITE_ROW) {
                         continue;
                     }

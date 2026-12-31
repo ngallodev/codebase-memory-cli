@@ -8,8 +8,10 @@ This page documents the configuration and persisted runtime files used by `codeb
 |---|---|---|---|
 | Global custom extension mapping | `$XDG_CONFIG_HOME/codebase-memory-cli/config.json` | JSON | Falls back to `~/.config/codebase-memory-cli/config.json` when `XDG_CONFIG_HOME` is unset. |
 | Per-project custom extension mapping | `{repo_root}/.codebase-memory.json` | JSON | Overrides conflicting global `extra_extensions` entries. |
+| Per-project public URL paths | `{repo_root}/.codebase-memory.json` | JSON | `public_paths`: path prefixes that a proxy replaces. Used by cross-repo runs. |
 | CLI-managed runtime settings | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/_config.db` | SQLite | Written by `codebase-memory-cli config set/reset`. |
 | Legacy UI settings | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/config.json` | JSON | Fallback for `ui_enabled` and `ui_port` when unset in `_config.db`. |
+| Latest indexing attempt | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/status/<project>.json` | JSON | Owner-private, atomically replaced status used by `index_status`. |
 | Daemon operation log | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/logs/cbm-daemon.log` | Structured log | Durable daemon lifecycle, watcher/indexing, UI, resource, and error events. |
 | Admission conflict log | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/logs/daemon-conflicts.ndjson` | NDJSON | Exact-build, ABI, and canonical-cache conflicts. |
 | Activation log | `${CBM_CACHE_DIR:-~/.cache/codebase-memory-cli}/logs/activation-events.ndjson` | NDJSON | Install/update/uninstall activation progress and outcomes. |
@@ -61,6 +63,38 @@ Notes:
 - Unknown language names are skipped.
 - Missing files are ignored.
 - If the same extension appears in both files, the per-project file wins.
+
+### Public paths behind a proxy
+
+A service often sits behind a proxy that removes a part of the path: callers use `/api/cart/v1/items`, and the service has the route `/v1/items`. The service can say so in its own `.codebase-memory.json`:
+
+```json
+{
+  "public_paths": {
+    "/api/cart/": "/"
+  }
+}
+```
+
+A cross-repo run (`index_repository` with `mode="cross-repo-intelligence"`) then also links calls of `/api/cart/v1/items` to that route. The `CROSS_HTTP_CALLS` edge has the prefix that was used in its `public_path` property.
+
+Notes:
+
+- Both sides start with `/` and have no control characters; other entries are skipped. When a key is there twice, the first one counts. A prefix ends where a path segment does: `/api/cart/` does not cover `/api/cartoon/1`.
+- The setting is used only when no project of the run has a route with the called path as it is. When one has, such as a gateway with its own route for `POST /api/cart/v1/items`, the call links to that project only.
+- When several prefixes fit a call, the longest one decides. If two projects of the run have the same prefix, neither gets a link by it.
+- The file is read when the cross-repo run starts, so a change needs a new run, not a new index.
+- The global config has no such key.
+
+The response of the run lists what is wrong with the settings in `warnings`, the first 20 of them (`warnings_total` has the number when there are more). The log has the same ones. Each has a `code`, the `project`, the `path`, and, when two are involved, `other_project` and `other_path`:
+
+| Code | Meaning |
+|------|---------|
+| `public_paths_not_an_object` | The setting is not a JSON object. |
+| `public_path_invalid` | An entry is skipped: not two paths that start with `/`, or a control character in them. |
+| `public_path_repeated` | A project has the same prefix twice; the first one counts. |
+| `public_path_claimed_twice` | Two projects have the same prefix; neither gets a link by it. |
+| `public_path_goes_first` | A call fits prefixes of two projects; `path` is the longer one and decides, `other_path` is left out. |
 
 ## 2. CLI-Managed Runtime Settings
 
@@ -130,6 +164,17 @@ not the same as the internal `CBM_MEM_BUDGET_MB` allocation budget. Total
 duration is independent of the existing 15-minute no-log-progress timeout. See
 [Index resource limits](INDEX_RESOURCE_LIMITS.md) for counting, validation, and
 error-response details.
+
+After the first physical indexing attempt for a project, `index_status` adds
+`last_index_attempt`. It does not add a `freshness` string. A dirty tree is
+never treated as evidence of freshness or staleness, and checkout freshness is
+left to its own object. `delete_project` also removes a matching attempt
+record when no database was published.
+
+While the recorded attempt is `failed` or `cancelled`, the graph-answering
+tools also attach a `last_index_attempt_failed` notice. It says the last
+rebuild failed and that the published graph may be missing later changes; it
+does not claim the graph is stale. A completed rebuild clears it.
 
 ### `ignore_worktrees`
 

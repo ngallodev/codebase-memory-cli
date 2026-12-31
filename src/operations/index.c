@@ -247,7 +247,10 @@ static char *index_args_with_string(const char *args_json, const char *key, cons
 bool cbm_index_operation_policy_add_to_args(yyjson_mut_doc *doc, yyjson_mut_val *root,
                                             const cbm_index_resource_policy_t *policy) {
     yyjson_mut_val *encoded = doc && root && policy ? yyjson_mut_obj(doc) : NULL;
-    bool valid = encoded != NULL;
+    bool valid = encoded &&
+                 yyjson_mut_obj_add_strcpy(doc, encoded, CBM_INDEX_CONFIG_RESOURCE_PROFILE,
+                                           cbm_index_policy_profile_name(policy)) &&
+                 yyjson_mut_obj_add_uint(doc, encoded, "override_mask", policy->override_mask);
     for (size_t index = 0; valid && index < cbm_index_policy_key_count(); index++) {
         const char *key = cbm_index_policy_key_at(index);
         char value[CBM_SZ_64];
@@ -264,18 +267,25 @@ bool cbm_index_policy_from_internal_args(const char *args_json, cbm_index_resour
     yyjson_val *encoded =
         root && yyjson_is_obj(root) ? yyjson_obj_get(root, INDEX_WORKER_POLICY_KEY) : NULL;
     if (!encoded || !yyjson_is_obj(encoded) ||
-        yyjson_obj_size(encoded) != cbm_index_policy_key_count()) {
+        yyjson_obj_size(encoded) != cbm_index_policy_key_count() + 2U) {
         yyjson_doc_free(doc);
         (void)snprintf(error, error_size, "missing or incomplete trusted worker policy");
         return false;
     }
     cbm_index_policy_init(policy);
-    bool valid = true;
+    yyjson_val *profile = yyjson_obj_get(encoded, CBM_INDEX_CONFIG_RESOURCE_PROFILE);
+    bool valid = profile && yyjson_is_str(profile) &&
+                 cbm_index_policy_set_profile(policy, yyjson_get_str(profile), error, error_size);
+    yyjson_val *override_mask = yyjson_obj_get(encoded, "override_mask");
+    valid = valid && override_mask && yyjson_is_uint(override_mask);
     for (size_t index = 0; valid && index < cbm_index_policy_key_count(); index++) {
         const char *key = cbm_index_policy_key_at(index);
         yyjson_val *value = yyjson_obj_get(encoded, key);
         valid = value && yyjson_is_str(value) &&
                 cbm_index_policy_set(policy, key, yyjson_get_str(value), error, error_size);
+    }
+    if (valid) {
+        policy->override_mask = yyjson_get_uint(override_mask);
     }
     yyjson_doc_free(doc);
     if (!valid && error && error_size > 0 && error[0] == '\0') {

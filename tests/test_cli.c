@@ -2810,6 +2810,235 @@ TEST(cli_install_dir_and_skip_config_stage_first_install_safely) {
     PASS();
 }
 
+/* #3337: a user-owned symlink in the install-dir path (the common "~/.local
+ * lives on another volume" layout) made 0.13.0 stage the candidate through an
+ * activation transaction that refuses symlink components, surfacing as a bare
+ * "activation transaction I/O failed". The installer must resolve a
+ * home-rooted --dir before the transaction sees it; the real-path run below
+ * is the non-symlinked control. */
+TEST(cli_install_stages_binary_through_symlinked_install_dir) {
+#ifndef _WIN32
+    char tmpdir[512];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-install-symlink-XXXXXX");
+    if (!cbm_mkdtemp(tmpdir)) {
+        FAIL("cbm_mkdtemp failed");
+    }
+    (void)chmod(tmpdir, 0700);
+
+    char real_local[640];
+    char real_bin[768];
+    char link_home[640];
+    char link_local[768];
+    char link_bin[896];
+    char real_target[1024];
+    char cache_dir[640];
+    char probe_dir[640];
+    char probe_copy[768];
+    char probe_src[1024];
+
+    snprintf(real_local, sizeof(real_local), "%s/vol/local", tmpdir);
+    snprintf(real_bin, sizeof(real_bin), "%s/bin", real_local);
+    snprintf(link_home, sizeof(link_home), "%s/home", tmpdir);
+    snprintf(link_local, sizeof(link_local), "%s/.local", link_home);
+    snprintf(link_bin, sizeof(link_bin), "%s/bin", link_local);
+    snprintf(real_target, sizeof(real_target), "%s/codebase-memory-cli", real_bin);
+    snprintf(cache_dir, sizeof(cache_dir), "%s/cache", tmpdir);
+
+    ASSERT_EQ(test_mkdirp(real_bin), 0);
+    ASSERT_EQ(chmod(real_bin, 0700), 0);
+    ASSERT_EQ(test_mkdirp(link_home), 0);
+    ASSERT_EQ(chmod(link_home, 0700), 0);
+    ASSERT_EQ(test_mkdirp(cache_dir), 0);
+    ASSERT_EQ(chmod(cache_dir, 0700), 0);
+    ASSERT_EQ(symlink(real_local, link_local), 0);
+
+    /* Private source image: a group-writable build dir would be refused by
+     * the source-side activation check for reasons unrelated to this bug. */
+    snprintf(probe_dir, sizeof(probe_dir), "%s/probe", tmpdir);
+    ASSERT_EQ(test_mkdirp(probe_dir), 0);
+    ASSERT_EQ(chmod(probe_dir, 0700), 0);
+    snprintf(probe_copy, sizeof(probe_copy), "%s/codebase-memory-cli", probe_dir);
+    ASSERT_TRUE(th_image_probe_path(probe_src, sizeof(probe_src)));
+    ASSERT_EQ(cbm_clone_or_copy_file(probe_src, probe_copy), 0);
+    ASSERT_EQ(chmod(probe_copy, 0700), 0);
+
+    char *old_home = NULL;
+    char *old_cache = NULL;
+    cli_activation_save_env(&old_home, &old_cache);
+    const char *shell = getenv("SHELL");
+    char *old_shell = shell ? strdup(shell) : NULL;
+    cbm_setenv("HOME", link_home, 1);
+    cbm_setenv("CBM_CACHE_DIR", cache_dir, 1);
+    cbm_setenv("SHELL", "/bin/zsh", 1);
+    cbm_cli_set_self_path_override_for_test(probe_copy);
+
+    cli_activation_fake_t fake = {.mutation_reserve_result = 1};
+    cbm_cli_activation_ops_t ops = cli_activation_fake_ops(&fake);
+    cbm_cli_set_activation_ops_for_test(&ops);
+
+    char control_arg[1024];
+    snprintf(control_arg, sizeof(control_arg), "--dir=%s", real_bin);
+    char *control_argv[] = {"--force", "--skip-config", "--yes", control_arg};
+    int control_rc = cli_test_cmd_install(4, control_argv);
+    struct stat target_status;
+    bool control_published =
+        control_rc == 0 && stat(real_target, &target_status) == 0 && S_ISREG(target_status.st_mode);
+
+    char symlink_arg[1024];
+    snprintf(symlink_arg, sizeof(symlink_arg), "--dir=%s", link_bin);
+    char *symlink_argv[] = {"--force", "--skip-config", "--yes", symlink_arg};
+    int symlink_rc = cli_test_cmd_install(4, symlink_argv);
+    bool symlink_published =
+        symlink_rc == 0 && stat(real_target, &target_status) == 0 && S_ISREG(target_status.st_mode);
+
+    /* First install: the leaf bin/ does not exist yet, so the canonicalizer
+     * must resolve the symlinked ancestor and re-attach the missing part. */
+    char fresh_local[640];
+    char fresh_link[768];
+    char fresh_bin[896];
+    char fresh_target[1024];
+    snprintf(fresh_local, sizeof(fresh_local), "%s/vol/fresh", tmpdir);
+    ASSERT_EQ(test_mkdirp(fresh_local), 0);
+    ASSERT_EQ(chmod(fresh_local, 0700), 0);
+    snprintf(fresh_link, sizeof(fresh_link), "%s/.local-fresh", link_home);
+    ASSERT_EQ(symlink(fresh_local, fresh_link), 0);
+    snprintf(fresh_bin, sizeof(fresh_bin), "%s/bin", fresh_link);
+    snprintf(fresh_target, sizeof(fresh_target), "%s/bin/codebase-memory-cli", fresh_local);
+    char fresh_arg[1024];
+    snprintf(fresh_arg, sizeof(fresh_arg), "--dir=%s", fresh_bin);
+    char *fresh_argv[] = {"--force", "--skip-config", "--yes", fresh_arg};
+    int fresh_rc = cli_test_cmd_install(4, fresh_argv);
+    bool fresh_published =
+        fresh_rc == 0 && stat(fresh_target, &target_status) == 0 && S_ISREG(target_status.st_mode);
+
+    cbm_cli_set_activation_ops_for_test(NULL);
+    cbm_cli_set_self_path_override_for_test(NULL);
+    cbm_set_auto_answer_for_test(0);
+    if (old_shell) {
+        cbm_setenv("SHELL", old_shell, 1);
+    } else {
+        cbm_unsetenv("SHELL");
+    }
+    free(old_shell);
+    cli_activation_restore_env(old_home, old_cache);
+    test_rmdir_r(tmpdir);
+
+    ASSERT_TRUE(control_published);
+    ASSERT_TRUE(symlink_published);
+    ASSERT_TRUE(fresh_published);
+#endif
+    PASS();
+}
+
+/* #3337 round trip: install and uninstall through a symlinked ~/.local. Only
+ * the transaction sees the resolved directory. The agent config and the PATH
+ * line keep naming ~/.local/bin, and uninstall, which matches its owned entries
+ * by that same logical path, removes both the config entry and the binary. A
+ * config naming the resolved path would survive uninstall. */
+TEST(cli_install_uninstall_roundtrip_through_symlinked_local) {
+#ifndef _WIN32
+    char tmpdir[512];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-install-symlink-rt-XXXXXX");
+    if (!cbm_mkdtemp(tmpdir)) {
+        FAIL("cbm_mkdtemp failed");
+    }
+    (void)chmod(tmpdir, 0700);
+
+    char real_local[640];
+    char real_target[1024];
+    char home[640];
+    char link_local[768];
+    char link_bin[896];
+    char link_target[1024];
+    char cache_dir[640];
+    char codex_dir[768];
+    char instructions_path[896];
+    char skill_path[896];
+    char zshrc[768];
+    char probe_dir[640];
+    char probe_copy[768];
+    char probe_src[1024];
+    snprintf(real_local, sizeof(real_local), "%s/vol/local", tmpdir);
+    snprintf(real_target, sizeof(real_target), "%s/bin/codebase-memory-cli", real_local);
+    snprintf(home, sizeof(home), "%s/home", tmpdir);
+    snprintf(link_local, sizeof(link_local), "%s/.local", home);
+    snprintf(link_bin, sizeof(link_bin), "%s/bin", link_local);
+    snprintf(link_target, sizeof(link_target), "%s/codebase-memory-cli", link_bin);
+    snprintf(cache_dir, sizeof(cache_dir), "%s/cache", tmpdir);
+    snprintf(codex_dir, sizeof(codex_dir), "%s/.codex", home);
+    snprintf(instructions_path, sizeof(instructions_path), "%s/AGENTS.md", codex_dir);
+    snprintf(skill_path, sizeof(skill_path), "%s/.agents/skills/codebase-memory-cli/SKILL.md",
+             home);
+    snprintf(zshrc, sizeof(zshrc), "%s/.zshrc", home);
+
+    /* bin/ does not exist behind the link yet: the default first install. */
+    ASSERT_EQ(test_mkdirp(real_local), 0);
+    ASSERT_EQ(chmod(real_local, 0700), 0);
+    ASSERT_EQ(test_mkdirp(codex_dir), 0);
+    ASSERT_EQ(chmod(home, 0700), 0);
+    ASSERT_EQ(test_mkdirp(cache_dir), 0);
+    ASSERT_EQ(chmod(cache_dir, 0700), 0);
+    ASSERT_EQ(symlink(real_local, link_local), 0);
+
+    snprintf(probe_dir, sizeof(probe_dir), "%s/probe", tmpdir);
+    ASSERT_EQ(test_mkdirp(probe_dir), 0);
+    ASSERT_EQ(chmod(probe_dir, 0700), 0);
+    snprintf(probe_copy, sizeof(probe_copy), "%s/codebase-memory-cli", probe_dir);
+    ASSERT_TRUE(th_image_probe_path(probe_src, sizeof(probe_src)));
+    ASSERT_EQ(cbm_clone_or_copy_file(probe_src, probe_copy), 0);
+    ASSERT_EQ(chmod(probe_copy, 0700), 0);
+
+    const char *const env_names[] = {"HOME", "CBM_CACHE_DIR", "CODEX_HOME", "PATH", "SHELL"};
+    char *saved_env[sizeof(env_names) / sizeof(env_names[0])];
+    for (size_t i = 0U; i < sizeof(env_names) / sizeof(env_names[0]); i++) {
+        saved_env[i] = save_test_env(env_names[i]);
+        cbm_unsetenv(env_names[i]);
+    }
+    cbm_setenv("HOME", home, 1);
+    cbm_setenv("CBM_CACHE_DIR", cache_dir, 1);
+    cbm_setenv("PATH", tmpdir, 1);
+    cbm_setenv("SHELL", "/bin/zsh", 1);
+    cbm_cli_set_self_path_override_for_test(probe_copy);
+    cli_activation_fake_t fake = {.mutation_reserve_result = 1};
+    cbm_cli_activation_ops_t ops = cli_activation_fake_ops(&fake);
+    cbm_cli_set_activation_ops_for_test(&ops);
+
+    char *install_argv[] = {"--clients=codex", "--yes"};
+    int install_rc = cli_test_cmd_install(2, install_argv);
+    struct stat state;
+    bool published = install_rc == 0 && stat(real_target, &state) == 0 && S_ISREG(state.st_mode);
+    bool integrations_installed =
+        stat(instructions_path, &state) == 0 && stat(skill_path, &state) == 0;
+    char *text = read_test_file_alloc(zshrc);
+    bool path_logical = text && strstr(text, link_bin) && !strstr(text, "/vol/local");
+    free(text);
+
+    char *uninstall_argv[] = {"uninstall", "--yes"};
+    int uninstall_rc = cli_test_cmd_uninstall(2, uninstall_argv);
+    bool binary_removed = lstat(link_target, &state) != 0 && lstat(real_target, &state) != 0;
+    text = read_test_file_alloc(instructions_path);
+    bool instructions_removed = !text || !strstr(text, "codebase-memory-cli");
+    free(text);
+    bool integrations_removed = instructions_removed && stat(skill_path, &state) != 0;
+
+    cbm_cli_set_activation_ops_for_test(NULL);
+    cbm_cli_set_self_path_override_for_test(NULL);
+    cbm_set_auto_answer_for_test(0);
+    for (size_t i = 0U; i < sizeof(env_names) / sizeof(env_names[0]); i++) {
+        restore_test_env(env_names[i], saved_env[i]);
+    }
+    test_rmdir_r(tmpdir);
+
+    ASSERT_EQ(install_rc, 0);
+    ASSERT_TRUE(published);
+    ASSERT_TRUE(integrations_installed);
+    ASSERT_TRUE(path_logical);
+    ASSERT_EQ(uninstall_rc, 0);
+    ASSERT_TRUE(binary_removed);
+    ASSERT_TRUE(integrations_removed);
+#endif
+    PASS();
+}
 #ifndef _WIN32
 TEST(cli_install_candidate_verification_names_execution_failure) {
     char tmpdir[256];
@@ -7781,6 +8010,7 @@ TEST(cli_supported_agent_surfaces_match_installers) {
         "Kimi Code CLI",
         "GitLab Duo CLI",
         "Rovo Dev CLI",
+        "Rovo CLI",
         "Amp",
         "Devin CLI / Local",
         "Tabnine",
@@ -7799,10 +8029,11 @@ TEST(cli_supported_agent_surfaces_match_installers) {
         "agentty",
         "MiniMax Code",
     };
-    ASSERT_EQ(sizeof(required_agents) / sizeof(required_agents[0]), 47U);
+    ASSERT_EQ(sizeof(required_agents) / sizeof(required_agents[0]), 48U);
     /* The table-driven registry must carry agentty too. */
     ASSERT_NOT_NULL(cbm_agent_client_by_stable_id("agentty"));
     ASSERT_NOT_NULL(cbm_agent_client_by_stable_id("minimax-code"));
+    ASSERT_NOT_NULL(cbm_agent_client_by_stable_id("rovo"));
 
     char *data = read_test_file_alloc("README.md");
     if (!data)
@@ -10027,6 +10258,50 @@ TEST(cli_openclaw_resolves_active_json5_workspace) {
     PASS();
 }
 
+TEST(cli_rovo_cli_uses_cli_context_under_rovo_home) {
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-rovo-cli-context-XXXXXX");
+    if (!cbm_mkdtemp(tmpdir))
+        FAIL("cbm_mkdtemp failed");
+
+    const char *const env_names[] = {"HOME", "PATH"};
+    char *saved_env[2];
+    for (size_t i = 0U; i < 2U; i++) {
+        saved_env[i] = save_test_env(env_names[i]);
+        cbm_unsetenv(env_names[i]);
+    }
+    char root[512], instructions[640], skill[768];
+    snprintf(root, sizeof(root), "%s/.rovo", tmpdir);
+    snprintf(instructions, sizeof(instructions), "%s/AGENTS.md", root);
+    snprintf(skill, sizeof(skill), "%s/skills/codebase-memory-cli/SKILL.md", root);
+    ASSERT_EQ(test_mkdirp(root), 0);
+    cbm_setenv("HOME", tmpdir, 1);
+    cbm_setenv("PATH", tmpdir, 1);
+
+    const char *personal = "# Personal Rovo CLI guidance\n";
+    ASSERT_EQ(write_test_file(instructions, personal), 0);
+    int install_rc = cbm_install_agent_configs(tmpdir, "/opt/codebase-memory-cli", false, false);
+    char *installed = read_test_file_alloc(instructions);
+    struct stat state;
+    bool installed_cli_context = install_rc == 0 && installed && strstr(installed, personal) &&
+                                 strstr(installed, "codebase-memory-cli search") &&
+                                 stat(skill, &state) == 0;
+    free(installed);
+
+    char *argv[] = {"uninstall", "--yes"};
+    int uninstall_rc = cli_test_cmd_uninstall(2, argv);
+    char *after = read_test_file_alloc(instructions);
+    bool cleaned =
+        uninstall_rc == 0 && after && strcmp(after, personal) == 0 && stat(skill, &state) != 0;
+    free(after);
+    for (size_t i = 0U; i < 2U; i++)
+        restore_test_env(env_names[i], saved_env[i]);
+    test_rmdir_r(tmpdir);
+    if (!installed_cli_context || !cleaned)
+        FAIL("Rovo CLI must receive and remove owned CLI context under ~/.rovo");
+    PASS();
+}
+
 TEST(cli_codex_respects_codex_home) {
     char tmpdir[256];
     snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-codex-home-XXXXXX");
@@ -10356,6 +10631,117 @@ TEST(cli_install_skills_refreshes_stale_released_skill_issue2936) {
     PASS();
 }
 
+/* sha256 of the skill each release installed: `skill_content` of
+ * src/cli/cli.c at the release tag, macros expanded, in the order of the
+ * installer's table of released texts. The installer refreshes or removes
+ * only a copy it finds byte for byte in that table, so a frozen text edited
+ * by accident turns every untouched copy of its release into a file that
+ * counts as user-edited and is never updated again. */
+static const struct {
+    const char *releases;
+    const char *sha256;
+} cli_released_skill_digests[] = {
+    {"v0.6.0 through v0.9.0", "182bc7a066c96ead8cfb47c5e3845f0fb11f4107b438a21b7129b268c95d4efe"},
+    {"v0.9.1-rc.1", "31f82e5a3c5dc79d71a42989053878f0eee8300c4f151e194bbe61c5a705525a"},
+    {"v0.10.0 through v0.10.2", "41865ec0bcd87d8dd10047130f397a71221139bf18a66002903492d1535d1bbe"},
+    {"v0.10.3 through v0.11.0", "8efe4aa10efa92b52148cce5840abac552b92e5dc3af567e5d167a5e33624db1"},
+    {"fork CLI skill before query guidance",
+     "9660fd4aee745a380a0297d4710c4f2486ee47e4ce10438982387dcd0e5987f4"},
+    {"fork CLI skill before coverage and trace",
+     "23e79fa179926cc0d0c18d64374652ebe7f476dcf61b227f150fcb36d5ed2e8e"},
+    {"v0.12.0 through v0.12.1", "8199b92faf89ab7b33bd5f2d7d1f8e967b53741cb357735219c049218a09c1b1"},
+    {"v0.12.2-rc.1", "5246a2cf6fb8979e02a6d475f4387aa7e85bcd79f4b3f0839d441ba53a5a36e2"},
+    {"v0.13.0", "a98e2f1be2e0306988570d029dedffdb4a162d949ee099399b63afcf867c0818"},
+};
+#define CLI_RELEASED_SKILL_DIGEST_COUNT \
+    (sizeof(cli_released_skill_digests) / sizeof(cli_released_skill_digests[0]))
+
+static const char *cli_released_skill_by_digest(const char *sha256) {
+    for (size_t i = 0U; i < cbm_cli_released_skill_content_count(); i++) {
+        const char *text = cbm_cli_released_skill_content_at(i);
+        char hex[CBM_SHA256_HEX_LEN + 1];
+        cbm_sha256_hex(text, strlen(text), hex);
+        if (strcmp(hex, sha256) == 0) {
+            return text;
+        }
+    }
+    return NULL;
+}
+
+TEST(cli_released_skill_texts_stay_what_each_release_installed) {
+    size_t count = cbm_cli_released_skill_content_count();
+    bool unchanged = count == CLI_RELEASED_SKILL_DIGEST_COUNT;
+    if (!unchanged) {
+        printf("  %zu released skill texts, %zu releases pinned\n", count,
+               (size_t)CLI_RELEASED_SKILL_DIGEST_COUNT);
+    }
+    for (size_t i = 0U; i < count && i < CLI_RELEASED_SKILL_DIGEST_COUNT; i++) {
+        const char *text = cbm_cli_released_skill_content_at(i);
+        char hex[CBM_SHA256_HEX_LEN + 1];
+        if (text) {
+            cbm_sha256_hex(text, strlen(text), hex);
+        }
+        if (!text || strcmp(hex, cli_released_skill_digests[i].sha256) != 0) {
+            printf("  released skill text %zu (%s) changed: sha256 %s\n", i,
+                   cli_released_skill_digests[i].releases, text ? hex : "(none)");
+            unchanged = false;
+        }
+    }
+    if (!unchanged)
+        FAIL("each frozen released skill text must stay byte for byte what its release installed");
+    PASS();
+}
+
+TEST(cli_install_skills_refreshes_untouched_recent_releases_keeps_edited_copies) {
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-released-skill-XXXXXX");
+    if (!cbm_mkdtemp(tmpdir))
+        FAIL("cbm_mkdtemp failed");
+    char skill_path[512];
+    char skill_file[640];
+    snprintf(skill_path, sizeof(skill_path), "%s/codebase-memory", tmpdir);
+    snprintf(skill_file, sizeof(skill_file), "%s/SKILL.md", skill_path);
+    test_mkdirp(skill_path);
+
+    /* v0.12.0 through v0.12.1, v0.12.2-rc.1 and v0.13.0, found by what they
+     * installed rather than by table position. */
+    static char edited[16384];
+    bool ok = true;
+    for (size_t i = CLI_RELEASED_SKILL_DIGEST_COUNT - 3U; i < CLI_RELEASED_SKILL_DIGEST_COUNT;
+         i++) {
+        const char *releases = cli_released_skill_digests[i].releases;
+        const char *released = cli_released_skill_by_digest(cli_released_skill_digests[i].sha256);
+        if (!released) {
+            printf("  no released text matches what %s installed\n", releases);
+            ok = false;
+            continue;
+        }
+        if (write_test_file(skill_file, released) != 0 ||
+            cbm_install_skills(tmpdir, false, false) != CBM_SKILL_COUNT ||
+            !cli_test_file_equals(skill_file, cbm_get_skills()[0].content)) {
+            printf("  an untouched %s skill was not refreshed\n", releases);
+            ok = false;
+            continue;
+        }
+        int written = snprintf(edited, sizeof(edited), "%sMy own note.\n", released);
+        if (written <= 0 || (size_t)written >= sizeof(edited) ||
+            write_test_file(skill_file, edited) != 0) {
+            ok = false;
+            continue;
+        }
+        (void)cbm_install_skills(tmpdir, false, false);
+        if (!cli_test_file_equals(skill_file, edited)) {
+            printf("  a user-edited %s skill was overwritten\n", releases);
+            ok = false;
+        }
+    }
+
+    test_rmdir_r(tmpdir);
+    if (!ok)
+        FAIL("install must refresh an untouched released skill and keep an edited one");
+    PASS();
+}
+
 TEST(cli_codex_skill_migrates_owned_legacy_to_agents_root) {
     char tmpdir[256];
     snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-codex-skill-migrate-XXXXXX");
@@ -10441,7 +10827,7 @@ TEST(cli_codex_skill_migrates_every_released_legacy_payload) {
     cbm_cli_set_client_selection_for_testing("codex");
 
     size_t released_count = cbm_cli_released_skill_content_count();
-    bool migrated_all = released_count == 6U;
+    bool migrated_all = released_count == CLI_RELEASED_SKILL_DIGEST_COUNT;
     for (size_t i = 0U; migrated_all && i < released_count; i++) {
         const char *released = cbm_cli_released_skill_content_at(i);
         test_mkdirp(legacy_dir);
@@ -10995,13 +11381,15 @@ TEST(cli_opencode_prefers_existing_jsonc_config_discussion1560) {
  * genuinely foreign and must still be refused, extra keys or not. Without this
  * the change above would be a blanket loosening. */
 
-/* #1038: `uninstall --help` performed a REAL uninstall - it removed the binary
- * and every agent configuration. The top-level dispatcher matches the
- * subcommand at argv[1] and forwards the rest, so its own --help check never
- * saw argv[2], and nothing downstream looked.
- *
- * --help is the flag someone types precisely BECAUSE they are unsure what a
- * command does; it must never be the thing that destroys their install. */
+/* #3307: OpenCode reads a server from the top-level `mcp.<name>` and from
+ * `mcp.servers.<name>`, and newer releases let the servers entry win; releases
+ * before 1.18.24 reject a config that contains `mcp.servers` at all. So
+ * `mcp.servers` is touched only when an entry of ours is already there; in
+ * every other shape install must equal the top-level-only upsert byte for
+ * byte, which cbm_upsert_opencode_mcp_top_level_only_for_testing runs. */
+#define OC3307_BIN "/usr/local/bin/codebase-memory-mcp"
+#define OC3307_OLD "/opt/old/codebase-memory-mcp"
+
 TEST(cli_uninstall_help_does_not_uninstall_issue1038) {
     char tmpdir[256];
     snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-uninstall-help-XXXXXX");
@@ -14394,6 +14782,8 @@ TEST(cli_hook_augment_bash_log_filter_is_no_search) {
     ASSERT_FALSE(cbm_hook_augment_parse_bash_pattern_for_testing("rg -nv fnm .", out, sizeof(out)));
     ASSERT_FALSE(cbm_hook_augment_parse_bash_pattern_for_testing("rg --invert-match fnm .", out,
                                                                  sizeof(out)));
+    ASSERT_FALSE(cbm_hook_augment_parse_bash_pattern_for_testing("grep Foo /tmp/run.log -v", out,
+                                                                 sizeof(out)));
 
     /* A search followed by a pipe or a list still reads its own pattern. */
     ASSERT_TRUE(cbm_hook_augment_parse_bash_pattern_for_testing(
@@ -14405,6 +14795,647 @@ TEST(cli_hook_augment_bash_log_filter_is_no_search) {
     ASSERT_TRUE(cbm_hook_augment_parse_bash_pattern_for_testing("rg 'Create;Stripe|Checkout' .",
                                                                 out, sizeof(out)));
     ASSERT_STR_EQ(out, "Create;Stripe|Checkout");
+    ASSERT_TRUE(cbm_hook_augment_parse_bash_pattern_for_testing("grep a\\;b .", out, sizeof(out)));
+    ASSERT_STR_EQ(out, "a;b");
+    ASSERT_TRUE(cbm_hook_augment_parse_bash_pattern_for_testing("grep -n Foo . 2>&1 | head", out,
+                                                                sizeof(out)));
+    ASSERT_STR_EQ(out, "Foo");
+    PASS();
+}
+
+static char *test_hook_augment_build_payload(const char *session, const char *tool, const char *cwd,
+                                             const char *command, const char *pattern,
+                                             const char *path) {
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    if (!doc) {
+        return NULL;
+    }
+    yyjson_mut_val *root = yyjson_mut_obj(doc);
+    yyjson_mut_val *tin = yyjson_mut_obj(doc);
+    yyjson_mut_doc_set_root(doc, root);
+    yyjson_mut_obj_add_str(doc, root, "hook_event_name", "PreToolUse");
+    if (session) {
+        yyjson_mut_obj_add_str(doc, root, "session_id", session);
+    }
+    yyjson_mut_obj_add_str(doc, root, "tool_name", tool);
+    yyjson_mut_obj_add_str(doc, root, "cwd", cwd);
+    if (command) {
+        yyjson_mut_obj_add_str(doc, tin, "command", command);
+    }
+    if (pattern) {
+        yyjson_mut_obj_add_str(doc, tin, "pattern", pattern);
+    }
+    if (path) {
+        yyjson_mut_obj_add_str(doc, tin, "path", path);
+    }
+    yyjson_mut_obj_add_val(doc, root, "tool_input", tin);
+    char *json = yyjson_mut_write(doc, 0, NULL);
+    yyjson_mut_doc_free(doc);
+    return json;
+}
+
+static bool test_hook_augment_hits_repo(const char *session, const char *tool, const char *cwd,
+                                        const char *command, const char *pattern, const char *path,
+                                        bool *reminded) {
+    char *payload = test_hook_augment_build_payload(session, tool, cwd, command, pattern, path);
+    if (!payload) {
+        return false;
+    }
+    char *output = cbm_hook_augment_process(NULL, payload);
+    free(payload);
+    if (reminded) {
+        *reminded =
+            output && strstr(output, "searches since its last codebase-memory-cli graph command");
+    }
+    bool matched = output && strstr(output, "hookSpecificOutput") &&
+                   strstr(output, "someIndexedSymbol") && strstr(output, "src/mod.py") &&
+                   !strstr(output, "other.py");
+    free(output);
+    return matched;
+}
+
+static bool test_hook_augment_is_silent(const char *session, const char *tool, const char *cwd,
+                                        const char *command, const char *pattern,
+                                        const char *path) {
+    char *payload = test_hook_augment_build_payload(session, tool, cwd, command, pattern, path);
+    if (!payload) {
+        return false;
+    }
+    char *output = cbm_hook_augment_process(NULL, payload);
+    free(payload);
+    bool silent = output == NULL;
+    free(output);
+    return silent;
+}
+
+/* #2859: do not augment Bash, Grep or Glob searches when every explicit target
+ * path resolves outside the indexed project. Searches with no path, at least
+ * one in-project path, output redirects, value-taking flags, or unexpanded
+ * shell variables keep augmenting. */
+TEST(cli_hook_augment_skips_out_of_project_paths) {
+    char tmpdir[256];
+    snprintf(tmpdir, sizeof(tmpdir), "/tmp/cli-hook-path-scope-XXXXXX");
+    if (!cbm_mkdtemp(tmpdir)) {
+        FAIL("cbm_mkdtemp failed");
+    }
+    char repo[512], repo_sub[576], repo_src[576], repo_file[640];
+    char other_repo[512], other_file[640];
+    char outside_dir[512], outside_log[640], outside_ignore[640];
+    snprintf(repo, sizeof(repo), "%s/repo", tmpdir);
+    snprintf(repo_sub, sizeof(repo_sub), "%s/repo/sub", tmpdir);
+    snprintf(repo_src, sizeof(repo_src), "%s/repo/src", tmpdir);
+    snprintf(repo_file, sizeof(repo_file), "%s/repo/src/mod.py", tmpdir);
+    snprintf(other_repo, sizeof(other_repo), "%s/repo-other", tmpdir);
+    snprintf(other_file, sizeof(other_file), "%s/repo-other/other.py", tmpdir);
+    snprintf(outside_dir, sizeof(outside_dir), "%s/outside", tmpdir);
+    snprintf(outside_log, sizeof(outside_log), "%s/outside/run.log", tmpdir);
+    snprintf(outside_ignore, sizeof(outside_ignore), "%s/outside/ignore.txt", tmpdir);
+    test_mkdirp(repo_sub);
+    test_mkdirp(repo_src);
+    test_mkdirp(other_repo);
+    test_mkdirp(outside_dir);
+    write_test_file(repo_file, "def someIndexedSymbol():\n    return 1\n");
+    write_test_file(other_file, "def someIndexedSymbol():\n    return 2\n");
+    write_test_file(outside_log, "someIndexedSymbol\n");
+    write_test_file(outside_ignore, "*.tmp\n");
+
+    char cache_dir[512], repo_db[640], other_db[640];
+    snprintf(cache_dir, sizeof(cache_dir), "%s/cache", tmpdir);
+    test_mkdirp(cache_dir);
+
+    char *repo_proj = cbm_project_name_from_path(repo);
+    char *other_proj = cbm_project_name_from_path(other_repo);
+    ASSERT_NOT_NULL(repo_proj);
+    ASSERT_NOT_NULL(other_proj);
+    snprintf(repo_db, sizeof(repo_db), "%s/%s.db", cache_dir, repo_proj);
+    snprintf(other_db, sizeof(other_db), "%s/%s.db", cache_dir, other_proj);
+
+    char qn_repo[512], qn_other[512];
+    snprintf(qn_repo, sizeof(qn_repo), "%s.src.mod.someIndexedSymbol", repo_proj);
+    snprintf(qn_other, sizeof(qn_other), "%s.other.someIndexedSymbol", other_proj);
+    cbm_node_t repo_node = {.project = repo_proj,
+                            .label = "Function",
+                            .name = "someIndexedSymbol",
+                            .qualified_name = qn_repo,
+                            .file_path = "src/mod.py",
+                            .start_line = 1,
+                            .end_line = 2};
+    cbm_node_t other_node = {.project = other_proj,
+                             .label = "Function",
+                             .name = "someIndexedSymbol",
+                             .qualified_name = qn_other,
+                             .file_path = "other.py",
+                             .start_line = 1,
+                             .end_line = 2};
+
+    cbm_store_t *repo_st = cbm_store_open_path(repo_db);
+    cbm_store_t *other_st = cbm_store_open_path(other_db);
+    ASSERT_NOT_NULL(repo_st);
+    ASSERT_NOT_NULL(other_st);
+    ASSERT_EQ(cbm_store_upsert_project(repo_st, repo_proj, repo), CBM_STORE_OK);
+    ASSERT_GT(cbm_store_upsert_node(repo_st, &repo_node), 0);
+    ASSERT_EQ(cbm_store_upsert_project(other_st, other_proj, other_repo), CBM_STORE_OK);
+    ASSERT_GT(cbm_store_upsert_node(other_st, &other_node), 0);
+    cbm_store_close(repo_st);
+    cbm_store_close(other_st);
+
+    char *saved_cache = save_test_env("CBM_CACHE_DIR");
+    cbm_setenv("CBM_CACHE_DIR", cache_dir, 1);
+    bool ok = true;
+    char diag[256] = "";
+    char cmd[4096];
+
+    /* Baseline positive control before testing suppression. */
+    if (!test_hook_augment_hits_repo(NULL, "Bash", repo, "rg -n someIndexedSymbol .", NULL, NULL,
+                                     NULL)) {
+        snprintf(diag, sizeof(diag), "baseline in-project Bash search failed");
+        ok = false;
+    }
+
+    /* Outside-project Bash searches must stay silent. */
+    const char *outside_cmds_fmt[] = {
+        "grep -n someIndexedSymbol \"%s\"",
+        "rg someIndexedSymbol \"%s\" \"%s/missing.log\"",
+        "rg \"%s\" -e someIndexedSymbol",
+        "grep -e someIndexedSymbol \"%s\"",
+        "grep -- someIndexedSymbol \"%s\"",
+        "grep -n someIndexedSymbol \"%s\" 2>&1 | head",
+        "grep -n someIndexedSymbol 2>&1 \"%s\"",
+        "grep someIndexedSymbol < \"%s\"",
+        "grep someIndexedSymbol <\"%s\"",
+        "grep someIndexedSymbol 0<\"%s\"",
+        "grep -n someIndexedSymbol &>/dev/null \"%s\"",
+        "grep -n someIndexedSymbol &> /dev/null \"%s\"",
+        "grep -n someIndexedSymbol 2>&1<\"%s\"",
+        "grep someIndexedSymbol \\\n  \"%s\"",
+        "grep someIndexedSymbol \\\r\n  \"%s\"",
+        "grep -e \"\" \"%s\"",
+        "rg --glob '*.log' someIndexedSymbol \"%s\"",
+        "rg -j 4 -e someIndexedSymbol \"%s\"",
+        "rg --color always -e someIndexedSymbol \"%s\"",
+        "grep someIndexedSymbol \"%s\"/*.log",
+    };
+    for (size_t i = 0U; ok && i < sizeof(outside_cmds_fmt) / sizeof(outside_cmds_fmt[0]); i++) {
+        if (i == 1U) {
+            snprintf(cmd, sizeof(cmd), outside_cmds_fmt[i], outside_log, outside_dir);
+        } else if (strstr(outside_cmds_fmt[i], "/*.log") != NULL) {
+            snprintf(cmd, sizeof(cmd), outside_cmds_fmt[i], outside_dir);
+        } else {
+            snprintf(cmd, sizeof(cmd), outside_cmds_fmt[i], outside_log);
+        }
+        if (!test_hook_augment_is_silent(NULL, "Bash", repo, cmd, NULL, NULL)) {
+            snprintf(diag, sizeof(diag), "outside Bash case %zu was augmented: %s", i, cmd);
+            ok = false;
+        }
+    }
+
+    /* Relative .. escapes and sibling-prefix decoys must stay silent. */
+    if (ok && !test_hook_augment_is_silent(
+                  NULL, "Bash", repo, "grep someIndexedSymbol ../outside/run.log", NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "relative ../outside from root was augmented");
+        ok = false;
+    }
+    if (ok &&
+        !test_hook_augment_is_silent(NULL, "Bash", repo_sub,
+                                     "grep someIndexedSymbol ../../outside/run.log", NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "relative ../../outside from sub was augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_is_silent(NULL, "Bash", repo,
+                                           "grep someIndexedSymbol src/../../outside/missing.log",
+                                           NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "non-existent .. escape was augmented");
+        ok = false;
+    }
+    if (ok &&
+        !test_hook_augment_is_silent(
+            NULL, "Bash", repo,
+            "grep someIndexedSymbol src/missing_dir/../../../outside/missing.log", NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "missing-dir .. lexical escape was augmented");
+        ok = false;
+    }
+    snprintf(cmd, sizeof(cmd), "rg someIndexedSymbol \"%s\"", other_file);
+    if (ok && !test_hook_augment_is_silent(NULL, "Bash", repo, cmd, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "sibling-prefix repo-other was augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_is_silent(
+                  NULL, "Bash", repo, "rg someIndexedSymbol ../repo-other/other.py", NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "relative sibling-prefix ../repo-other was augmented");
+        ok = false;
+    }
+
+    /* Unquoted ~ expansion outside project stays silent; quoted '~/...' stays literal inside. */
+    char *saved_home = save_test_env("HOME");
+#ifdef _WIN32
+    char *saved_profile = save_test_env("USERPROFILE");
+    cbm_unsetenv("HOME");
+    cbm_setenv("USERPROFILE", outside_dir, 1);
+    if (ok && !test_hook_augment_is_silent(NULL, "Bash", repo, "grep someIndexedSymbol ~/run.log",
+                                           NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "Windows USERPROFILE ~/run.log outside project was augmented");
+        ok = false;
+    }
+#endif
+    cbm_setenv("HOME", outside_dir, 1);
+    if (ok && !test_hook_augment_is_silent(NULL, "Bash", repo, "grep someIndexedSymbol ~/run.log",
+                                           NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "unquoted ~/run.log outside project was augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_is_silent(NULL, "Bash", repo,
+                                           "grep someIndexedSymbol ~/\"run.log\"", NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "unquoted ~/\"run.log\" outside project was augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_is_silent(NULL, "Bash", repo,
+                                           "grep someIndexedSymbol <~/\"run.log\"", NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "input redir <~/\"run.log\" outside project was augmented");
+        ok = false;
+    }
+    if (ok &&
+        !test_hook_augment_is_silent(NULL, "Grep", repo, NULL, "someIndexedSymbol", "~/run.log")) {
+        snprintf(diag, sizeof(diag), "Grep ~/run.log outside project was augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, "grep someIndexedSymbol '~/run.log'",
+                                           NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "quoted '~/run.log' must stay literal inside project");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(
+                  NULL, "Bash", repo, "grep someIndexedSymbol <'~/run.log'", NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "quoted <'~/run.log' must stay literal inside project");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(
+                  NULL, "Bash", repo, "grep someIndexedSymbol ~nonexistent_cbm_user_xyz/run.log",
+                  NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "unresolved ~user must not be falsely suppressed");
+        ok = false;
+    }
+    restore_test_env("HOME", saved_home);
+#ifdef _WIN32
+    restore_test_env("USERPROFILE", saved_profile);
+#endif
+
+    /* Grep and Glob with an outside path (incl. Windows-style backslashes) must stay silent. */
+    if (ok &&
+        !test_hook_augment_is_silent(NULL, "Grep", repo, NULL, "someIndexedSymbol", outside_log)) {
+        snprintf(diag, sizeof(diag), "Grep with outside absolute path was augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_is_silent(NULL, "Grep", repo, NULL, "someIndexedSymbol",
+                                           "../outside/run.log")) {
+        snprintf(diag, sizeof(diag), "Grep with outside relative path was augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_is_silent(NULL, "Grep", repo, NULL, "someIndexedSymbol",
+                                           "..\\outside\\run.log")) {
+        snprintf(diag, sizeof(diag), "Grep with backslash ..\\outside path was augmented");
+        ok = false;
+    }
+    if (ok &&
+        !test_hook_augment_is_silent(NULL, "Grep", repo, NULL, "someIndexedSymbol", other_repo)) {
+        snprintf(diag, sizeof(diag), "Grep with sibling-prefix path was augmented");
+        ok = false;
+    }
+    if (ok &&
+        !test_hook_augment_is_silent(NULL, "Glob", repo, NULL, "someIndexedSymbol", outside_dir)) {
+        snprintf(diag, sizeof(diag), "Glob with outside path was augmented");
+        ok = false;
+    }
+
+    /* Copilot PostToolUse dialect respects path scope too. */
+    if (ok) {
+        yyjson_mut_doc *cdoc = yyjson_mut_doc_new(NULL);
+        yyjson_mut_val *croot = yyjson_mut_obj(cdoc);
+        yyjson_mut_val *ctin = yyjson_mut_obj(cdoc);
+        yyjson_mut_doc_set_root(cdoc, croot);
+        yyjson_mut_obj_add_str(cdoc, croot, "hook_event_name", "PostToolUse");
+        yyjson_mut_obj_add_str(cdoc, croot, "tool_name", "rg");
+        yyjson_mut_obj_add_str(cdoc, croot, "cwd", repo);
+        yyjson_mut_obj_add_str(cdoc, ctin, "pattern", "someIndexedSymbol");
+        yyjson_mut_obj_add_str(cdoc, ctin, "path", outside_log);
+        yyjson_mut_obj_add_val(cdoc, croot, "tool_input", ctin);
+        char *cpayload = yyjson_mut_write(cdoc, 0, NULL);
+        yyjson_mut_doc_free(cdoc);
+        char *cout = cbm_hook_augment_process_for(NULL, cpayload, "PostToolUse", "copilot");
+        free(cpayload);
+        if (cout != NULL) {
+            snprintf(diag, sizeof(diag), "Copilot PostToolUse rg with outside path was augmented");
+            ok = false;
+        }
+        free(cout);
+
+        /* Copilot PostToolUse positive control with in-project path. */
+        if (ok) {
+            yyjson_mut_doc *pdoc = yyjson_mut_doc_new(NULL);
+            yyjson_mut_val *proot = yyjson_mut_obj(pdoc);
+            yyjson_mut_val *ptin = yyjson_mut_obj(pdoc);
+            yyjson_mut_doc_set_root(pdoc, proot);
+            yyjson_mut_obj_add_str(pdoc, proot, "hook_event_name", "PostToolUse");
+            yyjson_mut_obj_add_str(pdoc, proot, "tool_name", "rg");
+            yyjson_mut_obj_add_str(pdoc, proot, "cwd", repo);
+            yyjson_mut_obj_add_str(pdoc, ptin, "pattern", "someIndexedSymbol");
+            yyjson_mut_obj_add_str(pdoc, ptin, "path", "src/mod.py");
+            yyjson_mut_obj_add_val(pdoc, proot, "tool_input", ptin);
+            char *ppayload = yyjson_mut_write(pdoc, 0, NULL);
+            yyjson_mut_doc_free(pdoc);
+            char *pout = cbm_hook_augment_process_for(NULL, ppayload, "PostToolUse", "copilot");
+            free(ppayload);
+            if (!pout || !strstr(pout, "someIndexedSymbol") || !strstr(pout, "src/mod.py")) {
+                snprintf(diag, sizeof(diag),
+                         "Copilot PostToolUse rg with in-project path lost augmentation");
+                ok = false;
+            }
+            free(pout);
+        }
+    }
+
+    /* Positive controls: in-project, no-path, mixed, redirects, long flags, vars, >32 tokens. */
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, "rg -n someIndexedSymbol", NULL,
+                                           NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "Bash without path operand lost augmentation");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, "rg -n someIndexedSymbol .", NULL,
+                                           NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "Bash with . lost augmentation");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(
+                  NULL, "Bash", repo, "grep -rn someIndexedSymbol src/mod.py", NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "Bash with src/mod.py lost augmentation");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, "rg someIndexedSymbol src/*.py",
+                                           NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "Bash with in-project glob lost augmentation");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(
+                  NULL, "Bash", repo_sub, "rg someIndexedSymbol ../src/mod.py", NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "Bash with ../src/mod.py staying inside lost augmentation");
+        ok = false;
+    }
+    snprintf(cmd, sizeof(cmd), "grep someIndexedSymbol \"%s\" src/mod.py", outside_log);
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "mixed outside + inside paths lost augmentation");
+        ok = false;
+    }
+    const char *redir_cmds[] = {
+        "grep -n someIndexedSymbol 2>/dev/null",
+        "grep -n someIndexedSymbol . 2>&1 | head",
+        "grep -n someIndexedSymbol 2>&1 | head",
+        "grep -n someIndexedSymbol &>/dev/null",
+        "grep -n someIndexedSymbol <<- EOF",
+        "grep --color someIndexedSymbol .",
+        "rg --replace '' someIndexedSymbol .",
+        "grep someIndexedSymbol /$TARGET",
+        "grep someIndexedSymbol ../$SUB/mod.py",
+        "rg someIndexedSymbol ../*/src/mod.py",
+        "grep someIndexedSymbol ../{outside,repo}/src/mod.py",
+        "grep someIndexedSymbol src/./missing_dir/../mod.py",
+        "grep someIndexedSymbol C:",
+    };
+    for (size_t i = 0U; ok && i < sizeof(redir_cmds) / sizeof(redir_cmds[0]); i++) {
+        if (!test_hook_augment_hits_repo(NULL, "Bash", repo, redir_cmds[i], NULL, NULL, NULL)) {
+            snprintf(diag, sizeof(diag), "positive control %zu lost augmentation: %s", i,
+                     redir_cmds[i]);
+            ok = false;
+        }
+    }
+    snprintf(cmd, sizeof(cmd), "grep -n someIndexedSymbol > \"%s/out.txt\"", outside_dir);
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "output redirect > outside_dir lost augmentation");
+        ok = false;
+    }
+    snprintf(cmd, sizeof(cmd), "grep -n someIndexedSymbol >| \"%s/out.txt\"", outside_dir);
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "clobber redirect >| outside_dir lost augmentation");
+        ok = false;
+    }
+    snprintf(cmd, sizeof(cmd), "grep -n someIndexedSymbol 3<\"%s\"", outside_log);
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "non-stdin fd 3< redirect lost augmentation");
+        ok = false;
+    }
+    snprintf(cmd, sizeof(cmd), "rg someIndexedSymbol >(tee \"%s\")", outside_log);
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "process substitution >(...) lost augmentation");
+        ok = false;
+    }
+    /* Truncated >255-byte path starting outside and traversing back inside stays uncertain. */
+    if (ok) {
+        size_t p = (size_t)snprintf(cmd, sizeof(cmd), "grep someIndexedSymbol ../outside/");
+        memset(cmd + p, 'a', 260U);
+        p += 260U;
+        snprintf(cmd + p, sizeof(cmd) - p, "/../../repo/src/mod.py");
+        if (!test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+            snprintf(diag, sizeof(diag), "truncated path token falsely suppressed augmentation");
+            ok = false;
+        }
+    }
+
+    /* Truncated all-digit redirect token must not over-read tok->text under ASan,
+     * and an ambiguous truncated redirect keeps path scope uncertain. */
+    if (ok) {
+        size_t p = (size_t)snprintf(cmd, sizeof(cmd), "grep someIndexedSymbol ");
+        memset(cmd + p, '2', 260U);
+        p += 260U;
+        snprintf(cmd + p, sizeof(cmd) - p, ">/dev/null");
+        if (!test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+            snprintf(diag, sizeof(diag), "truncated digit redirect broke augmentation");
+            ok = false;
+        }
+    }
+    if (ok) {
+        size_t p = (size_t)snprintf(cmd, sizeof(cmd), "grep someIndexedSymbol ");
+        memset(cmd + p, '2', 260U);
+        p += 260U;
+        snprintf(cmd + p, sizeof(cmd) - p, "> \"%s\"", outside_log);
+        if (!test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+            snprintf(diag, sizeof(diag), "truncated digit redirect with spaced target suppressed");
+            ok = false;
+        }
+    }
+
+#ifdef _WIN32
+    /* Network shares and Win32 device paths stay uncertain without touching the filesystem. */
+    if (ok && !test_hook_augment_hits_repo(NULL, "Grep", repo, NULL, "someIndexedSymbol",
+                                           "\\\\nonexistent-cbm-host\\share\\run.log", NULL)) {
+        snprintf(diag, sizeof(diag), "Windows UNC \\\\ path must stay augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(
+                  NULL, "Bash", repo, "grep someIndexedSymbol //nonexistent-cbm-host/share/run.log",
+                  NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "Windows UNC // path must stay augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(NULL, "Grep", repo, NULL, "someIndexedSymbol", "//./NUL",
+                                           NULL)) {
+        snprintf(diag, sizeof(diag), "Windows //./ device path must stay augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(NULL, "Grep", repo, NULL, "someIndexedSymbol",
+                                           "\\\\?\\C:\\outside\\run.log", NULL)) {
+        snprintf(diag, sizeof(diag), "Windows \\\\?\\ device path must stay augmented");
+        ok = false;
+    }
+#elif defined(__APPLE__)
+    /* macOS automount roots (/net/, /Network/) stay uncertain without touching the filesystem. */
+    if (ok &&
+        !test_hook_augment_hits_repo(
+            NULL, "Bash", repo, "grep someIndexedSymbol /net/nonexistent-cbm-host/share/run.log",
+            NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "macOS /net/ path must stay augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(NULL, "Grep", repo, NULL, "someIndexedSymbol",
+                                           "/Network/Servers/nonexistent-cbm-host/run.log", NULL)) {
+        snprintf(diag, sizeof(diag), "macOS /Network/ path must stay augmented");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(
+                  NULL, "Bash", repo,
+                  "grep someIndexedSymbol ../../../../../../net/nonexistent-cbm-host/run.log", NULL,
+                  NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "macOS relative -> /net/ path must stay augmented");
+        ok = false;
+    }
+#endif
+    snprintf(cmd, sizeof(cmd), "rg --ignore-file \"%s\" someIndexedSymbol", outside_ignore);
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "--ignore-file outside path lost augmentation");
+        ok = false;
+    }
+    snprintf(cmd, sizeof(cmd), "grep --exclude-dir \"%s\" someIndexedSymbol", outside_dir);
+    if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "--exclude-dir outside path lost augmentation");
+        ok = false;
+    }
+
+    /* More than HA_BASH_TOK_MAX tokens: an unread trailing in-project path must not be dropped. */
+    if (ok) {
+        size_t pos = 0U;
+        int w = snprintf(cmd, sizeof(cmd), "grep someIndexedSymbol");
+        if (w > 0 && (size_t)w < sizeof(cmd)) {
+            pos = (size_t)w;
+        }
+        for (int k = 0; k < 35; k++) {
+            w = snprintf(cmd + pos, sizeof(cmd) - pos, " ../outside/run.log");
+            if (w < 0 || pos + (size_t)w >= sizeof(cmd) - 32U) {
+                break;
+            }
+            pos += (size_t)w;
+        }
+        snprintf(cmd + pos, sizeof(cmd) - pos, " src/mod.py");
+        if (!test_hook_augment_hits_repo(NULL, "Bash", repo, cmd, NULL, NULL, NULL)) {
+            snprintf(diag, sizeof(diag), "overflowed token list falsely suppressed augmentation");
+            ok = false;
+        }
+    }
+
+    /* Grep and Glob positive controls. */
+    if (ok &&
+        !test_hook_augment_hits_repo(NULL, "Grep", repo, NULL, "someIndexedSymbol", NULL, NULL)) {
+        snprintf(diag, sizeof(diag), "Grep without path lost augmentation");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(NULL, "Grep", repo, NULL, "someIndexedSymbol",
+                                           "src/mod.py", NULL)) {
+        snprintf(diag, sizeof(diag), "Grep with in-project path lost augmentation");
+        ok = false;
+    }
+    if (ok && !test_hook_augment_hits_repo(NULL, "Grep", repo_sub, NULL, "someIndexedSymbol",
+                                           "../src", NULL)) {
+        snprintf(diag, sizeof(diag), "Grep with ../src from sub lost augmentation");
+        ok = false;
+    }
+    if (ok &&
+        !test_hook_augment_hits_repo(NULL, "Glob", repo, NULL, "someIndexedSymbol", "src", NULL)) {
+        snprintf(diag, sizeof(diag), "Glob with in-project path lost augmentation");
+        ok = false;
+    }
+
+    /* Out-of-project searches must not advance the drift reminder counter. */
+    if (ok) {
+        for (int k = 0; ok && k < 3; k++) {
+            if (!test_hook_augment_is_silent("path-scope-drift", "Grep", repo, NULL,
+                                             "someIndexedSymbol", outside_log)) {
+                snprintf(diag, sizeof(diag), "drift out-of-project search %d was augmented", k);
+                ok = false;
+            }
+        }
+        bool reminded = false;
+        if (ok && (!test_hook_augment_hits_repo("path-scope-drift", "Grep", repo, NULL,
+                                                "someIndexedSymbol", "src/mod.py", &reminded) ||
+                   reminded)) {
+            snprintf(diag, sizeof(diag), "out-of-project searches bumped drift counter");
+            ok = false;
+        }
+        (void)test_drift_graph_call(repo, "path-scope-drift",
+                                    "codebase-memory-cli search someIndexedSymbol");
+    }
+
+#ifndef _WIN32
+    /* Symlink inside repo pointing outside must be treated as outside; symlink inside stays in. */
+    if (ok) {
+        char escape_link[640], in_link[640];
+        snprintf(escape_link, sizeof(escape_link), "%s/escape_link", repo);
+        snprintf(in_link, sizeof(in_link), "%s/in_link", repo);
+        if (symlink(outside_dir, escape_link) != 0 || symlink(repo_src, in_link) != 0) {
+            snprintf(diag, sizeof(diag), "symlink setup failed");
+            ok = false;
+        }
+        if (ok && !test_hook_augment_is_silent(NULL, "Bash", repo,
+                                               "grep someIndexedSymbol escape_link/run.log", NULL,
+                                               NULL)) {
+            snprintf(diag, sizeof(diag), "symlink escape to existing file was augmented");
+            ok = false;
+        }
+        if (ok && !test_hook_augment_is_silent(NULL, "Bash", repo,
+                                               "grep someIndexedSymbol escape_link/missing.log",
+                                               NULL, NULL)) {
+            snprintf(diag, sizeof(diag), "symlink escape to missing file was augmented");
+            ok = false;
+        }
+        if (ok && !test_hook_augment_is_silent(NULL, "Bash", repo,
+                                               "grep someIndexedSymbol escape_link/../missing.log",
+                                               NULL, NULL)) {
+            snprintf(diag, sizeof(diag), "symlink/../missing escape was augmented");
+            ok = false;
+        }
+        if (ok && !test_hook_augment_is_silent(NULL, "Bash", repo,
+                                               "grep someIndexedSymbol escape_link/missing_dir/..",
+                                               NULL, NULL)) {
+            snprintf(diag, sizeof(diag), "symlink/missing_dir/.. escape was augmented");
+            ok = false;
+        }
+        if (ok && !test_hook_augment_is_silent(NULL, "Grep", repo, NULL, "someIndexedSymbol",
+                                               "escape_link/run.log")) {
+            snprintf(diag, sizeof(diag), "Grep through symlink escape was augmented");
+            ok = false;
+        }
+        if (ok && !test_hook_augment_hits_repo(NULL, "Bash", repo,
+                                               "grep someIndexedSymbol in_link/mod.py", NULL, NULL,
+                                               NULL)) {
+            snprintf(diag, sizeof(diag), "in-project symlink control lost augmentation");
+            ok = false;
+        }
+    }
+#endif
+
+    restore_test_env("CBM_CACHE_DIR", saved_cache);
+    free(repo_proj);
+    free(other_proj);
+    test_rmdir_r(tmpdir);
+    if (!ok) {
+        fprintf(stderr, "path-scope diag: %s\n", diag);
+        FAIL("hook-augment must skip out-of-project searches and preserve in-project ones");
+    }
     PASS();
 }
 
@@ -17989,6 +19020,17 @@ TEST(cli_optional_argument_tool_never_reads_stream_stdin) {
         "{\"type\":\"object\",\"properties\":{\"p\":{\"type\":\"string\"}},\"required\":[]}";
     ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(empty_required, CBM_CLI_STDIN_STREAM));
 
+    /* An optional `project` is the exception: a read tool without it answers for
+     * the working folder's project, so ignoring a piped one would answer for the
+     * wrong project. */
+    const char *project =
+        "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"}}}";
+    ASSERT_TRUE(cbm_cli_stdin_allowed_for_schema_for_test(project, CBM_CLI_STDIN_STREAM));
+    ASSERT_TRUE(cbm_cli_stdin_allowed_for_schema_for_test(project, CBM_CLI_STDIN_FILE));
+    ASSERT_FALSE(cbm_cli_stdin_allowed_for_schema_for_test(project, CBM_CLI_STDIN_TERMINAL));
+    ASSERT_TRUE(cbm_cli_args_from_stdin_allowed("get_graph_schema", CBM_CLI_STDIN_STREAM));
+    ASSERT_TRUE(cbm_cli_args_from_stdin_allowed("search_graph", CBM_CLI_STDIN_STREAM));
+
     ASSERT_FALSE(cbm_cli_args_from_stdin_allowed("list_projects", CBM_CLI_STDIN_STREAM));
     ASSERT_TRUE(cbm_cli_args_from_stdin_allowed("list_projects", CBM_CLI_STDIN_FILE));
     ASSERT_FALSE(cbm_cli_args_from_stdin_allowed("list_projects", CBM_CLI_STDIN_TERMINAL));
@@ -18015,10 +19057,9 @@ TEST(cli_stdin_kind_classifies_file_and_pipe) {
     PASS();
 }
 
-/* The gate must track the advertised input_schema for the WHOLE tool table, not
- * carry a special case for list_projects: a future zero-argument or
- * optional-only tool would otherwise reintroduce #1359 silently. Expectation is
- * derived independently from the schema the MCP tools/list publishes. */
+/* The gate must track the advertised input_schema for the whole CLI tool
+ * catalog, not carry a special case for list_projects: a future zero-argument
+ * or optional-only tool would otherwise reintroduce #1359 silently. */
 TEST(cli_stdin_args_gate_tracks_tool_schema_issue1359) {
     int optional_only_tools = 0;
     for (int i = 0; i < (int)cbm_tool_catalog_count(); i++) {
@@ -18035,6 +19076,7 @@ TEST(cli_stdin_args_gate_tracks_tool_schema_issue1359) {
         bool declares_properties = props && yyjson_is_obj(props) && yyjson_obj_size(props) > 0;
         bool declares_required =
             required && yyjson_is_arr(required) && yyjson_arr_size(required) > 0;
+        bool declares_project = declares_properties && yyjson_obj_get(props, "project") != NULL;
         yyjson_doc_free(doc);
 
         if (declares_properties && !declares_required) {
@@ -18042,11 +19084,11 @@ TEST(cli_stdin_args_gate_tracks_tool_schema_issue1359) {
         }
         ASSERT_EQ(cbm_cli_args_from_stdin_allowed(name, CBM_CLI_STDIN_FILE), declares_properties);
         ASSERT_EQ(cbm_cli_args_from_stdin_allowed(name, CBM_CLI_STDIN_STREAM),
-                  declares_properties && declares_required);
+                  declares_properties && (declares_required || declares_project));
         ASSERT_FALSE(cbm_cli_args_from_stdin_allowed(name, CBM_CLI_STDIN_TERMINAL));
     }
-    /* list_projects is the live optional-only example today; the sweep must
-     * actually exercise that branch, not pass vacuously. */
+    /* list_projects is the live optional-only example. The optional-project
+     * branch is covered above with an explicit CLI schema fixture. */
     ASSERT_GT(optional_only_tools, 0);
     PASS();
 }
@@ -19457,6 +20499,8 @@ SUITE(cli) {
     RUN_TEST(cli_install_skip_binary_preserves_target_and_path_while_updating_config);
     RUN_TEST(cli_install_force_quiesces_active_cohort_before_replacing_binary);
     RUN_TEST(cli_install_dir_and_skip_config_stage_first_install_safely);
+    RUN_TEST(cli_install_stages_binary_through_symlinked_install_dir);
+    RUN_TEST(cli_install_uninstall_roundtrip_through_symlinked_local);
 #ifndef _WIN32
     RUN_TEST(cli_install_candidate_verification_names_execution_failure);
 #endif
@@ -19544,6 +20588,8 @@ SUITE(cli_b) {
     RUN_TEST(cli_skill_creation);
     RUN_TEST(cli_skill_idempotent);
     RUN_TEST(cli_install_skills_refreshes_stale_released_skill_issue2936);
+    RUN_TEST(cli_released_skill_texts_stay_what_each_release_installed);
+    RUN_TEST(cli_install_skills_refreshes_untouched_recent_releases_keeps_edited_copies);
     RUN_TEST(cli_skill_force_overwrite);
 #ifndef _WIN32
     RUN_TEST(cli_skills_reject_symlink_and_preserve_unowned_content);
@@ -19658,6 +20704,7 @@ SUITE(cli_b) {
 #endif
     RUN_TEST(cli_agent_client_registry_routes_plan_install_and_uninstall);
     RUN_TEST(cli_registry_installs_kimi_rovo_amp_durable_context);
+    RUN_TEST(cli_rovo_cli_uses_cli_context_under_rovo_home);
     RUN_TEST(cli_registry_routes_omp_via_profile_and_pi_coding_agent_dir);
     RUN_TEST(cli_registry_omp_named_profile_install_and_uninstall_preserve_user_content);
     RUN_TEST(cli_registry_omp_relocated_dry_run_is_non_mutating);
@@ -19686,6 +20733,7 @@ SUITE(cli_b) {
     RUN_TEST(cli_antigravity_plan_uses_documented_global_files);
     RUN_TEST(cli_opencode_honors_custom_config);
     RUN_TEST(cli_opencode_prefers_existing_jsonc_config_discussion1560);
+
     RUN_TEST(cli_uninstall_help_does_not_uninstall_issue1038);
     RUN_TEST(cli_opencode_config_dir_detects_without_retargeting_global_json);
     RUN_TEST(cli_kiro_and_hermes_homes_are_honored);
@@ -19745,6 +20793,7 @@ SUITE(cli_b) {
     RUN_TEST(cli_hook_augment_bash_long_words);
     RUN_TEST(cli_hook_augment_bash_pattern_extractor);
     RUN_TEST(cli_hook_augment_bash_log_filter_is_no_search);
+    RUN_TEST(cli_hook_augment_skips_out_of_project_paths);
     RUN_TEST(cli_hook_augment_coverage_requests_machine_json);
     RUN_TEST(cli_hook_augment_lifecycle_output_contract);
     RUN_TEST(cli_hook_augment_subagent_tier_router_contract);
