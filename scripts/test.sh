@@ -508,6 +508,7 @@ WATCHDOG_BINARY="$ROOT/$BUILD_DIR/codebase-memory-cli"
 echo "=== Step 5-alloc: production allocator contract (mimalloc #1341 + local patches) ==="
 bash "$ROOT/tests/test_prod_allocator_contract.sh" "$ROOT/$BUILD_DIR"
 
+
 # Step 5a: that watchdog is also the SMALLEST-stack thread in the image, which
 # makes it the first casualty when static TLS grows — glibc takes the TLS block
 # out of each thread's own stack allocation. Checked here, against the binary
@@ -528,6 +529,7 @@ CBM_TEST_BINARY="$WATCHDOG_BINARY" bash "$ROOT/tests/test_worker_watchdog.sh"
 # preserve that response instead of misreporting exit_nonzero as a file crash.
 echo "=== Step 5c: worker error-response transport regression ==="
 CBM_TEST_BINARY="$WATCHDOG_BINARY" bash "$ROOT/tests/test_worker_error_response.sh"
+
 
 # Step 5c2: the seam-bearing binary must prove the hook image without
 # self-hashing, fall back to hashing when necessary, and name the running
