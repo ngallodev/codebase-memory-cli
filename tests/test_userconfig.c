@@ -91,8 +91,10 @@ TEST(userconfig_visualbasic_aliases) {
  * .bas/.ctl/.dsr/.pag names need: the mapping is the evidence. */
 TEST(userconfig_vb6_aliases) {
     char dir[256];
-    snprintf(dir, sizeof(dir), "%s/uctest_vb6_aliases", cbm_tmpdir());
-    cbm_mkdir_p(dir, 0755);
+    snprintf(dir, sizeof(dir), "%s/uctest_vb6_aliases_XXXXXX", cbm_tmpdir());
+    if (!cbm_mkdtemp(dir)) {
+        FAIL("temporary directory creation failed");
+    }
 
     char proj[512];
     snprintf(proj, sizeof(proj), "%s/.codebase-memory.json", dir);
@@ -118,6 +120,7 @@ TEST(userconfig_vb6_aliases) {
 
     cbm_userconfig_free(cfg);
     remove(proj);
+    rmdir(dir);
     PASS();
 }
 

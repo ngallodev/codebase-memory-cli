@@ -2292,7 +2292,7 @@ static int private_directory_tree_walk(const char *directory_path, bool harden) 
      * Skip redundant chmod on read-only mounts and recheck the mode below.
      * On non-Darwin hosts this relies on the filesystem reflecting effective
      * ACL permissions in st_mode. */
-    if (ok && (final_status.st_mode & 07777) != 0700 &&
+    if (ok && harden && (final_status.st_mode & 07777) != 0700 &&
         posix_directory_chmod_private(current_fd) != 0) {
 
         ipc_validation_detail_set("%s: chmod 0700 failed (errno %d)", directory_path, errno);
